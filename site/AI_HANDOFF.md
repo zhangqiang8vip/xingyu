@@ -183,7 +183,8 @@ Cloudflare Worker（`site/worker/index.ts`）
 - 所有运行环境均采用 `DB_SCHEMA_MODE = "migration-only"`。Worker 首次处理请求或定时任务时，`ensureDatabase()` 强制校验：
   1. `app_meta` 中的 `schema_version === "28"`、`app_environment` 与运行时 `APP_ENV` 一致、`instance_id` 与运行时 `INSTANCE_ID` 完全匹配；
   2. `sqlite_master` 完整具备 `requiredMigrationObjects` 声明的 **50 张表**（含 `posts_fts` 虚拟表，且必须为 `content='posts'`、`content_rowid='id'`、`tokenize='trigram'` 的 FTS5 索引）、**53 个索引**（`requiredUniqueIndexes` 中的 30 个唯一索引 + 23 个二级索引）、**1 个视图**（`workspace_effective_grants`）和 **57 个触发器**；
-  3. 必需默认配置、默认分类（`notes` / “随笔”）、`about` / `connect` 独立页与 `public_cache_state` 单例行齐全。
+  3. 关键列与唯一索引谓词契约（`bootstrap.ts:122-185`）：`document_revisions` 具备差异存储三列（`reverse_patch`、`original_content_length`、`compaction_state`），`posts.version`（`INTEGER NOT NULL DEFAULT 1`）与 `posts.sort_order`（`INTEGER NOT NULL DEFAULT 0`）列定义匹配，且 30 个唯一索引的唯一性、所属表名、列顺序以及部分唯一索引的 `WHERE` 谓词完全匹配（非部分索引禁止意外携带 `WHERE`）；
+  4. `requiredData` 基线行与所有者归属门禁（`bootstrap.ts:186-198`）：`site_settings (id=1)` 单例行、至少 1 个分类（`category_count >= 1`；初始默认 `notes` / “随笔”由 `seed-app-defaults.sql` 写入而非运行期硬编码 slug）、`about` / `connect` 两张独立页、`public_cache_state (id=1)` 单例行，以及站点所有者身份与主工作区归属三项硬约束（`site_memberships` 存在 `role = 'owner'`、`user_identities` 存在 `user_id = 1` 绑定站点所有者邮箱身份、`workspace_memberships` 存在 `workspace_id = 1, user_id = 1, role = 'owner'`）。
   任一条件不满足立即 fail closed，**绝不在请求路径中自动建表、改列或补写实例身份**。
 
 ### 6.2 多工作区、组织部门树、团队授权与受限空间 ACL
@@ -225,7 +226,7 @@ Cloudflare Worker（`site/worker/index.ts`）
 
 - **主身份体系**：用户通过邮箱注册/登录，服务端签发会话并写入 Cookie `xingyu_identity_session`（`site/server/auth/identity-session.ts`，数据库存 SHA-256 哈希于 `user_sessions`，登录尝试受 `identity_login_limits` 保护）。
 - **公开注册开关**：由 `REGISTRATION_ENABLED`、已验证发信域名、`PUBLIC_SITE_URL`、`EMAIL_FROM` 与加密 Secret `RESEND_API_KEY` 共同控制。
-- **站点所有者与旧密码兼容边界**：站点所有者固定对应 `user_id = 1` 且拥有 `site_memberships.role = 'owner'`。当所有者完成星屿邮箱账号迁移后，`user_credentials.legacy_admin` 置为 `0`，生产环境旧的纯密码后台登录随之停用；仅在 `legacy_admin === 1` 的未迁移阶段或本地 `development` 环境（配置 `.env.local` 的 `ADMIN_PASSWORD` + `ADMIN_SESSION_SECRET`）下保留兼容密码会话（`site/server/auth/admin-auth.ts`、`site/worker/index.ts:144-158`）。
+- **站点所有者与旧密码兼容边界**：站点所有者固定对应 `user_id = 1` 且拥有 `site_memberships.role = 'owner'`。旧纯密码后台登录与会话在**所有环境（含 `production` 与本地 `development`）**均以 `user_credentials.legacy_admin === 1` 且配置有效 `ADMIN_SESSION_SECRET` 为共同硬前提：一旦 `legacy_admin` 置为 `0`，无论生产还是本地开发，旧密码后台入口与会话一律停用（`/admin/login` 重定向至 `/login?return_to=%2Fadmin`，`POST /api/admin/login` 返回 `403`）。仅在满足 `legacy_admin === 1` 的未迁移前提下，环境间存在密码凭据格式差异：`production` 仅接受哈希凭据 `ADMIN_PASSWORD_HASH`，而本地 `development` 额外允许在 `.env.local` 配置明文 `ADMIN_PASSWORD`（`site/server/auth/admin-auth.ts:26-40,65-72`、`site/worker/index.ts:144-153`）。
 
 ### 7.3 安全响应头、CSP 与版本化边缘缓存
 
