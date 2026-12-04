@@ -140,6 +140,8 @@ jobs:
         run: npm run test:provisioning
       - name: Complete source tests, including CI coverage invariants
         run: npm run test:source
+      - name: Merged component library (vendored subproject) CI
+        run: npm run test:components
       - name: Save trusted exact-lock dependency cache after tests
         if: success() && steps.modules.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

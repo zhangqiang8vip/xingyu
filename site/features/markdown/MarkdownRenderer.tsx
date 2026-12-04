@@ -14,6 +14,9 @@ import MarkdownCodeCopyButton from "./MarkdownCodeCopyButton";
 import MarkdownKatexStyles from "./MarkdownKatexStyles";
 import XingyuBlockView from "../document-blocks/XingyuBlockView";
 import { parseXingyuBlock } from "../document-blocks/schema";
+import XingyuDocumentView from "../document-blocks/XingyuDocumentView";
+import XingyuDocumentStyles from "../document-blocks/XingyuDocumentStyles";
+import { parseXingyuDocument } from "../document-blocks/xingyu-document";
 
 const calloutNames = new Set(["tip", "note", "warning", "quote"]);
 const calloutLabels: Record<string, string> = { tip: "提示", note: "笔记", warning: "注意", quote: "摘录" };
@@ -106,14 +109,16 @@ const markdownSchema = {
 
 const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken }: { children: string; previewToken?: string }) {
   const hasMath = /(^|[^\\])\$\$[\s\S]+?\$\$|(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$/m.test(children);
+  const hasDocument = /^```xingyu-document\s*$/m.test(children);
   return <>
     {hasMath && <MarkdownKatexStyles />}
+    {hasDocument && <XingyuDocumentStyles />}
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives]}
       rehypePlugins={[
         rehypeRaw,
         [rehypeSanitize, markdownSchema],
-        [rehypeHighlight, { detect: true, plainText: ["mermaid", "xingyu-block", "plaintext", "text", "txt"] }],
+        [rehypeHighlight, { detect: true, plainText: ["mermaid", "xingyu-block", "xingyu-document", "plaintext", "text", "txt"] }],
         rehypeKatex,
       ]}
       components={{
@@ -143,6 +148,11 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
           const block = parseXingyuBlock(source);
           if (block) return <XingyuBlockView block={block} />;
           // Malformed/unknown blocks remain visible as ordinary fenced code.
+        }
+        if (language === "xingyu-document") {
+          const document = parseXingyuDocument(source);
+          if (document.ok) return <XingyuDocumentView source={source} />;
+          // Malformed/unknown documents remain visible as ordinary fenced code.
         }
         return <div className="md-code-block"><span className="md-code-language">{languageLabel(language)}</span><pre {...props}>{preChildren}</pre><MarkdownCodeCopyButton value={source} /></div>;
       },

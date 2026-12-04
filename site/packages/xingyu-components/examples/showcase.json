@@ -1,0 +1,439 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "stack",
+      "version": 1,
+      "props": {
+        "gap": "sm"
+      },
+      "children": [
+        {
+          "type": "badge",
+          "version": 1,
+          "props": {
+            "label": "26 个独立组件",
+            "tone": "info"
+          }
+        },
+        {
+          "type": "metric",
+          "version": 1,
+          "props": {
+            "label": "可视化能力",
+            "value": "26"
+          }
+        }
+      ]
+    },
+    {
+      "type": "callout",
+      "version": 1,
+      "props": {
+        "title": "Markdown 优先",
+        "body": "本文只演示 Markdown 无法原生表达的可视组件。",
+        "tone": "info"
+      }
+    },
+    {
+      "type": "grid",
+      "version": 1,
+      "props": {
+        "columns": 3
+      },
+      "children": [
+        {
+          "type": "metric",
+          "version": 1,
+          "props": {
+            "label": "组件总数",
+            "value": "26",
+            "note": "当前示例版本"
+          }
+        },
+        {
+          "type": "badge",
+          "version": 1,
+          "props": {
+            "label": "示例数据",
+            "tone": "neutral"
+          }
+        },
+        {
+          "type": "progress",
+          "version": 1,
+          "props": {
+            "label": "演示进度",
+            "value": 72.5,
+            "note": "非真实进度，仅用于展示"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeline",
+      "version": 1,
+      "props": {
+        "title": "示例时间线",
+        "items": [
+          {
+            "label": "阶段 A",
+            "title": "设计协议"
+          },
+          {
+            "label": "阶段 B",
+            "title": "建立展示模块",
+            "detail": "保留原始数据"
+          }
+        ]
+      }
+    },
+    {
+      "type": "bar_chart",
+      "version": 1,
+      "props": {
+        "title": "演示数据图表",
+        "unit": "项",
+        "items": [
+          {
+            "label": "A 类",
+            "value": 12
+          },
+          {
+            "label": "B 类",
+            "value": 8
+          },
+          {
+            "label": "C 类",
+            "value": 15
+          }
+        ]
+      }
+    },
+    {
+      "type": "accordion",
+      "version": 1,
+      "props": {
+        "title": "常见疑问 · 演示",
+        "items": [
+          {
+            "question": "所有内容都需要组件吗？",
+            "answer": "不需要。普通文章继续使用 Markdown。"
+          }
+        ]
+      }
+    },
+    {
+      "type": "status_list",
+      "version": 1,
+      "props": {
+        "title": "进度说明 · 演示",
+        "items": [
+          {
+            "text": "定义数据结构",
+            "status": "done"
+          },
+          {
+            "text": "检查布局",
+            "status": "active"
+          }
+        ]
+      }
+    },
+    {
+      "type": "line_chart",
+      "version": 1,
+      "props": {
+        "title": "模拟趋势 · 示例数据",
+        "unit": "项",
+        "items": [
+          {
+            "label": "阶段一",
+            "value": 3
+          },
+          {
+            "label": "阶段二",
+            "value": 7
+          },
+          {
+            "label": "阶段三",
+            "value": 5
+          }
+        ]
+      }
+    },
+    {
+      "type": "pie_chart",
+      "version": 1,
+      "props": {
+        "title": "模拟占比 · 示例数据",
+        "items": [
+          {
+            "label": "A",
+            "value": 40
+          },
+          {
+            "label": "B",
+            "value": 35
+          },
+          {
+            "label": "C",
+            "value": 25
+          }
+        ]
+      }
+    },
+    {
+      "type": "pros_cons",
+      "version": 1,
+      "props": {
+        "pros": [
+          "结构清晰",
+          "安全校验"
+        ],
+        "cons": [
+          "需要准确的数据",
+          "组件不负责事实核验"
+        ]
+      }
+    },
+    {
+      "type": "glossary",
+      "version": 1,
+      "props": {
+        "title": "术语",
+        "items": [
+          {
+            "term": "SSR",
+            "definition": "服务器预先生成 HTML 内容。"
+          }
+        ]
+      }
+    },
+    {
+      "type": "tag_list",
+      "version": 1,
+      "props": {
+        "label": "主题",
+        "tags": [
+          "组件",
+          "结构化",
+          "阅读"
+        ]
+      }
+    },
+    {
+      "type": "panel",
+      "version": 1,
+      "props": {
+        "title": "组件组合",
+        "summary": "示例数据，不替代 Markdown。",
+        "tone": "soft"
+      },
+      "children": [
+        {
+          "type": "metric",
+          "version": 1,
+          "props": {
+            "label": "示例",
+            "value": "26"
+          }
+        },
+        {
+          "type": "badge",
+          "version": 1,
+          "props": {
+            "label": "仅独立组件",
+            "tone": "info"
+          }
+        }
+      ]
+    },
+    {
+      "type": "hero",
+      "version": 1,
+      "props": {
+        "eyebrow": "EXAMPLE",
+        "title": "为内容选对视觉形式",
+        "summary": "普通标题和正文仍使用宿主 Markdown。"
+      }
+    },
+    {
+      "type": "link_cards",
+      "version": 1,
+      "props": {
+        "items": [
+          {
+            "label": "MDN",
+            "url": "https://developer.mozilla.org/",
+            "note": "仅为演示链接"
+          }
+        ]
+      }
+    },
+    {
+      "type": "stacked_bar_chart",
+      "version": 1,
+      "props": {
+        "title": "模拟类别",
+        "items": [
+          {
+            "label": "A",
+            "value": 40
+          },
+          {
+            "label": "B",
+            "value": 60
+          }
+        ]
+      }
+    },
+    {
+      "type": "scatter_chart",
+      "version": 1,
+      "props": {
+        "title": "模拟坐标",
+        "xLabel": "横轴",
+        "yLabel": "纵轴",
+        "items": [
+          {
+            "label": "A",
+            "x": 2,
+            "y": 3
+          },
+          {
+            "label": "B",
+            "x": 4,
+            "y": 6
+          }
+        ]
+      }
+    },
+    {
+      "type": "heatmap",
+      "version": 1,
+      "props": {
+        "title": "示例矩阵",
+        "columns": [
+          "A",
+          "B"
+        ],
+        "rows": [
+          {
+            "label": "甲",
+            "values": [
+              10,
+              50
+            ]
+          },
+          {
+            "label": "乙",
+            "values": [
+              70,
+              90
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "rating_group",
+      "version": 1,
+      "props": {
+        "title": "模拟评分",
+        "items": [
+          {
+            "label": "维度一",
+            "score": 4.5
+          },
+          {
+            "label": "维度二",
+            "score": 3
+          }
+        ]
+      }
+    },
+    {
+      "type": "agenda",
+      "version": 1,
+      "props": {
+        "title": "演示安排",
+        "items": [
+          {
+            "when": "09:00",
+            "title": "介绍"
+          },
+          {
+            "when": "10:00",
+            "title": "讨论"
+          }
+        ]
+      }
+    },
+    {
+      "type": "kanban_board",
+      "version": 1,
+      "props": {
+        "title": "示例看板",
+        "columns": [
+          {
+            "title": "待开始",
+            "cards": [
+              {
+                "title": "审阅"
+              }
+            ]
+          },
+          {
+            "title": "已完成",
+            "cards": [
+              {
+                "title": "构建"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "tip",
+      "version": 1,
+      "props": {
+        "text": "Watch ACTIVE · 示例状态",
+        "tone": "success",
+        "variant": "pill"
+      }
+    },
+    {
+      "type": "tip",
+      "version": 1,
+      "props": {
+        "text": "已完成模拟验收",
+        "tone": "success",
+        "variant": "inline"
+      }
+    },
+    {
+      "type": "tip",
+      "version": 1,
+      "props": {
+        "text": "注意：数字仅供演示",
+        "tone": "warning",
+        "variant": "note",
+        "detail": "所有指标都必须由作者或系统提供真实数值。"
+      }
+    },
+    {
+      "type": "metric_transition",
+      "version": 1,
+      "props": {
+        "beforeLabel": "精简前",
+        "before": 40,
+        "afterLabel": "精简后",
+        "after": 24,
+        "differenceLabel": "精简数量",
+        "note": "示例为历史组件整理数据"
+      }
+    }
+  ]
+}

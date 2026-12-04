@@ -3,6 +3,12 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { parseXingyuBlock, summarizeQuiz } from "../features/document-blocks/schema.ts";
 import { XINGYU_DOCUMENT_BLOCK_CATALOG, getXingyuBlockShortList, xingyuBlockMcpInstructions } from "../features/document-blocks/catalog.ts";
+import { parseXingyuDocument } from "../features/document-blocks/xingyu-document.ts";
+import {
+  XINGYU_DOCUMENT_COMPONENT_CATALOG,
+  getXingyuDocumentShortList,
+  xingyuDocumentMcpInstructions,
+} from "../features/document-blocks/catalog.ts";
 
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -104,17 +110,21 @@ test("Markdown Plus routes only valid fences into the new renderer", async () =>
     source("package.json"),
   ]);
   assert.match(markdown, /rehypeSanitize/);
-  assert.match(markdown, /plainText: \["mermaid", "xingyu-block"/);
+  assert.match(markdown, /plainText: \["mermaid", "xingyu-block", "xingyu-document"/);
   assert.match(markdown, /parseXingyuBlock\(source\)/);
   assert.match(markdown, /if \(block\) return <XingyuBlockView block=\{block\} \/>/);
   assert.match(markdown, /Malformed\/unknown blocks remain visible/);
+  assert.match(markdown, /parseXingyuDocument\(source\)/);
+  assert.match(markdown, /if \(document\.ok\) return <XingyuDocumentView source=\{source\} \/>/);
+  assert.match(markdown, /Malformed\/unknown documents remain visible/);
   assert.match(markdown, /previewAuthorizedUrl/);
-  assert.match(mcp, /xingyu-block JSON/);
-  assert.match(mcp, /xingyuBlockMcpInstructions/);
+  assert.match(mcp, /xingyu-block 或 xingyu-document JSON/);
+  assert.match(mcp, /xingyuDocumentMcpInstructions/);
   assert.match(mcp, /version: "2\.0\.0"/);
   const toolDescriptions = await source("worker/mcp/draft-tools.ts");
   assert.match(toolDescriptions, /可选的 xingyu-block/);
   assert.match(toolDescriptions, /以 xingyu-block 为语言标记/);
+  assert.match(toolDescriptions, /以 xingyu-document 为语言标记/);
   const guide = await source("../docs/guides/ai-document-blocks-mcp.md");
   assert.equal((guide.match(/```xingyu-block/g) || []).length, 4);
   assert.match(pkg, /tests\/document-blocks\.test\.mjs/);
@@ -342,4 +352,71 @@ test("typed capability catalog drives MCP discovery without business-code type l
   assert.match(workerSource, /xingyuBlockMcpInstructions\(\)/);
   assert.match(toolSource, /getXingyuBlockShortList\(\)/);
   assert.match(workerSource, /创建私有知识必须显式传入 space/);
+});
+
+test("merged component library exposes all 26 validated xingyu-document components", () => {
+  const types = XINGYU_DOCUMENT_COMPONENT_CATALOG.map((entry) => entry.type);
+  assert.equal(types.length, 26);
+  assert.equal(new Set(types).size, 26);
+  for (const expected of ["callout", "metric", "stack", "grid", "hero", "link_cards", "heatmap", "kanban_board", "tip", "metric_transition"]) {
+    assert.ok(types.includes(expected), "missing merged component: " + expected);
+  }
+  // The legacy xingyu-block vocabulary and the library catalog stay separate.
+  assert.deepEqual(XINGYU_DOCUMENT_BLOCK_CATALOG.map((entry) => entry.type), [
+    "quiz_result", "metric_grid", "status_list", "timeline",
+    "comparison", "flashcards", "chart", "steps", "sources",
+  ]);
+  for (const entry of XINGYU_DOCUMENT_COMPONENT_CATALOG) {
+    assert.match(xingyuDocumentMcpInstructions(), new RegExp(entry.type));
+    assert.match(getXingyuDocumentShortList(), new RegExp(entry.type));
+    assert.match(entry.guide, /\*|:|\[/, "component guide must describe its props: " + entry.type);
+  }
+  const composable = XINGYU_DOCUMENT_COMPONENT_CATALOG.filter((entry) => entry.children === "required").map((entry) => entry.type);
+  assert.deepEqual(composable.sort(), ["grid", "panel", "stack"]);
+});
+
+test("xingyu-document fences validate strictly and fall back to source on any failure", () => {
+  const document = { version: 1, blocks: [
+    { type: "hero", version: 1, props: { title: "概览", summary: "作者提供的说明。" } },
+    { type: "grid", version: 1, props: { columns: 2 }, children: [
+      { type: "metric", version: 1, props: { label: "示例", value: "42" } },
+      { type: "callout", version: 1, props: { title: "说明", body: "只有来源数据。", tone: "info" } },
+    ] },
+  ] };
+  assert.equal(parseXingyuDocument(JSON.stringify(document)).ok, true);
+  // A single library block is accepted and wrapped as a one-block document.
+  assert.equal(parseXingyuDocument(JSON.stringify({ type: "badge", version: 1, props: { label: "新", tone: "info" } })).ok, true);
+
+  for (const invalid of [
+    "",
+    "not json",
+    JSON.stringify({ version: 2, blocks: document.blocks }),
+    JSON.stringify({ version: 1, blocks: [] }),
+    JSON.stringify({ version: 1, blocks: [{ type: "unknown_component", version: 1, props: {} }] }),
+    JSON.stringify({ version: 1, blocks: [{ type: "hero", version: 1, props: { title: "缺少 summary" } }] }),
+    JSON.stringify({ version: 1, blocks: [{ type: "hero", version: 1, props: { title: "a", summary: "b", onClick: "alert(1)" } }] }),
+    JSON.stringify({ version: 1, blocks: [{ type: "metric", version: 1, props: { label: "a", value: "1" }, children: [] }] }),
+    JSON.stringify({ version: 1, blocks: [{ type: "stack", version: 1, props: {} }] }),
+    JSON.stringify({ version: 1, blocks: [{ type: "link_cards", version: 1, props: { items: [{ label: "x", url: "http://example.com" }] } }] }),
+    " ".repeat(130_000),
+  ]) assert.equal(parseXingyuDocument(invalid).ok, false, String(invalid).slice(0, 90));
+});
+
+test("the merged library stays a separable, host-agnostic subproject", async () => {
+  const [readme, pkg, adapter, styles] = await Promise.all([
+    source("packages/xingyu-components/README.md"),
+    source("packages/xingyu-components/package.json"),
+    source("features/document-blocks/xingyu-document.ts"),
+    source("features/document-blocks/XingyuDocumentStyles.tsx"),
+  ]);
+  const manifest = JSON.parse(pkg);
+  assert.equal(manifest.name, "@xingyu/components");
+  assert.equal(manifest.private, true);
+  assert.deepEqual(Object.keys(manifest.exports), ["./core", "./react", "./styles.css"]);
+  assert.match(readme, /XINGYU Components/);
+  // The host adapter is the only coupling point and imports nothing from app code.
+  assert.match(adapter, /packages\/xingyu-components\/src\/core\/index\.ts/);
+  assert.doesNotMatch(adapter, /@\/|from "\.\.\/\.\.\/app|from "\.\.\/\.\.\/db/);
+  assert.match(styles, /packages\/xingyu-components\/src\/styles\.css/);
+  assert.match(styles, /^"use client";/);
 });

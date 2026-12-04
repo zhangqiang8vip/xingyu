@@ -1,6 +1,6 @@
 import { createMcpHandler } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { xingyuBlockMcpInstructions } from "@/features/document-blocks/catalog";
+import { xingyuBlockMcpInstructions, xingyuDocumentMcpInstructions } from "@/features/document-blocks/catalog";
 import { ensureDatabase } from "@/db/bootstrap";
 import { authenticateMcp, rememberTokenUse, type McpAuth } from "./mcp-auth";
 import { registerDraftTools } from "./mcp/draft-tools";
@@ -57,7 +57,8 @@ function createBlogMcpServer(origin: string, clientLabel: string, auth: McpAuth)
           "若调用端只显示旧工具 create_draft / get_post / update_post，而没有 list_collaboration_spaces 和 propose_document_change，说明 ChatGPT 自定义 MCP 应用仍使用已发布时冻结的旧工具快照：请让工作区应用管理员到 Apps / Plugins 的操作控制中 Refresh 工具并启用、发布新增操作，然后在新会话中重新发现；仅重连账号或重复部署 Worker 不一定更新已经发布的工具列表。",
         ] : []),
         xingyuBlockMcpInstructions(),
-        "写作时可自主采用 xingyu-block JSON 围栏代码块制作富展示；普通叙述继续用 Markdown。组件必须使用有来源的事实，不要编造成绩、数值、任务状态、事件日期或来源，缺少依据先询问用户。",
+        xingyuDocumentMcpInstructions(),
+        "写作时可自主采用 xingyu-block 或 xingyu-document JSON 围栏代码块制作富展示；普通叙述继续用 Markdown。组件必须使用有来源的事实，不要编造成绩、数值、任务状态、事件日期或来源，缺少依据先询问用户。",
         "调用任何写入工具前，先向用户说明目标文章、当前状态与变更摘要；普通账号的 MCP 不提供站点发布权限。",
       ].join(" "),
     },

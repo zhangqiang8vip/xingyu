@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "hero",
+      "version": 1,
+      "props": {
+        "eyebrow": "EXAMPLE",
+        "title": "XINGYU Components",
+        "summary": "The host owns Markdown prose; components render structured information only."
+      }
+    },
+    {
+      "type": "grid",
+      "version": 1,
+      "props": {
+        "columns": 2
+      },
+      "children": [
+        {
+          "type": "metric",
+          "version": 1,
+          "props": {
+            "label": "Implemented base primitives",
+            "value": "7",
+            "note": "An illustrative count, not product usage analytics"
+          }
+        },
+        {
+          "type": "callout",
+          "version": 1,
+          "props": {
+            "title": "Safe by design",
+            "body": "Source text is never executed, and unknown blocks are preserved for fallback.",
+            "tone": "info"
+          }
+        }
+      ]
+    },
+    {
+      "type": "accordion",
+      "version": 1,
+      "props": {
+        "items": [
+          {
+            "question": "How is safety enforced?",
+            "answer": "All component input is validated against the published schema."
+          }
+        ]
+      }
+    }
+  ]
+}

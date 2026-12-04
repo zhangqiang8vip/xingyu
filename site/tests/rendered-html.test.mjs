@@ -231,6 +231,9 @@ test("public entry keeps rich reading assets behind interaction boundaries", asy
   assert.deepEqual(modalLink.dynamicImports, ["features/reader/ModalPostReader.tsx"]);
   assert.ok(modalLink.imports.every((name) => !name.includes("MarkdownRenderer") && !name.includes("mermaid")));
   assert.ok(katexEntry?.css?.some((name) => name.includes("MarkdownKatexStyles")), "KaTeX CSS must remain a separate asset");
+  const documentEntry = Object.values(manifest).find((entry) => entry.name === "XingyuDocumentStyles");
+  assert.ok(documentEntry?.css?.some((name) => name.includes("XingyuDocumentStyles")),
+    "merged component-library CSS must stay a separate asset, not inflate the main stylesheet");
   assert.match(viteConfig, /xingyu-katex-font-display/);
   assert.match(viteConfig, /replaceAll\("font-display:block", "font-display:swap"\)/);
   assert.ok(mainCss, "main public stylesheet is missing");

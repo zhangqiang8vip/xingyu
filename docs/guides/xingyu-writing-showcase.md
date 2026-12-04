@@ -705,6 +705,82 @@ flowchart LR
 
 测验统计由每题状态计算；指标保留提供的文字格式。闪卡可以揭示答案并切换卡片，不会记录学习成绩。图表支持 `bar`、`line`、`pie`，可展开原始数据；请只填真实的非负数值。教程里的命令仅展示文本。来源卡只接受 HTTPS 链接，资料内容需要自己核对。
 
+### 8.10 合并组件库 · `xingyu-document`
+
+组件库已合并进本仓库（`site/packages/xingyu-components`），提供另外 **26 个**受校验组件。语言名写成 `xingyu-document`，JSON 是一份完整文档：`blocks` 里每个区块用 `props` 传字段，只有 `stack`、`grid`、`panel` 可以带 `children`。
+
+```xingyu-document
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "hero",
+      "version": 1,
+      "props": {
+        "eyebrow": "演示",
+        "title": "合并后的组件语言",
+        "summary": "作者提供的说明文字，不包含自动推断。"
+      }
+    },
+    {
+      "type": "grid",
+      "version": 1,
+      "props": { "columns": 2 },
+      "children": [
+        { "type": "metric", "version": 1, "props": { "label": "组件数", "value": "26" } },
+        { "type": "progress", "version": 1, "props": { "label": "迁移进度", "value": 100, "note": "演示数值" } }
+      ]
+    },
+    {
+      "type": "callout",
+      "version": 1,
+      "props": { "title": "边界", "body": "只有受信任渲染器会运行，文档不能携带脚本或事件。", "tone": "info" }
+    }
+  ]
+}
+```
+
+:::details
+
+#### 复制完整写法
+
+````markdown
+```xingyu-document
+{
+  "version": 1,
+  "blocks": [
+    {
+      "type": "hero",
+      "version": 1,
+      "props": {
+        "eyebrow": "演示",
+        "title": "合并后的组件语言",
+        "summary": "作者提供的说明文字，不包含自动推断。"
+      }
+    },
+    {
+      "type": "grid",
+      "version": 1,
+      "props": { "columns": 2 },
+      "children": [
+        { "type": "metric", "version": 1, "props": { "label": "组件数", "value": "26" } },
+        { "type": "progress", "version": 1, "props": { "label": "迁移进度", "value": 100, "note": "演示数值" } }
+      ]
+    },
+    {
+      "type": "callout",
+      "version": 1,
+      "props": { "title": "边界", "body": "只有受信任渲染器会运行，文档不能携带脚本或事件。", "tone": "info" }
+    }
+  ]
+}
+```
+````
+
+:::
+
+完整字段说明由组件库自己的能力清单生成，并已注入 MCP 说明。可以先用 `hero`、`panel`、`grid` 搭结构，再放入图表、评分、看板等区块；普通段落、标题、列表和表格仍然用 Markdown，不要用组件重写它们。
+
 ## 9. 图片、附件与 MCP 写作
 
 图片沿用标准 Markdown：
