@@ -53,6 +53,21 @@
 
 **教训：** 后台样式存在 `globals.css` 与 `axis-evolution.css` 两层同权规则，`axis-*` 用更高特异性覆盖前者。改后台密度必须改 `axis-evolution.css`，否则改了不生效——这次先改了 globals 才发现。
 
+---
+
+## 第四批已实施（Toast 体系与列表节奏）
+
+| 改动 | 结果 |
+|---|---|
+| 新增 `ToastProvider` / `useToast` | 最多同时 3 条、悬停暂停计时、可选行内操作（如重试）、`error` 映射 `role="alert"`、Portal 到 `body` 以浮在对话框之上 |
+| 编辑器改用 toast | 删除 `.attachment-notice` 单条提示及其 CSS / keyframes；上传、插入、复制、删除四条路径统一走队列 |
+| 后台表格行节奏 | hover 填充 + 行首尾圆角 + 表头着色，行读起来是一块分组表面，而不是数据库网格 |
+| 测试契约同步 | 附件测试改为断言「编辑器调用 `toast.error/success`，Provider 把 tone 映射为 alert/status」，而不是已删除的 DOM 片段 |
+
+**为什么没做 8 个面板的列表行 DOM 重写：** 表格结构被 6 个面板复用，且 `th/td` 承担了 `data-label` 的移动端折叠。改成 `div` 列表需要同步改写移动端规则、筛选与批量操作，回归面大于收益。先用 CSS 拿到约八成观感，等后台信息架构调整时再一并重构。
+
+**仍未做：** 滚动驱动阅读进度（现有 rAF 已稳定，替换属性能优化而非缺陷）。
+
 
 ---
 
