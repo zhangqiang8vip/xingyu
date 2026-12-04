@@ -740,3 +740,32 @@ P2 原计划同时做「后台列表行化」。核查后发现真正使用 `<ta
 ### P2 收尾状态
 
 P2 的四项——SaveState 统一、Toast 队列（第一批已完成）、后台列表行化、搜索统一（首页与归档已共用 Field/Button，命令面板仍是独立形态）——主体已完成。剩余为 P3：滚动驱动阅读进度、View Transitions 页面切换、spring 指示器、玻璃降级与暗色令牌收尾，以及真机 iPhone Safari 验收。
+
+---
+
+## 14. P3 第一批：动效与材质收口（本轮）
+
+### 落地内容
+
+- **滚动驱动进度条**：`ScrollIndicator` 输出 `--scroll-travel`，CSS 用 `animation-timeline: scroll(root block)` 驱动滑块位移；不支持的浏览器继续走原 rAF 内联 `transform`。`aria-valuenow`、拖拽和键盘操作仍由 JS 维护，不把可访问性交给 CSS。
+- **分段控件 spring 指示器**：`Segmented` 用 `useLayoutEffect` + `ResizeObserver` 量出当前按钮的 `offsetLeft/offsetWidth`，写入 `--segment-x/--segment-w`；白色胶囊通过 `linear()` 弹簧曲线滑动，去掉了原来给每个按钮各自加背景的做法。`prefers-reduced-motion` 下关闭过渡。
+- **玻璃降级**：`@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)))` 下，导航岛、搜索面板、菜单、阅读器、Toast 等表面一律回退到不透明 `var(--surface)`；遮罩层单独回退到半透明深色，避免把正文完全盖白。
+- 新增 `--ease-spring` 令牌；`rendered-html.test.mjs` 新增 P3 契约（滚动动画、玻璃降级、弹簧令牌、指示器与 reduced-motion）。
+
+### 关键回归与修复
+
+第一版滚动动画在 `@supports` 块里写了 `transform:none!important`。实测 0% / 50% / 100% 三个滚动位置的 computed transform 全是 `none`——**`!important` 会盖掉 CSS 动画**。CSS 动画的级联优先级本来就高于普通声明（包括内联样式），删掉 `!important` 后实测位移为 `0 / 295.6 / 590.96px`，与 `--scroll-travel` 一致。
+
+### 验证
+
+- `tsc --noEmit` 通过；`eslint` 0 error / 7 既有 warning；`build` 通过。
+- `test:source` 183/183（新增 1 条 P3 契约）；`test:integration` 144/144。
+- 真实 Worker 后台验收四档案 × 9 区块全通过。
+- 分段控件实测：初始 `--segment-x:3px / w:54px`，点击「公开博客」后变为 `59px / 80px`，三条 `aria-pressed` 状态随之更新，截图确认指示器贴合选中项。
+- 主 CSS 260,329 bytes。
+
+### 仍未做
+
+- View Transitions 页面切换：`RouteTransition` 已有 `page/glass/dissolve/lift` 四套手写过渡，切换成本高于收益，暂不叠加原生 View Transitions。
+- 暗色令牌收尾：`globals.css` 仍有大量 `html[data-theme="dark"]` 硬编码色值，需要逐面板替换，属于独立大工程。
+- 真机 iPhone Safari 验收：本轮全部结论来自 Chromium，不能替代真机的键盘、安全区与滚动性能验证。

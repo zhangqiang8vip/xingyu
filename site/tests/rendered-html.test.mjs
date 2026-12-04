@@ -778,3 +778,20 @@ test("AXIS save state has one contract across every editing surface", async () =
   }
   assert.match(uiCss, /\.ui-save-state\[data-state="error"\]/);
 });
+
+test("AXIS P3 keeps compositor motion, reduced-motion exits and glass fallbacks", async () => {
+  const [globalCss, uiCss, indicator, segment] = await Promise.all([
+    source("app/globals.css"),
+    source("features/ui/ui.css"),
+    source("app/ScrollIndicator.tsx"),
+    source("features/ui/Segmented.tsx"),
+  ]);
+  assert.match(globalCss, /animation-timeline:\s*scroll\(root block\)/);
+  assert.match(globalCss, /@keyframes apple-scroll-thumb/);
+  assert.match(globalCss, /@supports not \(\(backdrop-filter: blur\(1px\)\)/);
+  assert.match(globalCss, /--ease-spring:\s*linear\(/);
+  assert.match(indicator, /--scroll-travel/);
+  assert.match(uiCss, /\.ui-segmented-indicator/);
+  assert.match(uiCss, /prefers-reduced-motion:reduce/);
+  assert.match(segment, /--segment-x/);
+});

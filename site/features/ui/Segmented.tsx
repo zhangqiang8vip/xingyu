@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 export type SegmentedOption<T extends string> = {
   value: T;
@@ -22,6 +22,22 @@ export default function Segmented<T extends string>({
   className?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => {
+      const index = options.findIndex((option) => option.value === value);
+      const button = root.querySelectorAll<HTMLButtonElement>("button")[index];
+      if (!button) return;
+      root.style.setProperty("--segment-x", `${button.offsetLeft}px`);
+      root.style.setProperty("--segment-w", `${button.offsetWidth}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [options, value]);
 
   const focusAt = (option: SegmentedOption<T>) => {
     const index = options.indexOf(option);
@@ -69,6 +85,7 @@ export default function Segmented<T extends string>({
       aria-label={label}
       onKeyDown={onKeyDown}
     >
+      <span className="ui-segmented-indicator" aria-hidden="true" />
       {options.map((option) => (
         <button
           key={option.value}
