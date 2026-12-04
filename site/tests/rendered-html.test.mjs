@@ -795,3 +795,14 @@ test("AXIS P3 keeps compositor motion, reduced-motion exits and glass fallbacks"
   assert.match(uiCss, /prefers-reduced-motion:reduce/);
   assert.match(segment, /--segment-x/);
 });
+
+test("AXIS dark palette uses semantic tokens for recurring surfaces", async () => {
+  const css = await source("app/globals.css");
+  for (const token of [
+    "--ink-strong:#f2f2f4", "--ink-soft:#f1f1f3", "--control:#29292d",
+    "--control-hover:#35353a", "--canvas-raised:#111113", "--surface-sunken:#18181b",
+    "--muted-control:#aaaab1",
+  ]) assert.ok(css.includes(token), `missing dark token ${token}`);
+  assert.match(css, /html\[data-theme="dark"\] body \{ color:var\(--ink-strong\); background:var\(--canvas\); \}/);
+  assert.match(css, /html\[data-theme="dark"\] \.post-card:not\(\.dark\) \{[^}]*background:var\(--surface-sunken\)/);
+});
