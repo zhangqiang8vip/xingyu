@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback,useEffect,useState } from "react";
+import { useCallback,useEffect,useRef,useState } from "react";
+import { useModalFocus } from "../ui/useModalFocus";
 import VditorEditor from "./VditorEditor";
 import AdminDocumentPreviewDialog from "./AdminDocumentPreviewDialog";
 
@@ -23,6 +24,8 @@ async function request<T>(url:string,method="GET",body?:object):Promise<Result<T
 export default function AdminSpaceCoauthorDialog({spaceId,spaceName,publicId,canWrite,authorName,avatarUrl,onShare,onClose,onUpdated}:{
   spaceId:number;spaceName:string;publicId?:string;canWrite:boolean;authorName:string;avatarUrl:string;onShare?:()=>void;onClose:()=>void;onUpdated:()=>void;
 }){
+  const dialogRef=useRef<HTMLElement>(null);
+  useModalFocus(dialogRef);
   const [doc,setDoc]=useState<Document|null>(null);
   const [title,setTitle]=useState("");
   const [content,setContent]=useState("");
@@ -162,7 +165,7 @@ export default function AdminSpaceCoauthorDialog({spaceId,spaceName,publicId,can
   }
   const editable=publicId?Boolean(doc?.canWrite):canWrite;
   return <div className="space-dialog-backdrop" onMouseDown={event=>event.target===event.currentTarget&&onClose()}>
-    <section className="space-dialog space-coauthor-dialog" role="dialog" aria-modal="true" aria-label={publicId?"协作文档":"新建协作文档"}>
+    <section ref={dialogRef} className="space-dialog space-coauthor-dialog" role="dialog" aria-modal="true" aria-label={publicId?"协作文档":"新建协作文档"}>
       <header><div><small>KNOWLEDGE SPACE · VERSION CONTROL</small>
         <h2>{publicId?title:"新建知识文章"}</h2><p>{spaceName}{doc?" · 版本 V"+doc.version:" · 新建草稿"}</p></div>
         <button type="button" onClick={onClose} aria-label="关闭">×</button></header>

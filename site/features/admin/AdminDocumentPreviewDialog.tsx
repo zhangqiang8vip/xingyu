@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArticleFrontstage, type ArticleDraft } from "./ArticleWritingStudio";
+import { useModalFocus } from "../ui/useModalFocus";
 
 type CollabDocument={publicId:string;title:string;content:string;spaceId:number;spaceName:string};
 type Props={
@@ -25,6 +26,8 @@ type Props={
 export default function AdminDocumentPreviewDialog({
   publicId,draft,spaceName,initialExcerpt,initialCategoryName,authorName,avatarUrl,onClose,escapeCloses=true,
 }:Props){
+  const dialogRef=useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef);
   const [loaded,setLoaded]=useState<ArticleDraft|null>(null);
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(Boolean(publicId&&!draft));
@@ -66,7 +69,7 @@ export default function AdminDocumentPreviewDialog({
   const active=draft??loaded;
   if(typeof document==="undefined")return null;
   return createPortal(
-    <div className="writing-studio mode-reading space-document-frontstage" role="dialog" aria-modal="true" aria-label="真实文章前台预览">
+    <div ref={dialogRef} className="writing-studio mode-reading space-document-frontstage" role="dialog" aria-modal="true" aria-label="真实文章前台预览">
       <header>
         <div className="writing-studio-brand"><i style={{background:"#0A84FF"}}/>
           <span>真实前台预览</span><b>{active?.title??"知识空间文档"}</b></div>

@@ -6,6 +6,7 @@ import ArticleEndMark from "./ArticleEndMark";
 import IslandSearch from "../navigation/IslandSearch";
 import { formatLongDate, isEditableTarget } from "@/app/content-utils";
 import MarkdownRenderer from "../markdown/MarkdownRenderer";
+import { useModalFocus } from "../ui/useModalFocus";
 import { adminReaderHref, adminReaderSearchParams, DEFAULT_ADMIN_READER_CONTEXT, normalizeAdminReaderContext, type AdminReaderContext, type AdminReaderReturnTarget } from "@/domain/reader/admin-reader-context";
 
 type ReaderPost = {
@@ -57,6 +58,8 @@ export default function ModalPostReader({ initialPublicId, readerScope="public",
   const [error, setError] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef);
   const tocListRef = useRef<HTMLDivElement>(null);
   const quickNavRef = useRef<HTMLElement>(null);
   const quickLongPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -332,7 +335,7 @@ export default function ModalPostReader({ initialPublicId, readerScope="public",
     setTocOpen(false);
   };
 
-  return <div className="reader-modal" role="dialog" aria-modal="true" aria-label={post?.title ?? "正在打开文章"} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div ref={dialogRef} className="reader-modal" role="dialog" aria-modal="true" aria-label={post?.title ?? "正在打开文章"} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="reader-layout" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
        <section className="reader-panel">
         <header className={`reader-toolbar${readerScope==="admin"?" admin-reader-toolbar":""}`}>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import VditorEditor from "./VditorEditor";
+import { useModalFocus } from "../ui/useModalFocus";
 import { formatLongDate } from "@/app/content-utils";
 
 type Mode="code"|"split"|"reading";
@@ -65,6 +66,8 @@ export function useSplitScrollSync(rootRef:RefObject<HTMLElement|null>,enabled=t
 }
 export default function ArticleWritingStudio({draft,categoryName,categoryColor,authorName,avatarUrl,initialMode="split",onChange,onPostVersionChange,onClose}:{draft:ArticleDraft;categoryName:string;categoryColor:string;authorName:string;avatarUrl:string;initialMode?:Mode;onChange:(content:string)=>void;onPostVersionChange?:(version:number)=>void;onClose:()=>void}){
   const [mode,setMode]=useState<Mode>(initialMode);
+  const dialogRef=useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef);
   useEffect(()=>{const close=(event:KeyboardEvent)=>{if(event.key==="Escape")onClose()};window.addEventListener("keydown",close);const overflow=document.body.style.overflow;document.body.style.overflow="hidden";return()=>{window.removeEventListener("keydown",close);document.body.style.overflow=overflow}},[onClose]);
   useEffect(()=>{
     if(mode!=="split")return;
@@ -120,7 +123,7 @@ export default function ArticleWritingStudio({draft,categoryName,categoryColor,a
     observer.observe(root,{childList:true,subtree:true});
     return()=>{observer.disconnect();source?.removeEventListener("scroll",onSourceScroll);frame?.removeEventListener("load",attachFrame);detachFrame()};
   },[mode]);
-  return <div className={`writing-studio mode-${mode}`} role="dialog" aria-modal="true" aria-label="沉浸式文章写作">
+  return <div ref={dialogRef} className={`writing-studio mode-${mode}`} role="dialog" aria-modal="true" aria-label="沉浸式文章写作">
     <header><div className="writing-studio-brand"><i style={{background:categoryColor}}/><span>实时写作</span><b>{draft.title||"未命名文章"}</b></div><div className="writing-mode-switch" role="group" aria-label="写作方式"><button type="button" aria-pressed={mode==="code"} className={mode==="code"?"active":""} onClick={()=>setMode("code")}>源码</button><button type="button" aria-pressed={mode==="split"} className={mode==="split"?"active":""} onClick={()=>setMode("split")}>分屏</button><button type="button" aria-pressed={mode==="reading"} className={mode==="reading"?"active":""} onClick={()=>setMode("reading")}>阅读</button></div><div className="writing-studio-actions"><span>预览与写作共用一份草稿 · 返回表单后保存</span><button type="button" onClick={onClose} title="返回编辑表单，保存后才会提交修改">返回编辑</button></div></header>
     <main>{mode!=="reading"&&<section className="writing-source"><div><span>MARKDOWN SOURCE</span><small>输入 / 使用指令 · Ctrl+V 粘贴图片</small></div><VditorEditor value={draft.content} onChange={onChange} previewMode="editor" autoFocus attachments postId={draft.id} postVersion={draft.version} onPostVersionChange={onPostVersionChange}/></section>}{mode!=="code"&&<ArticleFrontstage key={draft.publicId ?? draft.id ?? "new-draft"} draft={draft} categoryName={categoryName} categoryColor={categoryColor} authorName={authorName} avatarUrl={avatarUrl}/>}</main>
   </div>;

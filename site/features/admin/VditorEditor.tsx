@@ -4,6 +4,7 @@ import "vditor/dist/index.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type Vditor from "vditor";
 import { removeAttachmentReference } from "@/domain/attachments/markdown-reference";
+import { useModalFocus } from "../ui/useModalFocus";
 import { mermaidAppearance } from "../markdown/mermaid-theme";
 
 const slashHints = [
@@ -32,6 +33,8 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
   const [uploadState,setUploadState]=useState<"idle"|"uploading"|"done"|"error">("idle");
   const [attachmentItems,setAttachmentItems]=useState<AttachmentItem[]>([]);
   const [managerOpen,setManagerOpen]=useState(false);
+  const managerRef = useRef<HTMLElement>(null);
+  useModalFocus(managerRef, managerOpen, () => setManagerOpen(false));
   const [managerLoading,setManagerLoading]=useState(false);
   const [managerMessage,setManagerMessage]=useState("");
   const [deleteCandidate,setDeleteCandidate]=useState<string|null>(null);
@@ -270,7 +273,7 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
     <div className="vditor-host" ref={hostRef} />
     {notice&&<div className={`attachment-notice ${notice.kind}`} role={notice.kind==="error"?"alert":"status"} aria-live="polite"><i>{notice.kind==="error"?"!":"✓"}</i><div><b>{notice.title}</b><span>{notice.detail}</span></div><button type="button" onClick={()=>setNotice(null)} aria-label="关闭提示">×</button></div>}
     {attachments&&managerOpen&&<div className="attachment-manager-backdrop" onMouseDown={(event)=>event.target===event.currentTarget&&setManagerOpen(false)}>
-      <section className="attachment-manager" role="dialog" aria-modal="true" aria-labelledby="attachment-manager-title">
+      <section ref={managerRef} className="attachment-manager" role="dialog" aria-modal="true" aria-labelledby="attachment-manager-title">
         <header><div><small>ARTICLE ASSETS</small><h3 id="attachment-manager-title">本文附件</h3><p>{postId?"管理这篇文章已经上传的文件。":"新文章保存后，正文中的附件会自动归档到本文。"}</p></div><button type="button" onClick={()=>setManagerOpen(false)} aria-label="关闭附件管理">×</button></header>
         <label className={`attachment-manager-upload ${uploadState}`}><input type="file" multiple accept={ATTACHMENT_ACCEPT} disabled={uploadState==="uploading"} onChange={(event)=>{const files=Array.from(event.target.files??[]);event.target.value="";void uploadFiles(files)}}/><i>＋</i><span><b>{uploadState==="uploading"?"正在上传，请稍候…":"上传并插入正文"}</b><small>图片、PDF、Markdown、ZIP、Office 等 · 单个最大 25 MB</small></span></label>
         <div className="attachment-manager-list">

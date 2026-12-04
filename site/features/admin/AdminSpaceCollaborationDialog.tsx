@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback,useEffect,useState,type FormEvent } from "react";
+import { useCallback,useEffect,useRef,useState,type FormEvent } from "react";
+import { useModalFocus } from "../ui/useModalFocus";
 
 type Role="owner"|"admin"|"editor"|"viewer";
 type Access={id:number;name:string;role:Role;canWrite:boolean;canManage:boolean};
@@ -21,6 +22,8 @@ const ROLE_LABEL:Record<Role,string>={owner:"所有者",admin:"管理员",editor
 export default function AdminSpaceCollaborationDialog({spaceId,spaceName,onClose,onUpdated}:{
   spaceId:number;spaceName:string;onClose:()=>void;onUpdated?:()=>void;
 }){
+  const dialogRef=useRef<HTMLElement>(null);
+  useModalFocus(dialogRef);
   const [details,setDetails]=useState<SpaceDetails|null>(null);
   const [email,setEmail]=useState("");
   const [role,setRole]=useState<"admin"|"editor"|"viewer">("editor");
@@ -66,7 +69,7 @@ export default function AdminSpaceCollaborationDialog({spaceId,spaceName,onClose
   }
   const access=details?.access;
   return <div className="space-dialog-backdrop" onMouseDown={event=>event.target===event.currentTarget&&onClose()}>
-    <section className="space-dialog space-collab-dialog" role="dialog" aria-modal="true" aria-label={spaceName+"协作管理"}>
+    <section ref={dialogRef} className="space-dialog space-collab-dialog" role="dialog" aria-modal="true" aria-label={spaceName+"协作管理"}>
       <header><div><small>KNOWLEDGE SPACE · COLLABORATION</small><h2>协作者与邀请</h2><p>{spaceName}</p></div>
         <button type="button" onClick={onClose} aria-label="关闭">×</button></header>
       <div className="space-collab-dialog-body">

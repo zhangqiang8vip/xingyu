@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readApiJson } from "@/app/api-response";
+import { useModalFocus } from "../ui/useModalFocus";
 
 type PreviewLink={id:number;expiresAt:number;createdAt:string;revokedAt:string|null;lastViewedAt:string|null;viewCount:number;active:boolean};
 
 export default function AdminPreviewShareDialog({post,onClose,apiPath}:{post:{id:number;title:string};onClose:()=>void;apiPath?:string}){
+  const dialogRef=useRef<HTMLElement>(null);
+  useModalFocus(dialogRef);
   const endpoint=apiPath??`/api/posts/${post.id}/preview-links`;
   const [links,setLinks]=useState<PreviewLink[]>([]);
   const [lifetime,setLifetime]=useState(7*24*60*60);
@@ -56,7 +59,7 @@ export default function AdminPreviewShareDialog({post,onClose,apiPath}:{post:{id
   }
 
   return <div className="preview-share-backdrop" onMouseDown={(event)=>event.target===event.currentTarget&&onClose()}>
-    <section className="preview-share-dialog" role="dialog" aria-modal="true" aria-labelledby="preview-share-title">
+    <section ref={dialogRef} className="preview-share-dialog" role="dialog" aria-modal="true" aria-labelledby="preview-share-title">
       <header><div><small>PRIVATE PREVIEW</small><h2 id="preview-share-title">邀请预览</h2><p>《{post.title}》</p></div><button type="button" onClick={onClose} aria-label="关闭">×</button></header>
       <div className="preview-share-security"><i>◇</i><div><b>单篇、只读、可撤销</b><span>受邀者无法进入后台、搜索私密文章或浏览相邻内容。</span></div></div>
       <div className="preview-share-create"><label>有效期限<select value={lifetime} onChange={(event)=>setLifetime(Number(event.target.value))}><option value={24*60*60}>24 小时</option><option value={7*24*60*60}>7 天</option><option value={30*24*60*60}>30 天</option></select></label><button type="button" onClick={()=>void create()} disabled={working}>{working?"正在生成…":"生成新链接"}</button></div>

@@ -5,6 +5,7 @@ import ScrollIndicator from "./ScrollIndicator";
 import RouteTransition from "./RouteTransition";
 import { getSiteSettings } from "@/db/queries";
 import DismissibleDetails from "@/features/markdown/DismissibleDetails";
+import FocusReturnTracker from "@/features/ui/FocusReturnTracker";
 
 const preferenceBootstrap = `(function(){try{var root=document.documentElement;var themeSaved=localStorage.getItem("xingyu-theme-mode");var legacy=localStorage.getItem("xingyu-theme");var theme=(themeSaved==="light"||themeSaved==="dark"||themeSaved==="system")?themeSaved:((legacy==="light"||legacy==="dark")?legacy:"system");var dark=theme==="system"?matchMedia("(prefers-color-scheme: dark)").matches:theme==="dark";var readingSaved=localStorage.getItem("xingyu-reading-mode");var reading=readingSaved==="page"?"page":"modal";var motionSaved=localStorage.getItem("xingyu-motion-mode");var motion=(motionSaved==="flip"||motionSaved==="static")?motionSaved:(matchMedia("(prefers-reduced-motion: reduce)").matches?"static":"flip");root.dataset.themeMode=theme;root.dataset.theme=dark?"dark":"light";root.dataset.readingMode=reading;root.dataset.motionMode=motion;root.style.colorScheme=dark?"dark":"light"}catch(e){}})();`;
 
@@ -26,7 +27,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html:preferenceBootstrap }} /></head>
-      <body id="page-content"><RouteTransition>{children}</RouteTransition><ScrollIndicator /><DismissibleDetails /><GlobalAskAssistant /></body>
+      <body id="page-content"><FocusReturnTracker /><RouteTransition>{children}</RouteTransition><ScrollIndicator /><DismissibleDetails /><GlobalAskAssistant /></body>
     </html>
   );
 }
