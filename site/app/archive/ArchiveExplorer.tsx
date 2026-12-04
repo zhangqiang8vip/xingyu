@@ -131,6 +131,7 @@ export default function ArchiveExplorer({ initialRows, initialNextCursor, catego
         slug={post.slug}
         leading={<time>{formatMonthDay(post.publishedAt)}</time>}
         trailing={<b>↗</b>}
+        trailingHidden
       >
         <span style={{ color: post.categoryColor ?? undefined }}>{post.categoryName}</span>
         <h2>{post.title}</h2>

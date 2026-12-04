@@ -970,3 +970,29 @@ body:has(.admin-shell .space-document-frontstage) .xy-ai-launcher{
  * appear before the lower-priority model, PAT and setup panels. The existing
  * AXIS panel, font, search island and route stay intact. */
 .admin-shell .activation-config > .axis-connection-manager{order:-1}
+
+/* Admin lists use the same ListRow primitive as the public archive. */
+.admin-shell .axis-admin-list-page .admin-list-head {
+  display:grid; grid-template-columns:56px minmax(0,1fr) auto;
+  align-items:center; gap:14px; padding:11px 19px;
+  color:var(--admin-muted); border-bottom:1px solid var(--admin-line);
+  font-size:12px; font-weight:600;
+}
+.admin-shell .axis-admin-list-page .admin-list-head>span:last-child { text-align:right; }
+.admin-shell .axis-admin-list-page .ui-list-row-leading>span {
+  width:36px; height:36px; display:grid; place-items:center; flex:none;
+  color:var(--admin-copy); border-radius:9px; background:var(--admin-control); font-size:12px;
+}
+.admin-shell .axis-admin-list-page .ui-list-row { min-height:72px; }
+.admin-shell .axis-admin-list-page .ui-list-row:hover { background:var(--admin-control); }
+.admin-shell .axis-admin-list-page .ui-list-row-content>b { color:var(--admin-ink); }
+.admin-shell .axis-admin-list-page .row-actions { justify-content:flex-end; }
+@media(max-width:700px){
+  .admin-shell .axis-admin-list-page .admin-list-head {
+    grid-template-columns:43px minmax(0,1fr); padding:11px 14px;
+  }
+  .admin-shell .axis-admin-list-page .admin-list-head>span:last-child { display:none; }
+  .admin-shell .axis-admin-list-page .ui-list-row-content>.ui-list-row-meta {
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+}

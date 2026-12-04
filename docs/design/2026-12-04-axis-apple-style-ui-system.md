@@ -700,3 +700,43 @@ P2 原计划同时做「后台列表行化」。核查后发现真正使用 `<ta
 ### 下一刀
 
 后台列表行化：给 `ListRow` 增加宽 trailing 槽位，先迁 `AdminFilesPanel`（2 个操作）再迁 `AdminArticlesPanel`（4 个操作），每步都用 `visual-backstage-acceptance.mjs` 做前后截图对照。
+
+---
+
+## 13. P2 第二批：后台列表行化（本轮）
+
+### 落地内容
+
+- `ListRow` 新增 `wideTrailing` 与 `trailingHidden`：前者把 trailing 从 32px 圆形槽位放开为自适应操作区，后者只给纯装饰配件（如归档卡片的 `↗`）加 `aria-hidden`。后台的 4 个操作按钮因此不会被读屏吞掉。
+- `AdminFilesPanel` 与 `AdminArticlesPanel` 的 `<table>` 全部改成 `ListRow` + 表头行：
+  - 文件行：图标 · 文件名/类型 · 关联文章/范围/大小/日期 · 打开/下载
+  - 文章行：图标 · 标题/Slug · 分类/状态/浏览/发布时间 · 浏览/分享预览/编辑/删除
+- 信息按 HIG 的 inset grouped 规则收进一条 meta 行，不再用 6 列平铺；空态改用 `Card`。
+- 新增 `.admin-list-head` 与 `.ui-list-row-meta`；小屏时宽 trailing 行改为两行网格，操作按钮落到第二行。
+
+### 关键回归与修复
+
+用测试 harness 插入 3 篇文章和 1 个附件后单独截图，发现 390px 下 4 个操作按钮把内容列压到约 40px，Slug 被挤成逐字竖排（行高 237px）。修复：
+
+```css
+@media(max-width:800px){
+  .ui-list-row[data-wide-trailing="true"] { grid-template-columns:43px minmax(0,1fr); row-gap:12px; }
+  .ui-list-row[data-wide-trailing="true"] .ui-list-row-trailing { grid-column:2; justify-content:flex-start; }
+}
+```
+
+修复后手机行高 149px，标题与 Slug 横向省略，操作按钮完整位于第二行。
+
+**教训：** `visual-backstage-acceptance.mjs` 的测试会话里没有文章和附件，表格改造若只看这套截图会漏掉真实行布局；必须额外插入种子数据再看一次。
+
+### 验证
+
+- `tsc --noEmit` 通过；`eslint` 0 error / 7 既有 warning；`build` 通过。
+- `test:source` 182/182；`test:integration` 144/144。
+- `visual-backstage-acceptance.mjs` 四档案 × 9 区块全通过，无横向溢出。
+- 种子数据截图：桌面文章行 95px / 4 按钮单行，文件行 94px / 2 按钮；手机文章行 149px / 4 按钮在第二行，文件行 148px。
+- 主 CSS 259,060 bytes。
+
+### P2 收尾状态
+
+P2 的四项——SaveState 统一、Toast 队列（第一批已完成）、后台列表行化、搜索统一（首页与归档已共用 Field/Button，命令面板仍是独立形态）——主体已完成。剩余为 P3：滚动驱动阅读进度、View Transitions 页面切换、spring 指示器、玻璃降级与暗色令牌收尾，以及真机 iPhone Safari 验收。

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { readApiJson } from "@/app/api-response";
+import ListRow from "../ui/ListRow";
+import Card from "../ui/Card";
 
 type FileItem = {
   id: string;
@@ -81,22 +83,23 @@ export default function AdminFilesPanel({ isPersonalAccount = false }: { isPerso
         <span role="status">{loading?"正在读取文件…":message?"读取未完成":`已显示 ${files.length} 个文件 · 最多 100 个`}</span>
       </div>
     </div>
-    <div className="table-wrap">
-      <table aria-label="站点与知识空间附件">
-        <thead><tr><th>文件</th><th>关联文章</th><th>范围</th><th>大小</th><th>添加时间</th><th>操作</th></tr></thead>
-        <tbody>
-          {loading ? <tr><td colSpan={6} className="table-empty">正在读取文件…</td></tr>
-            : files.length === 0 ? <tr><td colSpan={6} className="table-empty">{message?"文件读取失败，请使用上方重试按钮":appliedQuery?"当前搜索没有匹配的文件":"还没有附件；上传文章图片后可在这里管理"}</td></tr>
-            : files.map((file) => <tr key={file.id}>
-              <td data-label="文件"><div className="title-cell"><span>↗</span><div><b>{file.filename}</b><small>{file.contentType}</small></div></div></td>
-              <td data-label="文章"><b>{file.articleTitle}</b></td>
-              <td data-label="范围">{file.visibility === "public" ? "公开文件" : file.visibility === "personal" ? "我的文件" : "私有文件"}</td>
-              <td data-label="大小">{formatBytes(file.size)}</td>
-              <td data-label="添加时间">{file.createdAt ? new Date(file.createdAt).toLocaleDateString("zh-CN") : "—"}</td>
-              <td data-label="操作"><div className="row-actions"><a href={file.url} target="_blank" rel="noreferrer">打开</a><a href={file.url} download>下载</a></div></td>
-            </tr>)}
-        </tbody>
-      </table>
+    <div className="table-wrap admin-list" role="list" aria-label="站点与知识空间附件">
+      <div className="admin-list-head" aria-hidden="true"><span>文件</span><span>关联信息</span><span>操作</span></div>
+      {loading
+        ? <Card className="table-empty"><b>正在读取文件…</b></Card>
+        : files.length === 0
+          ? <Card className="table-empty"><b>{message?"文件读取失败，请使用上方重试按钮":appliedQuery?"当前搜索没有匹配的文件":"还没有附件；上传文章图片后可在这里管理"}</b></Card>
+          : files.map((file) => <ListRow
+            key={file.id}
+            role="listitem"
+            wideTrailing
+            leading={<span aria-hidden="true">↗</span>}
+            trailing={<div className="row-actions"><a href={file.url} target="_blank" rel="noreferrer">打开</a><a href={file.url} download>下载</a></div>}
+          >
+            <b>{file.filename}</b>
+            <small>{file.contentType}</small>
+            <span className="ui-list-row-meta">{file.articleTitle} · {file.visibility === "public" ? "公开文件" : file.visibility === "personal" ? "我的文件" : "私有文件"} · {formatBytes(file.size)} · {file.createdAt ? new Date(file.createdAt).toLocaleDateString("zh-CN") : "—"}</span>
+          </ListRow>)}
     </div>
   </section>;
 }
