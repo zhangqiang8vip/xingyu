@@ -834,3 +834,28 @@ P2 的四项——SaveState 统一、Toast 队列（第一批已完成）、后�
 连续 5 轮前台 `npm test` 全部 144/144，通过；此前 4 个失败未复现。排查中发现后台沙箱下 `dist/.openai` 累积到 56 个文件会触发批量删除保护，使构建在 `closeBundle` 阶段失败——这是环境/沙箱因素，前台放行后消失，不是前端代码缺陷。集成用例未发现偏紧超时。按不可复现的环境偶发处理，不改测试逻辑。
 
 **仍需真机：** 用户明确表示走内网直接访问，不需要发布预览链接；因此 iPhone Safari 验收由用户自行完成。
+
+---
+
+## 17. 分支清理与上线记录（本轮）
+
+### 上线
+
+- `design/floor-p0` 的 20 个提交快进合并到本地 `main` 并推送到 `origin/main`（`9825645..c27e2ec`）。
+- `deploy-production.yml` 是手动 `workflow_dispatch`，必须输入 `DEPLOY`；合并本身不发布生产，部署由用户在 GitHub Actions 自行触发。
+
+### 清理判断方法
+
+不按分支名猜，而是用两个客观指标：
+
+1. 分支新增的文件是否仍存在于 `origin/main`（`git ls-tree -r --name-only` 对照 `git diff --diff-filter=A`）
+2. 关键能力是否已在主线代码中（OAuth 昵称与来源、后台健康摘要、连接首用态、导航 `aria-current`/`aria-expanded`、加密备份脚本、revision delta 存储与压缩）
+
+### 清理结果
+
+- 本地：删除 4 个已合并分支（`codex/mcp-schema-audit-fix`、`design/floor-p0`、`integration/private-beta-sprint-01`，外加需先移走失效 worktree 的 `compare_axiqra_projects`）。保留 `main` 与 `feat/holistic-ux-polish`。
+- 远端 `beta-fork`：先删 4 个补丁已等价进入主线的分支，再删 13 个改动已落地或属一次性 CI 实验的分支。
+- 保留：`beta-fork/main`（默认分支）、`beta-fork/refactor/axis-island-foundation-20261112`（唯一含生产不存在文件的原型：营销首页 `XingyuMarketingHome.tsx` + CSS + 视觉验收 + 预览部署 workflow）。
+- `feat/holistic-ux-polish` 有 5 个生产里不存在的文件，但与本轮有 17 个文件重叠，整支合并冲突面大；作为备选功能池保留，不做整体合并。
+
+最终分支数：本地 2，`beta-fork` 2，`origin` 1，远端合计 3。工作区干净，生产主线仍为 `c27e2ec`。
