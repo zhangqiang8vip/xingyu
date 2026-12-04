@@ -26,6 +26,22 @@
 
 ---
 
+## 第二批已实施（无障碍与后台可读性）
+
+| 改动 | 文件 | 结果 |
+|---|---|---|
+| 新增 `useModalFocus`：Tab/Shift+Tab 循环、越界拉回、关闭后焦点归还、嵌套弹窗让位 | `features/ui/useModalFocus.ts` | 30 次 Tab 零逃逸（真实 Chromium 断言） |
+| 接入 7 个对话框：阅读器、写作工作室、分享预览、共创、协作、文档预览、附件管理器 | 对应组件 +1 行 ref | 全局 AI 助手此前已自带同款陷阱，无需改动 |
+| 新增 `FocusReturnTracker` | `app/layout.tsx` | 弹窗懒加载时也能记住触发元素；Esc 关闭后焦点回到卡片 |
+| 后台表格：表头 10→12、标题 13→14、slug 12、操作按钮 12px / 30px 命中区 | `globals.css`、`admin.css` | 四列操作仍单行，无换行溢出 |
+| 搜索：三点加载换成等高骨架、面板改为不透明、结果标签 8–9→11–13px | `globals.css`、`IslandSearch.tsx` | 加载不跳版；面板不再透出背后大标题 |
+
+**未合并三套搜索的原因：** 首页与归档的 `<form action="/archive">` 是无 JS 时的降级路径，命令面板是有 JS 时的增强。合并会牺牲渐进增强，收益低于成本。真正的不一致在空态与错误态，已在命令面板补齐骨架、空态与 `aria-busy`。
+
+**仍未做：** Toast 队列（`.attachment-notice` 仍是单条）、滚动驱动阅读进度、后台列表行化。前两项是增强，不是缺陷；第三项需要改 8 个面板的结构。
+
+---
+
 ## 0. 结论摘要
 
 1. **参考对象需要校准。** `Nutlope/hallmark` 不是一个组件库，而是"50 套材质主题 + 三道质量闸门 + audit / refine / redesign 三个动作"的设计技能包。它能给本项目的是**评审标准与反模式清单**，不是可复制的按钮和卡片。真正可借"苹果风组件"的是 Apple HIG、Liquid Glass 的分层规则，以及 shadcn/ui、Radix、Motion、cmdk、sonner、vaul 这些**行为层**实现。
