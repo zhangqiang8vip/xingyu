@@ -87,8 +87,8 @@ export default function BlogHomeExperience({
       :<StableLink key={slug} className={active?"active":""} href={slug==="all"?"/":`/?category=${slug}`}>{content}</StableLink>;
   };
 
-  const card=(post:BlogHomePost,index:number,featuredCard=false)=>{
-    const cardClass=`post-card${featuredCard?" featured":index%3===1?" dark":""}`;
+  const card=(post:BlogHomePost,featuredCard=false)=>{
+    const cardClass=`post-card${featuredCard?" featured":""}`;
     const cardContent=<>
       <div className="card-copy">
         <span className="post-category" style={{"--post-category-color":post.categoryColor??"#0071e3"} as CSSProperties}>{personalAccount ? (post.visibility==="public" ? post.categoryName : "个人文章") : admin?(post.spaceId?post.spacePath||"知识空间":post.status==="draft"?"公开草稿":post.categoryName):post.categoryName}</span>
@@ -122,7 +122,7 @@ export default function BlogHomeExperience({
 
     <section className={`article-section${admin?" admin-shared-articles":""}`} id={admin?"admin-articles":"articles"}>
       <div className="section-heading">
-        <div><p>{admin?"ALL WRITING":"SELECTED WRITING"}</p><h2 data-preview-field="homeSectionTitle">{admin?"全部内容":settings.homeSectionTitle}</h2></div>
+        <div><h2 data-preview-field="homeSectionTitle">{admin?"全部内容":settings.homeSectionTitle}</h2></div>
         {admin?<div className="admin-visibility-switch" aria-label="内容范围">{(["all","public","private"] as const).map((value)=><button type="button" className={visibility===value?"active":""} key={value} onClick={()=>onVisibilityChange?.(value)}>{value==="all"?"全部":value==="public"?(personalAccount?"公开文章":"公开博客"):(personalAccount?"我的文章":"知识空间")}</button>)}</div>:<form className="search" action="/archive" method="get">{selectedCategory!=="all"&&<input type="hidden" name="category" value={selectedCategory}/>}<input name="q" placeholder="搜索全部文章" aria-label="搜索全部文章"/><button type="submit">搜索</button></form>}
       </div>
 
@@ -135,7 +135,7 @@ export default function BlogHomeExperience({
         </details>
       </div>
 
-      {!posts.length?<div className="empty-state"><b>没有找到文章</b><p>{admin?"当前范围还没有内容，可以切换分类或开始写作。":"换一个关键词或分类试试看。"}</p></div>:<div className="post-grid">{featured&&card(featured,0,true)}{rest.map((post,index)=>card(post,index,false))}</div>}
+      {!posts.length?<div className="empty-state"><b>没有找到文章</b><p>{admin?"当前范围还没有内容，可以切换分类或开始写作。":"换一个关键词或分类试试看。"}</p></div>:<div className="post-grid">{featured&&card(featured,true)}{rest.map((post)=>card(post,false))}</div>}
       {posts.length>0&&<div className="archive-cta"><span>{personalAccount?"同一套管理界面，内容按当前账号权限隔离":admin?"这里使用与公开博客完全相同的阅读体验":"首页只保留精选与最新文章"}</span>{admin?<button type="button" onClick={onOpenArticles}>管理全部文章 <b>→</b></button>:<Link href={selectedCategory==="all"?"/archive":`/archive?category=${selectedCategory}`}>浏览全部文章 <b>→</b></Link>}</div>}
     </section>
 

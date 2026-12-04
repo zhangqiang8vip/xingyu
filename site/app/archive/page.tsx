@@ -31,7 +31,7 @@ export default async function ArchivePage({ searchParams }: { searchParams: Page
   return <main className="archive-page">
     <SiteNavigation brandName={settings.brandName} current="archive"><ArchiveNavCenter categories={categories} category={category} query={query} /></SiteNavigation>
     <section className="archive-hero">
-      <p>ALL WRITING</p><h1>文章</h1><span>把时间交还给文章。按分类浏览，或搜索{settings.brandName}的全部内容。</span>
+      <h1>文章</h1><span>把时间交还给文章。按分类浏览，或搜索{settings.brandName}的全部内容。</span>
       <form className="archive-search" action="/archive" method="get"><input name="q" defaultValue={query} placeholder="搜索标题、摘要与正文" aria-label="搜索全部文章" />{category !== "all" && <input type="hidden" name="category" value={category} />}<button>搜索</button></form>
     </section>
     <section className="archive-shell" id="archive-list">
