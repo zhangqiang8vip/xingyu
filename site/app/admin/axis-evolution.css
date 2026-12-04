@@ -488,11 +488,11 @@ html[data-theme="dark"] body:has(.admin-search-island .admin-article-search.acti
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
 .axis-admin-list-page .table-wrap .row-actions{
-  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  display:flex;align-items:center;gap:6px;flex-wrap:nowrap;
 }
 .axis-admin-list-page .table-wrap .row-actions :is(button,a){
   display:inline-flex;align-items:center;justify-content:center;
-  min-height:36px;padding:7px 11px;line-height:1.25;
+  min-height:32px;padding:0 7px;line-height:1.25;
   border-radius:9px;font-size:12px;white-space:nowrap;
 }
 .axis-admin-list-page .table-wrap .table-empty{

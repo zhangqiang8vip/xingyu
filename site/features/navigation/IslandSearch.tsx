@@ -19,6 +19,8 @@ export default function IslandSearch({ initialText, excludeSlug, onSelect, varia
   const [selected, setSelected] = useState(0);
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   const resultsId = `island-search-${useId().replace(/:/g, "")}`;
 
   const dismiss = useCallback(() => {
@@ -33,6 +35,7 @@ export default function IslandSearch({ initialText, excludeSlug, onSelect, varia
     setOpen(true);
     setQuery("");
     setRows([]);
+    setFailed(false);
     setSelected(0);
     setHoveredSlug(null);
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -81,13 +84,14 @@ export default function IslandSearch({ initialText, excludeSlug, onSelect, varia
         if (!response.ok) throw new Error("search failed");
         const data = await response.json() as { rows: SearchPost[] };
         setRows(visibleIslandSearchRows(data.rows,excludeSlug,query));
+        setFailed(false);
         setSelected(0); setHoveredSlug(null);
       } catch (error) {
-        if (!(error instanceof DOMException && error.name === "AbortError")) setRows([]);
+        if (!(error instanceof DOMException && error.name === "AbortError")) { setRows([]); setFailed(true); }
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }, 120);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [excludeSlug, open, query, scope]);
+  }, [excludeSlug, open, query, retryKey, scope]);
 
   useEffect(() => {
     const list = resultsRef.current;
@@ -121,8 +125,8 @@ export default function IslandSearch({ initialText, excludeSlug, onSelect, varia
       </div>
       <div className="island-search-dropdown" onMouseLeave={() => setHoveredSlug(null)}>
         <div ref={resultsRef} className="island-search-results" id={resultsId} role="listbox" aria-busy={loading}>
-          <header><span>{query.trim() ? "实时搜索" : "最近文章"}</span><b>{loading ? "检索中" : `${rows.length} 个结果`}</b></header>
-          {loading && rows.length === 0 ? <div className="island-search-skeleton" aria-hidden="true">{[0,1,2,3].map((row)=><div key={row}><i /><span><b /><em /></span></div>)}</div> : rows.length === 0 ? <div className="island-search-empty"><b>没有找到相关内容</b><span>换一个关键词试试看</span></div> : rows.map((row, index) => <button id={`${resultsId}-result-${row.id}`} className={selected === index ? "selected" : ""} type="button" role="option" aria-selected={selected === index} key={row.id} onMouseEnter={() => { setSelected(index); setHoveredSlug(row.slug); }} onFocus={() => { setSelected(index); setHoveredSlug(row.slug); }} onClick={() => openPost(row)}>
+          <header><span>{query.trim() ? "实时搜索" : "最近文章"}</span><b>{loading ? "检索中" : failed ? "检索失败" : `${rows.length} 个结果`}</b></header>
+          {loading && rows.length === 0 ? <div className="island-search-skeleton" aria-hidden="true">{[0,1,2,3].map((row)=><div key={row}><i /><span><b /><em /></span></div>)}</div> : failed ? <div className="island-search-empty" role="status"><b>搜索暂时不可用</b><span>网络可能不稳定，请稍后再试。</span><button type="button" onClick={() => { setFailed(false); setRetryKey((key) => key + 1); }}>重试搜索</button></div> : rows.length === 0 ? <div className="island-search-empty"><b>没有找到相关内容</b><span>换一个关键词试试看</span></div> : rows.map((row, index) => <button id={`${resultsId}-result-${row.id}`} className={selected === index ? "selected" : ""} type="button" role="option" aria-selected={selected === index} key={row.id} onMouseEnter={() => { setSelected(index); setHoveredSlug(row.slug); }} onFocus={() => { setSelected(index); setHoveredSlug(row.slug); }} onClick={() => openPost(row)}>
             <i style={{ background:row.categoryColor ?? "#0071e3" }} /><span><small>{row.categoryName ?? "文章"}</small><b>{row.title}</b></span><em>↗</em>
           </button>)}
           <footer><span>↑↓ 选择</span><span>Enter 打开</span></footer>
