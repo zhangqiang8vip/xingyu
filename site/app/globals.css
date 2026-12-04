@@ -39,7 +39,10 @@
   --fs-body:17px; --fs-body-s:15px; --fs-caption:13px; --fs-label:12px;
 }
 * { box-sizing:border-box; }
-html { scroll-behavior:smooth; }
+/* No global smooth scrolling: it also animates the router's scroll reset, which
+   made article pagination slide from the bottom of the old page to the top of
+   the new one. Smooth is opt-in per call site instead. */
+html { scroll-behavior:auto; }
 body { margin:0; color:var(--ink); background:var(--soft); font-family:var(--font-sans); -webkit-font-smoothing:antialiased; }
 a { color:inherit; text-decoration:none; }
 button,input,select,textarea { font:inherit; }
@@ -1017,7 +1020,12 @@ html[data-theme="dark"] .reader-toolbar>.reader-search:not(.active) .island-sear
   .site-nav nav .nav-tools>.island-search.active{width:min(470px,calc(100% - 220px))}
 }
 @media(max-width:930px) and (min-width:801px){
-  .site-nav nav>.home-nav-title,.site-nav nav>.post-reading-title{display:none}
+  /* Keep the 上岛 entry in the cramped tablet range: compact it, never remove it. */
+  .site-nav nav>.home-nav-title,.site-nav nav>.post-reading-title{width:auto;max-width:150px;padding:0 9px;gap:5px}
+  .site-nav nav>.home-nav-title span,.site-nav nav>.home-nav-title b,.site-nav nav>.post-reading-title>span{font-size:11px}
+  .site-nav nav>.home-nav-title i{display:none}
+  .site-nav nav>.post-reading-title>small{display:none}
+  .site-nav nav>.post-reading-title>b{padding-left:5px;font-size:10px}
 }
 
 /* Central search: it expands in place instead of jumping out of the preferences group. */
@@ -1056,7 +1064,8 @@ html[data-theme="dark"] .reader-toolbar>.reader-search:not(.active) .island-sear
 @media(max-width:930px){
   .site-nav nav>.island-search:not(.active),
   .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active),
-  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active){left:50%;width:30px}
+  /* Keep the compact 上岛 pill clear of the search control in the 801-930 range. */
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active){left:calc(50% - 210px);width:30px}
   .site-nav nav>.island-search:not(.active) .island-search-trigger{width:30px;padding:0}
   .site-nav nav>.island-search:not(.active) .island-search-trigger>span,
   .site-nav nav>.island-search:not(.active) .island-search-trigger>kbd{display:none}
