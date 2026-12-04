@@ -859,3 +859,14 @@ P2 的四项——SaveState 统一、Toast 队列（第一批已完成）、后�
 - `feat/holistic-ux-polish` 有 5 个生产里不存在的文件，但与本轮有 17 个文件重叠，整支合并冲突面大；经确认后直接删除（无备份）。
 
 最终分支数：本地 1（`main`），`beta-fork` 1（`main`），`origin` 1（`main`），远端合计 2。工作区干净，生产主线为 `27e3e16`（比上线代码 `c27e2ec` 多两个纯文档提交）。
+
+---
+
+## 18. 生产上线（本轮）
+
+- GitHub CLI 登录账号对 `origin` 无 admin 权限，无法触发那边的工作流；对 `beta-fork` 有 admin，且那边有同一份 `Deploy production (Cloudflare Workers)` 工作流。
+- 先把 `beta-fork/main` 从 `3f62490` 快进到 `ce53b1f`，与上线代码一致。
+- CI run `47358598560` 在 `ce53b1f` 上成功（含 16 个隔离 D1 分片）。
+- 触发生产部署 run `47358963269`（`workflow_dispatch`，输入 `DEPLOY`），两个 job 均成功：验证闸门 + Cloudflare Worker 构建部署 + 首页/OAuth/受保护 MCP/知识问答冒烟测试。
+- 外部验证 `https://zhangwansen.click/` 返回「星屿 · 思考与创造」首页，文章列表正常。
+- 两个远端 `main` 现在都为 `ce53b1f`；生产环境为 `zhangwansen.click`。
