@@ -1019,14 +1019,6 @@ html[data-theme="dark"] .reader-toolbar>.reader-search:not(.active) .island-sear
   .nav-tools{gap:6px;padding-left:10px}
   .site-nav nav .nav-tools>.island-search.active{width:min(470px,calc(100% - 220px))}
 }
-@media(max-width:930px) and (min-width:801px){
-  /* Keep the 上岛 entry in the cramped tablet range: compact it, never remove it. */
-  .site-nav nav>.home-nav-title,.site-nav nav>.post-reading-title{width:auto;max-width:150px;padding:0 9px;gap:5px}
-  .site-nav nav>.home-nav-title span,.site-nav nav>.home-nav-title b,.site-nav nav>.post-reading-title>span{font-size:11px}
-  .site-nav nav>.home-nav-title i{display:none}
-  .site-nav nav>.post-reading-title>small{display:none}
-  .site-nav nav>.post-reading-title>b{padding-left:5px;font-size:10px}
-}
 
 /* Central search: it expands in place instead of jumping out of the preferences group. */
 .site-nav nav>.island-search:not(.active){position:absolute;z-index:5;top:50%;left:50%;width:142px;transform:translate(-50%,-50%);transition:left .38s cubic-bezier(.2,.82,.2,1),width .32s cubic-bezier(.2,.82,.2,1),opacity .2s}
@@ -1064,8 +1056,7 @@ html[data-theme="dark"] .reader-toolbar>.reader-search:not(.active) .island-sear
 @media(max-width:930px){
   .site-nav nav>.island-search:not(.active),
   .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active),
-  /* Keep the compact 上岛 pill clear of the search control in the 801-930 range. */
-  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active){left:calc(50% - 210px);width:30px}
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active){left:50%;width:30px}
   .site-nav nav>.island-search:not(.active) .island-search-trigger{width:30px;padding:0}
   .site-nav nav>.island-search:not(.active) .island-search-trigger>span,
   .site-nav nav>.island-search:not(.active) .island-search-trigger>kbd{display:none}
@@ -1474,7 +1465,9 @@ html[data-theme="dark"] .nav-primary>a.nav-current{color:#f4f4f6}
   .nav-desktop{display:flex!important}
   .nav-mobile{display:none!important}
 }
-@media(max-width:800px){
+/* Tablet and phone share one form: brand · title · search · menu. Five inline
+   destinations plus three preferences do not fit below 1025px without crowding. */
+@media(max-width:1024px){
   .site-nav nav{overflow:visible}
   .nav-desktop{display:none!important}
   .nav-mobile{display:flex!important}
@@ -2433,3 +2426,38 @@ html[data-theme="dark"] .xy-toast{color:#f2f2f4;border-color:rgba(255,255,255,.1
 html[data-theme="dark"] .xy-toast span{color:#a1a1a6}
 html[data-theme="dark"] .xy-toast-close:hover{color:#fff}
 @media(max-width:640px){.xy-toast-region{top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;left:10px;width:auto}}
+
+/* ==========================================================================
+   NAV STATE MODEL — one rule set for every width.
+   The title pill is centred in the *free* space, not the bar: the right side
+   carries five destinations plus three preferences, so a mathematically
+   centred pill leans into the links. The pill shifts left, the search sits
+   immediately to its right, and neither can overlap the links.
+   States: top (no pill) · reading (pill) · searching (search active).
+   ========================================================================== */
+@media(min-width:1200px){
+  .site-nav nav:has(>.post-reading-title.visible)>.post-reading-title,
+  .site-nav nav:has(>.home-nav-title.visible)>.home-nav-title{left:calc(50% - 60px);max-width:340px}
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active),
+  .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active){left:calc(50% + 136px);width:30px}
+}
+@media(min-width:931px) and (max-width:1199px){
+  .site-nav nav:has(>.post-reading-title.visible)>.post-reading-title,
+  .site-nav nav:has(>.home-nav-title.visible)>.home-nav-title{left:calc(50% - 50px);max-width:260px}
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active),
+  .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active){left:calc(50% + 112px);width:30px}
+}
+@media(max-width:1024px){
+  /* Menu form: brand · title · search · menu. The title can sit dead centre
+     because the right side is a single control. */
+  .site-nav nav:has(>.post-reading-title.visible)>.post-reading-title,
+  .site-nav nav:has(>.home-nav-title.visible)>.home-nav-title{left:50%;max-width:min(320px,52%)}
+}
+@media(min-width:801px){
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active) .island-search-trigger,
+  .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active) .island-search-trigger{width:30px;min-width:30px;padding:0;justify-content:center;left:0}
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active) .island-search-trigger>span,
+  .site-nav nav:has(>.post-reading-title.visible)>.island-search:not(.active) .island-search-trigger>kbd,
+  .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active) .island-search-trigger>span,
+  .site-nav nav:has(>.home-nav-title.visible)>.island-search:not(.active) .island-search-trigger>kbd{display:none}
+}
