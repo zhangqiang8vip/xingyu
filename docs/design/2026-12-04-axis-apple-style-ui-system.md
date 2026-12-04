@@ -42,6 +42,20 @@
 
 ---
 
+## 第三批已实施（CSS 瘦身与搜索失败态）
+
+| 改动 | 结果 |
+|---|---|
+| 删除 144 条完全无引用的规则（旧封面、next-post、theme-toggle、md-* 编辑器、connect-*、live-preview-*、refined-*） | 主样式表 **268,407 → 250,144 字节**，重新拿到约 20KB 预算余量 |
+| 保留 `route-*`、`md-callout-*` | 这两组由 `route-${variant}`、`md-callout-${name}` 动态拼接，静态扫描会误判为死代码 |
+| 修复后台操作列换行 | `axis-evolution.css` 里的 `flex-wrap:wrap` + `36px/11px` 把「删除」挤到第二行；改为 `nowrap` + 32px 胶囊，四个操作回到单行 |
+| 搜索区分「失败」与「无结果」 | 之前请求失败也显示「没有找到相关内容」；现在显示「搜索暂时不可用」+ 重试，表头显示「检索失败」 |
+
+**教训：** 后台样式存在 `globals.css` 与 `axis-evolution.css` 两层同权规则，`axis-*` 用更高特异性覆盖前者。改后台密度必须改 `axis-evolution.css`，否则改了不生效——这次先改了 globals 才发现。
+
+
+---
+
 ## 0. 结论摘要
 
 1. **参考对象需要校准。** `Nutlope/hallmark` 不是一个组件库，而是"50 套材质主题 + 三道质量闸门 + audit / refine / redesign 三个动作"的设计技能包。它能给本项目的是**评审标准与反模式清单**，不是可复制的按钮和卡片。真正可借"苹果风组件"的是 Apple HIG、Liquid Glass 的分层规则，以及 shadcn/ui、Radix、Motion、cmdk、sonner、vaul 这些**行为层**实现。
