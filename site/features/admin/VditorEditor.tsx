@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type Vditor from "vditor";
 import { removeAttachmentReference } from "@/domain/attachments/markdown-reference";
 import { useModalFocus } from "../ui/useModalFocus";
+import { useToast } from "../ui/ToastProvider";
 import { mermaidAppearance } from "../markdown/mermaid-theme";
 
 const slashHints = [
@@ -24,7 +25,6 @@ const ATTACHMENT_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/avif,
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 type AttachmentItem={id:string;name:string;contentType:string;size:number;createdAt:string;url:string;markdown:string};
-type UploadNotice={kind:"success"|"error";title:string;detail:string};
 
 export default function VditorEditor({ value, onChange, previewMode="both", autoFocus=false, attachments=false, postId, postVersion, onPostVersionChange }: { value: string; onChange: (value: string) => void; previewMode?:"both"|"editor"; autoFocus?:boolean; attachments?:boolean; postId?:number; postVersion?:number; onPostVersionChange?:(version:number)=>void }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -33,12 +33,12 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
   const [uploadState,setUploadState]=useState<"idle"|"uploading"|"done"|"error">("idle");
   const [attachmentItems,setAttachmentItems]=useState<AttachmentItem[]>([]);
   const [managerOpen,setManagerOpen]=useState(false);
+  const toast = useToast();
   const managerRef = useRef<HTMLElement>(null);
   useModalFocus(managerRef, managerOpen, () => setManagerOpen(false));
   const [managerLoading,setManagerLoading]=useState(false);
   const [managerMessage,setManagerMessage]=useState("");
   const [deleteCandidate,setDeleteCandidate]=useState<string|null>(null);
-  const [notice,setNotice]=useState<UploadNotice|null>(null);
   // Vditor owns its document after mounting; prop changes arrive through its input callback.
   const initialValueRef = useRef(value);
 
@@ -47,7 +47,6 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
   const uploadFiles=useCallback(async(files:File[], editor=editorRef.current) => {
     if (!files.length || !editor) return null;
     setUploadState("uploading");
-    setNotice(null);
     const uploaded:AttachmentItem[]=[];
     const failures:string[]=[];
     for (const file of files) {
@@ -74,16 +73,16 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
     }
     if (failures.length) {
       setUploadState("error");
-      setNotice({kind:"error",title:uploaded.length?"部分附件未能上传":"附件上传失败",detail:failures.join("；")});
+      toast.error(uploaded.length?"部分附件未能上传":"附件上传失败", failures.join("；"));
       return failures.join("；");
     }
     if (uploaded.length) {
       setUploadState("done");
-      setNotice({kind:"success",title:uploaded.length===1?"附件已插入正文":`${uploaded.length} 个附件已插入正文`,detail:"可在“附件管理”中重新插入、复制链接或删除。"});
+      toast.success(uploaded.length===1?"附件已插入正文":`${uploaded.length} 个附件已插入正文`, "可在“附件管理”中重新插入、复制链接或删除。");
       window.setTimeout(()=>setUploadState("idle"),1800);
     }
     return null;
-  },[postId]);
+  },[postId,toast]);
 
   const openAttachmentManager=useCallback(()=>{
     setManagerOpen(true);
@@ -104,21 +103,21 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
     const close=(event:KeyboardEvent)=>{if(event.key==="Escape")setManagerOpen(false)};
     window.addEventListener("keydown",close);
     return()=>window.removeEventListener("keydown",close);
-  },[managerOpen]);
+  },[managerOpen,toast]);
 
   const insertAttachment=useCallback((item:AttachmentItem)=>{
     editorRef.current?.insertValue(`\n${item.markdown}\n`,true);
-    setNotice({kind:"success",title:"已插入正文",detail:item.name});
-  },[]);
+    toast.success("已插入正文", item.name);
+  },[toast]);
 
   const copyAttachmentLink=useCallback(async(item:AttachmentItem)=>{
     try{
       await navigator.clipboard.writeText(`${window.location.origin}${item.url}`);
-      setNotice({kind:"success",title:"链接已复制",detail:item.name});
+      toast.success("链接已复制", item.name);
     }catch{
-      setNotice({kind:"error",title:"无法复制链接",detail:"浏览器拒绝了剪贴板权限，请点击“打开”后从地址栏复制。"});
+      toast.error("无法复制链接", "浏览器拒绝了剪贴板权限，请点击“打开”后从地址栏复制。");
     }
-  },[]);
+  },[toast]);
 
   const deleteManagedAttachment=useCallback(async(item:AttachmentItem)=>{
     setManagerMessage("");
@@ -138,13 +137,13 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
         editor.setValue(next);
         changeRef.current(next);
       }
-      setNotice({kind:"success",title:"附件已删除",detail:`${item.name} 已从附件库和当前正文中移除。`});
+      toast.success("附件已删除", `${item.name} 已从附件库和当前正文中移除。`);
     } catch(error) {
       const detail=friendlyClientError(error,"附件删除失败，请稍后重试");
       setManagerMessage(detail);
-      setNotice({kind:"error",title:"附件删除失败",detail});
+      toast.error("附件删除失败", detail);
     }
-  },[postVersion,onPostVersionChange]);
+  },[postVersion,onPostVersionChange,toast]);
 
   useEffect(() => {
     let disposed = false;
@@ -271,7 +270,6 @@ export default function VditorEditor({ value, onChange, previewMode="both", auto
       <small>{attachmentItems.length||"＋"}</small>
     </button>}
     <div className="vditor-host" ref={hostRef} />
-    {notice&&<div className={`attachment-notice ${notice.kind}`} role={notice.kind==="error"?"alert":"status"} aria-live="polite"><i>{notice.kind==="error"?"!":"✓"}</i><div><b>{notice.title}</b><span>{notice.detail}</span></div><button type="button" onClick={()=>setNotice(null)} aria-label="关闭提示">×</button></div>}
     {attachments&&managerOpen&&<div className="attachment-manager-backdrop" onMouseDown={(event)=>event.target===event.currentTarget&&setManagerOpen(false)}>
       <section ref={managerRef} className="attachment-manager" role="dialog" aria-modal="true" aria-labelledby="attachment-manager-title">
         <header><div><small>ARTICLE ASSETS</small><h3 id="attachment-manager-title">本文附件</h3><p>{postId?"管理这篇文章已经上传的文件。":"新文章保存后，正文中的附件会自动归档到本文。"}</p></div><button type="button" onClick={()=>setManagerOpen(false)} aria-label="关闭附件管理">×</button></header>

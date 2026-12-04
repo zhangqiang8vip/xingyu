@@ -2404,3 +2404,23 @@ html[data-theme="dark"] .nav-mobile-links>a.nav-current{color:#78b8ff}
 .island-search-skeleton b{width:38%;height:8px}
 .island-search-skeleton em{width:76%;height:12px}
 @keyframes island-shimmer{0%{background-position:100% 0}100%{background-position:0 0}}
+
+/* Toasts: queued, pausable on hover, one surface for every async result. */
+.xy-toast-region{position:fixed;z-index:400;top:calc(env(safe-area-inset-top,0px) + 18px);right:18px;width:min(380px,calc(100vw - 32px));display:grid;gap:10px;pointer-events:none}
+.xy-toast{pointer-events:auto;display:grid;grid-template-columns:26px minmax(0,1fr) 22px;align-items:start;gap:10px;padding:12px 12px 12px 13px;color:var(--ink);border:1px solid var(--line);border-radius:16px;background:rgba(255,255,255,.97);box-shadow:0 2px 6px rgba(0,0,0,.04),0 18px 44px rgba(20,25,35,.14);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);animation:xy-toast-in .22s cubic-bezier(.2,.8,.2,1) both}
+@keyframes xy-toast-in{from{opacity:0;transform:translateY(-8px) scale(.985)}to{opacity:1;transform:none}}
+.xy-toast>i{width:26px;height:26px;display:grid;place-items:center;border-radius:50%;background:var(--fill);color:var(--ink-2);font-size:12px;font-style:normal;font-weight:800}
+.xy-toast.success>i{color:#1f7a4d;background:rgba(48,164,108,.14)}
+.xy-toast.error>i{color:#c9363e;background:rgba(213,50,50,.12)}
+.xy-toast.info>i{color:var(--blue);background:var(--blue-soft)}
+.xy-toast>div{min-width:0;display:grid;gap:3px}
+.xy-toast b{font-size:13px;font-weight:650;line-height:1.35}
+.xy-toast span{color:var(--muted);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.xy-toast-action{justify-self:start;margin-top:5px;min-height:28px;padding:0 10px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);color:var(--ink-2);font-size:12px;font-weight:600}
+.xy-toast-action:hover{background:var(--fill)}
+.xy-toast-close{width:22px;height:22px;padding:0;display:grid;place-items:center;color:var(--muted);border:0;border-radius:50%;background:transparent;font-size:15px;line-height:1}
+.xy-toast-close:hover{color:var(--ink);background:var(--fill)}
+html[data-theme="dark"] .xy-toast{color:#f2f2f4;border-color:rgba(255,255,255,.1);background:rgba(36,36,38,.97);box-shadow:0 2px 6px rgba(0,0,0,.3),0 18px 44px rgba(0,0,0,.42)}
+html[data-theme="dark"] .xy-toast span{color:#a1a1a6}
+html[data-theme="dark"] .xy-toast-close:hover{color:#fff}
+@media(max-width:640px){.xy-toast-region{top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;left:10px;width:auto}}

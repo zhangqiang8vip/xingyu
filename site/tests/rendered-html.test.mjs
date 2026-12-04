@@ -583,7 +583,7 @@ test("admin global search covers every article through the shared authenticated 
 });
 
 test("attachments inherit article visibility and are available to editors and MCP", async () => {
-  const [schema, bootstrap, attachments, attachmentCache, uploadRoute, manageRoute, downloadRoute, mediaRoute, renderer, editor, mcp, wrangler] = await Promise.all([
+  const [schema, bootstrap, attachments, attachmentCache, uploadRoute, manageRoute, downloadRoute, mediaRoute, renderer, editor, mcp, wrangler, toastProvider] = await Promise.all([
     source("db/schema.ts"),
     source("db/bootstrap.ts"),
     source("db/attachments.ts"),
@@ -596,6 +596,7 @@ test("attachments inherit article visibility and are available to editors and MC
     source("features/admin/VditorEditor.tsx"),
     mcpSource(),
     source("wrangler.production.jsonc"),
+    source("features/ui/ToastProvider.tsx"),
   ]);
   assert.match(schema, /attachments = sqliteTable\("attachments"/);
   assert.match(bootstrap, /CREATE TABLE IF NOT EXISTS attachments/);
@@ -621,7 +622,9 @@ test("attachments inherit article visibility and are available to editors and MC
   assert.match(wrangler, /"cache"\s*:\s*\{\s*"enabled"\s*:\s*true/);
   assert.match(renderer, /md-attachment-card/);
   assert.match(editor, /attachment-manager/);
-  assert.match(editor, /role=\{notice\.kind==="error"\?"alert":"status"\}/);
+  assert.match(editor, /toast\.error\(/);
+  assert.match(editor, /toast\.success\(/);
+  assert.match(toastProvider, /role=\{item\.tone === "error" \? "alert" : "status"\}/);
   assert.match(editor, /uploadErrorDetail/);
   for (const tool of ["upload_attachment", "list_attachments", "download_attachment"]) {
     assert.ok(mcp.includes(`server.registerTool("${tool}"`), `missing MCP attachment tool ${tool}`);
