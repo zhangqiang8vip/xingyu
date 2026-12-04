@@ -6,6 +6,7 @@ import type { SiteSettingsForm } from "./AdminSettingsPanel";
 import { ContentPageLivePreview } from "./AdminLivePreview";
 import { readApiJson } from "@/app/api-response";
 import { useUnsavedAdminForm } from "./useUnsavedAdminForm";
+import SaveState, { type SavePhase } from "../ui/SaveState";
 
 export type EditablePage = { slug:string; eyebrow:string; title:string; excerpt:string; content:string };
 
@@ -14,7 +15,10 @@ export default function AdminPageEditor({ initial, settings, kind, label, readOn
   const [saved,setSaved]=useState(initial);
   const [saving,setSaving]=useState(false);
   const [message,setMessage]=useState("");
+  const [savedAt,setSavedAt]=useState<Date|null>(null);
   const dirty=JSON.stringify(form)!==JSON.stringify(saved);
+  const failed=!saving&&/失败|异常/.test(message);
+  const savePhase:SavePhase=saving?"saving":failed?"error":dirty?"dirty":"saved";
   useUnsavedAdminForm(dirty);
   const [preview,setPreview]=useState(false);
   const formRef=useRef<HTMLFormElement>(null);
@@ -45,8 +49,10 @@ export default function AdminPageEditor({ initial, settings, kind, label, readOn
       }
       setSaved(data.page);
       setForm(data.page);
-      setMessage("页面已保存 · 前台刷新后生效");
+      setSavedAt(new Date());
+      setMessage("前台刷新后生效");
     } catch {
+      setSavedAt(null);
       setMessage("网络异常，编辑内容仍保留，请重试保存");
     } finally {
       setSaving(false);
@@ -62,7 +68,7 @@ export default function AdminPageEditor({ initial, settings, kind, label, readOn
         <div className="about-admin-preview"><div><small>{form.eyebrow}</small><b>{form.title}</b><p>{form.excerpt}</p></div><img src={settings.avatarUrl} alt={`${settings.authorName}头像`} /></div>
       </section>
       <section className="editor-section writing-section"><div className="editor-section-title"><span>02</span><div><b>页面正文</b><small>Markdown 编辑与实时预览</small></div><em>VDITOR · MARKDOWN</em></div>{readOnly?<pre className="page-readonly-markdown" style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",minHeight:420,maxHeight:720,overflow:"auto",padding:16,borderRadius:12,border:"1px solid rgba(127,127,127,.25)"}}>{form.content}</pre>:<VditorEditor value={form.content} onChange={(content)=>setForm((current)=>({...current,content}))} />}</section>
-      </fieldset>{readOnly&&<p className="form-message">站点页面仅管理员可以修改；当前账号可查看原版页面内容。</p>}<footer className="config-footer" data-axis-save-state={saving?"saving":dirty?"dirty":"saved"}><span role="status" aria-live="polite">{message||(readOnly?"只读查看 · 页面内容由管理员维护":dirty?"有未保存的修改 · 可先使用即时预览确认效果":"所有修改均已保存 · 与真实前台一致")}</span><button disabled={saving||readOnly||!dirty} aria-busy={saving} className="save-button">{saving?"正在保存…":`保存${label}页面`}<i>→</i></button></footer>
+      </fieldset>{readOnly&&<p className="form-message">站点页面仅管理员可以修改；当前账号可查看原版页面内容。</p>}<footer className="config-footer" data-axis-save-state={savePhase}><SaveState phase={savePhase} savedAt={savedAt} readOnly={readOnly} detail={readOnly?"页面内容由管理员维护":message||undefined}/><button disabled={saving||readOnly||!dirty} aria-busy={saving} className="save-button">{saving?"正在保存…":`保存${label}页面`}<i>→</i></button></footer>
     </form>
   </section>{preview&&<ContentPageLivePreview page={form} settings={settings} kind={kind} onClose={()=>setPreview(false)}/>}</>;
 }

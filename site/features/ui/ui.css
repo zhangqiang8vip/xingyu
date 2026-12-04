@@ -105,3 +105,26 @@
   .ui-list-row-content p { display:none; }
   .ui-list-row-trailing { width:25px; height:25px; }
 }
+
+.ui-save-state {
+  display:inline-flex; align-items:center; gap:7px;
+  color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums;
+}
+.ui-save-state>i {
+  width:7px; height:7px; flex:none; border-radius:50%;
+  background:var(--muted-2); box-shadow:0 0 0 3px color-mix(in srgb,var(--muted-2) 14%,transparent);
+}
+.ui-save-state[data-state="dirty"]>i { background:var(--warning); box-shadow:0 0 0 3px color-mix(in srgb,var(--warning) 14%,transparent); }
+.ui-save-state[data-state="loading"]>i,
+.ui-save-state[data-state="saving"]>i { background:var(--blue); box-shadow:0 0 0 3px var(--blue-soft); animation:ui-save-pulse 1s ease-in-out infinite; }
+.ui-save-state[data-state="saved"]>i { background:var(--success); box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 14%,transparent); }
+.ui-save-state[data-state="error"]>i { background:var(--danger); box-shadow:0 0 0 3px color-mix(in srgb,var(--danger) 14%,transparent); }
+.ui-save-state small { color:var(--muted-2); font-size:12px; font-weight:400; }
+.ui-save-state button {
+  min-height:24px; padding:0 8px; color:var(--danger);
+  border:1px solid color-mix(in srgb,var(--danger) 24%,transparent);
+  border-radius:999px; background:transparent; font:inherit; font-size:12px;
+}
+.ui-save-state.compact { font-size:12px; }
+@keyframes ui-save-pulse { 50% { opacity:.35; transform:scale(.82); } }
+@media(prefers-reduced-motion:reduce){.ui-save-state[data-state="loading"]>i,.ui-save-state[data-state="saving"]>i{animation:none}}

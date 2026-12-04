@@ -7,6 +7,7 @@ import AdminSpacePicker from "./AdminSpacePicker";
 import { ArticleFrontstage } from "./ArticleWritingStudio";
 import VditorEditor from "./VditorEditor";
 import type { AdminCategory, ArticleForm } from "./admin-types";
+import SaveState, { type SavePhase } from "../ui/SaveState";
 
 type SpaceChoice={id:number;name:string;path?:Array<{id:number;name:string}>};
 
@@ -37,6 +38,7 @@ export default function AdminArticleEditor({
   onOpenStudio,
   onSharePreview,
   onSave,
+  onRetry,
   isPersonalAccount = false,
 }:{
   form:ArticleForm;
@@ -53,9 +55,12 @@ export default function AdminArticleEditor({
   onOpenStudio:(mode:"code"|"split"|"reading")=>void;
   onSharePreview?:()=>void;
   onSave:()=>Promise<void>;
+  onRetry?:()=>void;
   isPersonalAccount?:boolean;
 }){
   const [slugCopied,setSlugCopied]=useState(false);
+  const failed=!saving&&/失败|异常/.test(message);
+  const savePhase:SavePhase=saving?"saving":failed?"error":dirty?"dirty":"saved";
   function submit(event:FormEvent){
     event.preventDefault();
     void onSave();
@@ -105,7 +110,7 @@ export default function AdminArticleEditor({
         {message&&<p className="form-message" role="status">{message}</p>}
       </div>
 
-      <footer className="editor-footer"><span className="axis-editor-save-state" role="status"><i aria-hidden="true"/> {saving?"正在保存，请勿关闭":dirty?"修改尚未保存 · ⌘ Enter 快速保存":"保存时提交本次修改"}</span><div><button type="button" onClick={onClose} disabled={saving}>取消</button><button className="save-button" type="submit" disabled={saving} aria-busy={saving}>{saving?"保存中…":isPersonalAccount ? "保存到个人知识空间" : form.spaceId?(form.status==="published"?"保存完成内容":"保存空间草稿"):form.status==="published"?"保存并发布":"保存草稿"}<i>→</i></button></div></footer>
+      <footer className="editor-footer"><SaveState phase={savePhase} compact className="axis-editor-save-state" label={savePhase==="dirty"?"有未保存修改 · ⌘ Enter 快速保存":undefined} onRetry={onRetry}/><div><button type="button" onClick={onClose} disabled={saving}>取消</button><button className="save-button" type="submit" disabled={saving} aria-busy={saving}>{saving?"保存中…":isPersonalAccount ? "保存到个人知识空间" : form.spaceId?(form.status==="published"?"保存完成内容":"保存空间草稿"):form.status==="published"?"保存并发布":"保存草稿"}<i>→</i></button></div></footer>
     </form>
   </div>;
 }

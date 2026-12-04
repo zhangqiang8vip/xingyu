@@ -3,6 +3,7 @@
 import React, { useState, type FormEvent } from "react";
 import { readApiJson } from "@/app/api-response";
 import { useUnsavedAdminForm } from "./useUnsavedAdminForm";
+import SaveState, { type SavePhase } from "../ui/SaveState";
 
 export type EditableCategory={id:number;name:string;slug:string;color:string};
 
@@ -25,6 +26,9 @@ export default function AdminCategoriesPanel({
     return !baseline||item.name!==baseline.name||item.slug!==baseline.slug||item.color!==baseline.color;
   });
   useUnsavedAdminForm(dirty);
+  const saving=Boolean(busy?.startsWith("save:"));
+  const failed=!busy&&/失败|异常/.test(message);
+  const savePhase:SavePhase=saving?"saving":failed?"error":dirty?"dirty":readOnly?"idle":"saved";
 
   const commit=(next:EditableCategory[])=>{setItems(next);onChange(next)};
   const update=(id:number,key:keyof EditableCategory,value:string)=>
@@ -144,8 +148,11 @@ export default function AdminCategoriesPanel({
       })}</div>
       {!items.length&&<p className="axis-category-empty">还没有分类，使用右上角「新增分类」开始整理内容。</p>}
     </fieldset>
-    <div className="category-manager-message" role="status" aria-live="polite">
-      {message||(readOnly?`${items.length} 个分类 · 只读查看`:dirty?"有未保存的分类修改 · 请保存后离开":`${items.length} 个分类 · 仅空分类可以删除`)}
-    </div>
+    <SaveState
+      phase={savePhase}
+      readOnly={readOnly}
+      className="category-manager-message"
+      detail={message||(readOnly?`${items.length} 个分类 · 只读查看`:dirty?"请保存后离开":`${items.length} 个分类 · 仅空分类可以删除`)}
+    />
   </section>;
 }

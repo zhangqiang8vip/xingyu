@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { readApiJson } from "@/app/api-response";
 import { useUnsavedAdminForm } from "./useUnsavedAdminForm";
+import SaveState, { type SavePhase } from "../ui/SaveState";
 
 type QaModelConfig = {
   model:string;
@@ -30,6 +31,8 @@ export default function AdminAskModelPanel() {
   const [testing,setTesting]=useState(false);
   const [message,setMessage]=useState("");
   const [testResult,setTestResult]=useState<ProbeResponse|null>(null);
+  const failed=!saving&&/失败|异常/.test(message);
+  const savePhase:SavePhase=loading?"loading":saving?"saving":failed?"error":dirty?"dirty":"saved";
   const update=<K extends keyof QaModelConfig>(key:K,value:QaModelConfig[K])=>
     setSettings(previous=>({...previous,[key]:value}));
 
@@ -131,7 +134,7 @@ export default function AdminAskModelPanel() {
         </div>
       </fieldset>
       <div className="config-footer" style={{marginTop:16}}>
-        <span role="status">{loading?"正在读取当前设置…":message||(dirty?"有未保存的模型参数修改 · 测试不会自动保存":"模型设置已同步 · 测试只使用公开模拟问题，不含私人文章")}</span>
+        <SaveState phase={savePhase} detail={message||(dirty?"测试不会自动保存":"测试只使用公开模拟问题，不含私人文章")}/>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
           <button className="activation-refresh" type="button"
             disabled={loading||saving||testing} onClick={()=>void testConnection()}>

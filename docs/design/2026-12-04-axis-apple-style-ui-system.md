@@ -673,3 +673,30 @@ P1 第二批建议：归档页 `ListRow` 化（把 `.archive-row` 抽成原语�
 ### 下一刀
 
 P1 到这里，首页与归档的原语化都完成了。下一步进入 P2：后台 8 个面板的列表行化（复用 `ListRow` 而不是另造一套），以及编辑器 SaveState 四态统一。后台改动面大，必须整包跑 `test:integration`。
+
+---
+
+## 12. P2 第一批：SaveState 统一（本轮）
+
+### 落地内容
+
+- 新增 `features/ui/SaveState.tsx`：六个相位 `idle / loading / dirty / saving / saved / error`，统一的状态圆点、文案、时间（`已保存 · 14:32`）和错误重试按钮；`role="status"` + `aria-live="polite"`，`prefers-reduced-motion` 下去掉脉冲动画。
+- 接入五个编辑面：`AdminArticleEditor`（失败时可通过 `onRetry` 重跑保存）、`AdminPageEditor`、`AdminSettingsPanel`（顶部与底部两处）、`AdminCategoriesPanel`、`AdminAskModelPanel`。
+- `savedAt` 由各面板在本地成功回调里写入，失败时清空；不再靠正则去猜文案，但沿用现有 `message` 作为 `detail` 保留「前台刷新后生效」等附加信息。
+- 清理 `axis-evolution.css` 里 `.axis-editor-save-state i` 的独立圆点实现，颜色/动画全部交给原语；顺带把小屏 11px 字号抬到 12px。
+- `rendered-html.test.mjs` 新增契约：六个相位、可访问属性、重试入口，以及五个编辑面必须引用 `<SaveState>`。
+
+### 为什么分两刀
+
+P2 原计划同时做「后台列表行化」。核查后发现真正使用 `<table>` 的只有 `AdminArticlesPanel` 与 `AdminFilesPanel`，且操作列有 4 个按钮，远宽于 `ListRow` 的 32px trailing 槽位；直接套用需要同时改 DOM、列模型和移动端 `data-label` 规则，回归面远大于 SaveState。因此本轮只交付保存态统一，列表行化单独成刀并配后台截图验收。
+
+### 验证
+
+- `tsc --noEmit` 通过；`eslint` 0 error / 7 既有 warning；`build` 通过。
+- `test:source` 182/182（新增 1 条 SaveState 契约）；`test:integration` 144/144。
+- `visual-backstage-acceptance.mjs`（真实 Worker + 测试会话）全通过：desktop / tablet / phone / phone-dark 四个档案 × 9 个后台区块，无横向溢出；编辑器截图确认底部圆点与文案对齐，首页设置与分类管理页状态行正常。
+- 主 CSS 258,258 bytes。
+
+### 下一刀
+
+后台列表行化：给 `ListRow` 增加宽 trailing 槽位，先迁 `AdminFilesPanel`（2 个操作）再迁 `AdminArticlesPanel`（4 个操作），每步都用 `visual-backstage-acceptance.mjs` 做前后截图对照。

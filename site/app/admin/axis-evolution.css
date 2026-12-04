@@ -245,16 +245,6 @@ html[data-theme="dark"] body:has(.admin-search-island .admin-article-search.acti
   display:inline-flex;
   align-items:center;
   gap:8px;
-  color:var(--admin-muted);
-  font-size:12px;
-  line-height:1.5;
-}
-.axis-editor-save-state i {
-  flex:none;
-  width:7px;height:7px;
-  border-radius:50%;
-  background:var(--admin-accent);
-  opacity:.75;
 }
 .editor-panel .editor-footer :is(button):disabled { opacity:.5; cursor:wait; }
 .writing-studio .writing-mode-switch button[aria-pressed="true"] {
@@ -327,7 +317,7 @@ html[data-theme="dark"] body:has(.admin-search-island .admin-article-search.acti
     width:100%;
     min-height:22px;
     display:flex!important;
-    font-size:11px;
+    font-size:12px;
   }
   .space-domain-card[role="link"]:focus-visible,
   .space-child-grid article[role="link"]:focus-visible { outline-offset:2px; }

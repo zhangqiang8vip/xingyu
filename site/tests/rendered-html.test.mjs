@@ -756,3 +756,25 @@ test("AXIS Tahoe uses the same mark across both navigations and the browser icon
   assert.ok(adminCss.includes(".admin-brand .admin-brand-axis{width:25px;height:25px}"));
   assert.ok(favicon.includes("prefers-color-scheme:dark"));
 });
+
+test("AXIS save state has one contract across every editing surface", async () => {
+  const [saveState, article, page, settings, categories, model, uiCss] = await Promise.all([
+    source("features/ui/SaveState.tsx"),
+    source("features/admin/AdminArticleEditor.tsx"),
+    source("features/admin/AdminPageEditor.tsx"),
+    source("features/admin/AdminSettingsPanel.tsx"),
+    source("features/admin/AdminCategoriesPanel.tsx"),
+    source("features/admin/AdminAskModelPanel.tsx"),
+    source("features/ui/ui.css"),
+  ]);
+  for (const phase of ["idle", "loading", "dirty", "saving", "saved", "error"]) {
+    assert.ok(saveState.includes(`"${phase}"`), `SaveState is missing the ${phase} phase`);
+  }
+  assert.match(saveState, /role="status"/);
+  assert.match(saveState, /aria-live="polite"/);
+  assert.match(saveState, /onRetry/);
+  for (const [name, code] of [["article", article], ["page", page], ["settings", settings], ["categories", categories], ["model", model]]) {
+    assert.match(code, /<SaveState\b/, `${name} editor must use the shared SaveState`);
+  }
+  assert.match(uiCss, /\.ui-save-state\[data-state="error"\]/);
+});
