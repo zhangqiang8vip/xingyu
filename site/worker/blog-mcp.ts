@@ -19,7 +19,7 @@ function createBlogMcpServer(origin: string, clientLabel: string, auth: McpAuth)
     {
       name: "xingyu-blog-writer",
       title: "星屿 MCP",
-      version: "2.0.0",
+      version: "2.1.0",
       websiteUrl: origin,
       icons: [
         {

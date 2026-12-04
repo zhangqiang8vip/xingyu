@@ -7,7 +7,7 @@
 > 生产运行时契约：Worker `xingyu-blog`（`APP_ENV = "production"`、`INSTANCE_ID = "production:xingyu-blog"`、`DB_SCHEMA_MODE = "migration-only"`）
 > 生产存储绑定：D1 `xingyu-production-v2`（`ef27f3c6-349a-44ea-ae09-0cc9dccca691`，**Schema `28`**，`site/drizzle/0000`–`0026` 共 27 条编号迁移；旧 `xingyu-production` 仅为早期历史快照，严禁切回）+ R2 `xingyu-production-media` + 每日 Cron `17 3 * * *`（03:17 UTC）
 
-星屿（XINGYU）已从早期的单人博客演进为运行在 **Vinext + Cloudflare Workers + D1 + R2** 上的多工作区知识与博客系统：对外保持精致的公开博客阅读体验与基于真实原文的 `/ask` 知识问答；对内支持星屿邮箱账号、个人私有工作区、共享工作区、组织与多级部门树、团队与受限知识空间 ACL、空间邮件共创三方合并、历史版本可逆反向差异存储（Schema 28），以及绑定真实用户的 OAuth 2.0 / PAT Streamable HTTP `/mcp`（`v2.0.0`）。
+星屿（XINGYU）已从早期的单人博客演进为运行在 **Vinext + Cloudflare Workers + D1 + R2** 上的多工作区知识与博客系统：对外保持精致的公开博客阅读体验与基于真实原文的 `/ask` 知识问答；对内支持星屿邮箱账号、个人私有工作区、共享工作区、组织与多级部门树、团队与受限知识空间 ACL、空间邮件共创三方合并、历史版本可逆反向差异存储（Schema 28），以及绑定真实用户的 OAuth 2.0 / PAT Streamable HTTP `/mcp`（`v2.1.0`）。
 
 ---
 
@@ -44,7 +44,7 @@
 Cloudflare Worker（`site/worker/index.ts`）
   ├─ 实例与 Schema 门禁：`ensureDatabase()`（校验 `schemaVersion = "28"`、`APP_ENV`、`INSTANCE_ID` 与完整数据库对象）
   ├─ OAuth 2.0 服务：`/.well-known/*`、`/oauth/*`（动态客户端注册、PKCE 授权码、Token 轮换与吊销）
-  ├─ `/mcp`：`site/worker/blog-mcp.ts`（`xingyu-blog-writer` `v2.0.0`，按真实用户身份与 scope 分级挂载工具）
+  ├─ `/mcp`：`site/worker/blog-mcp.ts`（`xingyu-blog-writer` `v2.1.0`，按真实用户身份与 scope 分级挂载工具）
   ├─ 上传旁路路由：`POST /api/workspaces/:id/attachments`、`POST /api/attachments`（绕开 Server Action 分类器）
   ├─ 版本化边缘缓存：`public_cache_state.revision` 键控公开 HTML（Worker Cache 存储 3600s，浏览器 `max-age=0, must-revalidate`）
   ├─ Vinext App Router：SSR 页面与 REST API（含 `/api/ask` OpenRouter 检索增强问答）
@@ -252,9 +252,9 @@ Cloudflare Worker（`site/worker/index.ts`）
 
 ---
 
-## 9. AI Agent / `/mcp`（Streamable HTTP `v2.0.0`）
+## 9. AI Agent / `/mcp`（Streamable HTTP `v2.1.0`）
 
-线上标准 Streamable HTTP 入口：`https://zhangwansen.click/mcp`（服务标识 `xingyu-blog-writer` `v2.0.0`）。
+线上标准 Streamable HTTP 入口：`https://zhangwansen.click/mcp`（服务标识 `xingyu-blog-writer` `v2.1.0`）。
 
 ### 9.1 用户绑定 OAuth 2.0 PKCE 与 PAT 鉴权（废弃生产共享 Token）
 

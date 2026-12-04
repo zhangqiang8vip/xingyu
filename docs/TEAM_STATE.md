@@ -26,7 +26,7 @@
   - **`site/AI_HANDOFF.md` 漂移已消除并合入 `main`**：校准提交 `7beb5ad`（经 `verifier` 独立闭环审查通过）已 fast-forward 合入 `main` 并同步至 `beta-fork/main`。
 
 ### 1.2 仅从代码或文档确认（未在本会话触碰线上或常驻服务）
-- **应用架构**：React `19.2.8` + Next `16.3.4` + Vinext `0.0.50` + Vite `8.2.2` + Cloudflare Workers（`wrangler.production.jsonc`，`INSTANCE_ID=production:xingyu-blog`，`DB_SCHEMA_MODE=migration-only`）+ D1（`xingyu-production-v2`）+ R2（`xingyu-production-media`）+ Streamable HTTP `/mcp` `v2.0.0`（用户绑定 OAuth 2.0 PKCE / PAT，生产拒绝 `MCP_WRITE_TOKEN`）+ OpenRouter 知识问答（`/ask`）+ `public_cache_state.revision` 版本化边缘缓存。
+- **应用架构**：React `19.2.8` + Next `16.3.4` + Vinext `0.0.50` + Vite `8.2.2` + Cloudflare Workers（`wrangler.production.jsonc`，`INSTANCE_ID=production:xingyu-blog`，`DB_SCHEMA_MODE=migration-only`）+ D1（`xingyu-production-v2`）+ R2（`xingyu-production-media`）+ Streamable HTTP `/mcp` `v2.1.0`（用户绑定 OAuth 2.0 PKCE / PAT，生产拒绝 `MCP_WRITE_TOKEN`）+ OpenRouter 知识问答（`/ask`）+ `public_cache_state.revision` 版本化边缘缓存。
 - **生产发布机制**：合并 `main` 绝不自动上线；须在 GitHub Actions 手动运行 `.github/workflows/deploy-production.yml`（选 `main` 填 `DEPLOY`，校验同 SHA 全量 CI 成功、`CLOUDFLARE` 环境审批与 `PRODUCTION_DEPLOY_ENABLED=true`、`OPENROUTER_API_KEY` 加密 Secret 存在、远端 D1 `app_meta` 三元组匹配，部署后执行 `/`、OAuth 元数据、未认证 `/mcp` 401 及 `/ask` source-only 四项冒烟）；跨 Schema 变更须走对应专项发布工作流与 Runbook。
 
 ### 1.3 尚未确认及其原因

@@ -122,7 +122,7 @@ test("Markdown Plus routes only valid fences into the new renderer", async () =>
   assert.match(markdown, /previewAuthorizedUrl/);
   assert.match(mcp, /xingyu-block 或 xingyu-document JSON/);
   assert.match(mcp, /xingyuDocumentMcpInstructions/);
-  assert.match(mcp, /version: "2\.0\.0"/);
+  assert.match(mcp, /version: "2\.1\.0"/);
   const toolDescriptions = await source("worker/mcp/draft-tools.ts");
   assert.match(toolDescriptions, /可选的 xingyu-block/);
   assert.match(toolDescriptions, /以 xingyu-block 为语言标记/);
@@ -470,4 +470,19 @@ test("the merged library stays a separable, host-agnostic subproject", async () 
   assert.doesNotMatch(adapter, /@\/|from "\.\.\/\.\.\/app|from "\.\.\/\.\.\/db/);
   assert.match(styles, /packages\/xingyu-components\/src\/styles\.css/);
   assert.match(styles, /^"use client";/);
+});
+
+test("the advertised MCP server version matches every doc that quotes it", async () => {
+  const worker = await source("worker/blog-mcp.ts");
+  const version = /version: "(\d+\.\d+\.\d+)"/.exec(worker)?.[1];
+  assert.ok(version, "the MCP server must declare a semver version");
+  const docs = await Promise.all([
+    source("../docs/guides/ai-document-blocks-mcp.md"),
+    source("../docs/TEAM_STATE.md"),
+    source("AI_HANDOFF.md"),
+  ]);
+  assert.ok(docs[0].includes("v" + version), "the MCP guide must quote the current server version");
+  assert.ok(docs[1].includes("v" + version), "TEAM_STATE must quote the current server version");
+  assert.ok(docs[2].includes("v" + version), "AI_HANDOFF must quote the current server version");
+  for (const doc of docs) assert.ok(!doc.includes("v2.0.0"), "stale v2.0.0 reference left behind");
 });
