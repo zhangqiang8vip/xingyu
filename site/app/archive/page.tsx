@@ -6,6 +6,8 @@ import StableLink from "../StableLink";
 import ArchiveExplorer from "./ArchiveExplorer";
 import SiteNavigation from "@/features/navigation/SiteNavigation";
 import ArchiveNavCenter from "./ArchiveNavCenter";
+import Button from "@/features/ui/Button";
+import Field from "@/features/ui/Field";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +34,11 @@ export default async function ArchivePage({ searchParams }: { searchParams: Page
     <SiteNavigation brandName={settings.brandName} current="archive"><ArchiveNavCenter categories={categories} category={category} query={query} /></SiteNavigation>
     <section className="archive-hero">
       <h1>文章</h1><span>把时间交还给文章。按分类浏览，或搜索{settings.brandName}的全部内容。</span>
-      <form className="archive-search" action="/archive" method="get"><input name="q" defaultValue={query} placeholder="搜索标题、摘要与正文" aria-label="搜索全部文章" />{category !== "all" && <input type="hidden" name="category" value={category} />}<button>搜索</button></form>
+      <form className="archive-search" action="/archive" method="get">
+        {category !== "all" && <input type="hidden" name="category" value={category} />}
+        <Field label="搜索全部文章" hiddenLabel bare>{(control)=><input name="q" defaultValue={query} placeholder="搜索标题、摘要与正文" {...control} />}</Field>
+        <Button variant="secondary" size="sm" type="submit">搜索</Button>
+      </form>
     </section>
     <section className="archive-shell" id="archive-list">
       <div className="category-tabs archive-tabs" id="archive-filter-source">

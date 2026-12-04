@@ -5,6 +5,8 @@ import type { CursorPost } from "@/db/queries";
 import ModalPostLink from "@/features/reader/ModalPostLink";
 import { CONTENT_LIMITS } from "@/domain/site/config";
 import { formatLongDate, formatMonthDay, formatPublicationYear as yearOf } from "../content-utils";
+import ListRow from "@/features/ui/ListRow";
+import Card from "@/features/ui/Card";
 
 type Props = {
   initialRows: CursorPost[];
@@ -89,7 +91,7 @@ export default function ArchiveExplorer({ initialRows, initialNextCursor, catego
     }
   }, [activeIndex, rows.length]);
 
-  if (!rows.length) return <div className="empty-state"><b>没有找到文章</b><p>尝试更短的关键词，或者切换分类。</p></div>;
+  if (!rows.length) return <Card className="empty-state"><b>没有找到文章</b><p>尝试更短的关键词，或者切换分类。</p></Card>;
 
   return <>
     <aside className="archive-timeline" aria-label="文章时间轨道">
@@ -119,10 +121,21 @@ export default function ArchiveExplorer({ initialRows, initialNextCursor, catego
 
     {groups.map(([year, posts]) => <section className="archive-year" key={year}>
       <header><b>{year}</b><span>{posts.length} 篇</span></header>
-      <div>{posts.map((post) => <ModalPostLink id={`archive-post-${post.id}`} data-archive-post className="archive-row" publicId={post.publicId} slug={post.slug} key={post.id}>
-        <time>{formatMonthDay(post.publishedAt)}</time>
-        <div><span style={{ color: post.categoryColor ?? undefined }}>{post.categoryName}</span><h2>{post.title}</h2><p>{post.excerpt}</p></div><b>↗</b>
-      </ModalPostLink>)}</div>
+      <div>{posts.map((post) => <ListRow
+        key={post.id}
+        as={ModalPostLink}
+        id={`archive-post-${post.id}`}
+        data-archive-post
+        className="archive-row"
+        publicId={post.publicId}
+        slug={post.slug}
+        leading={<time>{formatMonthDay(post.publishedAt)}</time>}
+        trailing={<b>↗</b>}
+      >
+        <span style={{ color: post.categoryColor ?? undefined }}>{post.categoryName}</span>
+        <h2>{post.title}</h2>
+        <p>{post.excerpt}</p>
+      </ListRow>)}</div>
     </section>)}
 
     <div className={`archive-auto-loader ${loading ? "loading" : ""}`} ref={sentinelRef} aria-live="polite">

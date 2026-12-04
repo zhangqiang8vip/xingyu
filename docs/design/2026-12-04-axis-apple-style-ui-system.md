@@ -644,3 +644,32 @@ L3 页面   首页 / 文章 / 归档 / 后台 / 编辑器 / 认证
 ### 下一刀
 
 P1 第二批建议：归档页 `ListRow` 化（把 `.archive-row` 抽成原语并接上分类/年份分组），以及把 Segmented 推广到阅读模式、动效模式两处偏好开关；这两处现在仍是各自手写的 `view-switch` / `motion-mode-switch`。
+
+---
+
+## 11. P1 第二批：归档行原语（本轮）
+
+### 落地内容
+
+- 新增 `features/ui/ListRow.tsx`：插槽式行组件 `leading / children / trailing`，`as` 多态，通用样式写在 `.ui-list-row` 上，不再依赖 `.archive-row>div` 这类位置选择器。
+- `ArchiveExplorer` 的文章行迁移到 `ListRow`，保留 `id` / `data-archive-post` / `ModalPostLink` 全部 DOM 契约，时间轴定位与 IntersectionObserver 自动加载不受影响；空态改用 `Card`。
+- 归档页搜索表单接上 `Field(bare, hiddenLabel)` + `Button`，与首页共用同一套控件；删掉 `.archive-search input/button` 的旧规则。
+- 清理 `globals.css` 中 `.archive-row` 的三层覆盖（基础 + 桌面 + 800px 媒体查询），行样式收敛到 `ui.css` 一处。
+
+### 一处方案修正
+
+原计划把 `Segmented` 推广到阅读模式 / 动效模式。核查后发现 `.view-switch` 与 `.motion-mode-switch` 的 CSS 在 TSX 中**没有任何引用**：实际控件是 `ReadingModeToggle` / `MotionModeToggle` 两个单按钮，语义是 toggle 而非 segmented。强行套用会改变交互语义，因此改为删除这些死规则（含 `.nav-tools .motion-mode-switch`、暗色覆盖、800px 媒体查询），不引入新组件。
+
+### 字号地板继续收口
+
+归档页剩余的信息文字统一抬到 12px：搜索提示条、年份分组的「N 篇」、分类菜单的摘要徽标与下拉表头、下拉选项与勾选标记、自动加载提示。
+
+### 验证
+
+- 1440 / 900 / 390 三宽度归档截图：行高桌面约 101px、移动约 75px，日期列、标题、箭头对齐，无横向滚动；分类菜单 900px 下展开正常。
+- `tsc --noEmit` 通过；`eslint` 0 error / 7 既有 warning；`build` 通过；`test:source` 181/181。
+- 主 CSS 256,886 bytes（比第一批再降 1,263 bytes）。
+
+### 下一刀
+
+P1 到这里，首页与归档的原语化都完成了。下一步进入 P2：后台 8 个面板的列表行化（复用 `ListRow` 而不是另造一套），以及编辑器 SaveState 四态统一。后台改动面大，必须整包跑 `test:integration`。
