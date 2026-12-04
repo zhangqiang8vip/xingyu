@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requireScope } from "@/worker/mcp-auth";
+import { getXingyuBlockShortList, getXingyuDocumentShortList } from "@/features/document-blocks/catalog";
 import { MCP_ERROR_OUTPUT_FIELDS,toolResult,toolFailure,type McpToolContext } from "./shared";
 import {
  listCollaborativeSpaces,listInvitedSpaceNavigation,spaceAccess,listCollaborativeChildren,listCollaborativeDocuments,
@@ -85,7 +86,7 @@ export function registerSpaceCollaborationTools({server,auth,origin,clientLabel}
   },async({space_id,enabled})=>execute("xingyu.draft",userId=>setSpaceInheritance(userId,space_id,enabled)));
   server.registerTool("create_collaboration_document",{
     title:"在受邀空间创建协作文档",
-    description:"创建私人草稿，不会自动公开发布。需要空间编辑权限。",
+    description:`创建私人草稿，不会自动公开发布。需要空间编辑权限。正文支持 xingyu-block 单块组件（${getXingyuBlockShortList()}）或 xingyu-document/v1 文档（${getXingyuDocumentShortList()}）。`,
     inputSchema:{space_id:id,title:z.string().trim().min(1).max(200),content_markdown:z.string().max(750000).default("")},
     outputSchema:output,annotations:write,
   },async({space_id,title,content_markdown})=>execute("xingyu.draft",userId=>
@@ -108,7 +109,7 @@ export function registerSpaceCollaborationTools({server,auth,origin,clientLabel}
   },async({public_id})=>execute("xingyu.read",userId=>getCollaborativeDocument(userId,public_id)));
   server.registerTool("propose_document_change",{
     title:"提交带基础版本的 AI/人工文档改动",
-    description:"三方比较已提交版本与提案：独立章节自动合并；重叠修改创建冲突提案，禁止静默覆盖。",
+    description:`三方比较已提交版本与提案：独立章节自动合并；重叠修改创建冲突提案，禁止静默覆盖。content_markdown 可含 xingyu-block 单块组件（${getXingyuBlockShortList()}）或 xingyu-document/v1 文档（${getXingyuDocumentShortList()}）。`,
     inputSchema:{public_id:docId,base_version:id,content_markdown:z.string().max(750000),
       change_summary:z.string().trim().min(1).max(300)},outputSchema:output,
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true},

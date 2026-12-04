@@ -6,7 +6,9 @@ import { XINGYU_DOCUMENT_BLOCK_CATALOG, getXingyuBlockShortList, xingyuBlockMcpI
 import { parseXingyuDocument } from "../features/document-blocks/xingyu-document.ts";
 import {
   XINGYU_DOCUMENT_COMPONENT_CATALOG,
+  XINGYU_DOCUMENT_CAPABILITY_URI,
   getXingyuDocumentShortList,
+  xingyuDocumentCapabilityManifest,
   xingyuDocumentMcpInstructions,
 } from "../features/document-blocks/catalog.ts";
 
@@ -352,6 +354,55 @@ test("typed capability catalog drives MCP discovery without business-code type l
   assert.match(workerSource, /xingyuBlockMcpInstructions\(\)/);
   assert.match(toolSource, /getXingyuBlockShortList\(\)/);
   assert.match(workerSource, /创建私有知识必须显式传入 space/);
+});
+
+test("every Markdown-writing MCP tool advertises both fence formats", async () => {
+  const files = [
+    "worker/mcp/draft-tools.ts",
+    "worker/mcp/personal-knowledge-tools.ts",
+    "worker/mcp/workspace-write-tools.ts",
+    "worker/mcp/space-collaboration-tools.ts",
+  ];
+  const sources = await Promise.all(files.map((file) => source(file)));
+  for (const [index, file] of files.entries()) {
+    assert.match(sources[index], /getXingyuDocumentShortList/,
+      file + " must advertise the merged xingyu-document components");
+    assert.match(sources[index], /getXingyuBlockShortList/,
+      file + " must keep advertising the legacy xingyu-block components");
+  }
+  // The 26 types and their labels are what agents actually see in tool lists.
+  const shortList = getXingyuDocumentShortList();
+  for (const { type, label } of XINGYU_DOCUMENT_COMPONENT_CATALOG) {
+    assert.ok(shortList.includes(type) && shortList.includes(label), "short list missing " + type);
+  }
+  // The capability resource is registered once, on the shared server.
+  const worker = await source("worker/blog-mcp.ts");
+  assert.match(worker, /registerDocumentComponentManifest\(server\)/);
+  assert.match(worker, /XINGYU_DOCUMENT_CAPABILITY_URI/);
+  assert.match(worker, /mimeType: "application\/json"/);
+  assert.match(worker, /xingyuDocumentCapabilityManifest\(\)/);
+});
+
+test("the capability resource is the library's own manifest, not a hand-written copy", async () => {
+  const manifest = JSON.parse(xingyuDocumentCapabilityManifest());
+  assert.equal(manifest.protocol, "xingyu-document");
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.contentModel, "render-only");
+  assert.equal(manifest.constraints.maxBlocks, 128);
+  assert.equal(manifest.constraints.maxDepth, 8);
+  assert.equal(manifest.constraints.maxSourceCharacters, 120_000);
+  assert.deepEqual(
+    manifest.components.map((entry) => entry.type),
+    XINGYU_DOCUMENT_COMPONENT_CATALOG.map((entry) => entry.type),
+  );
+  for (const component of manifest.components) {
+    assert.equal(component.propsSchema.type, "object");
+    assert.equal(component.propsSchema.additionalProperties, false);
+    assert.ok(Array.isArray(component.propsSchema.required));
+  }
+  assert.match(XINGYU_DOCUMENT_CAPABILITY_URI, /^xingyu:\/\/document-components\/v\d+$/);
+  assert.ok(xingyuDocumentMcpInstructions().includes(XINGYU_DOCUMENT_CAPABILITY_URI),
+    "instructions must point agents at the resource");
 });
 
 test("merged component library exposes all 26 validated xingyu-document components", () => {

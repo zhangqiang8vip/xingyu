@@ -1,6 +1,6 @@
 import { createMcpHandler } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { xingyuBlockMcpInstructions, xingyuDocumentMcpInstructions } from "@/features/document-blocks/catalog";
+import { XINGYU_DOCUMENT_CAPABILITY_URI, xingyuBlockMcpInstructions, xingyuDocumentCapabilityManifest, xingyuDocumentMcpInstructions } from "@/features/document-blocks/catalog";
 import { ensureDatabase } from "@/db/bootstrap";
 import { authenticateMcp, rememberTokenUse, type McpAuth } from "./mcp-auth";
 import { registerDraftTools } from "./mcp/draft-tools";
@@ -80,7 +80,30 @@ function createBlogMcpServer(origin: string, clientLabel: string, auth: McpAuth)
     }
   }
   if (auth.userId) registerSpaceCollaborationTools(context);
+  registerDocumentComponentManifest(server);
   return server;
+}
+
+/**
+ * Read-only capability resource for the merged component library.
+ *
+ * Every authenticated MCP client may read the exact schemas the reader
+ * validates, so agents do not have to reconstruct field shapes from prose.
+ * This is pure metadata: no ACL, no writes, no model calls.
+ */
+function registerDocumentComponentManifest(server: McpServer) {
+  server.registerResource(
+    "xingyu-document-components",
+    XINGYU_DOCUMENT_CAPABILITY_URI,
+    {
+      title: "星屿文档组件能力清单",
+      description: "xingyu-document/v1 的 26 个受校验组件及其精确 props schema。只读元数据。",
+      mimeType: "application/json",
+    },
+    async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: "application/json", text: xingyuDocumentCapabilityManifest() }],
+    }),
+  );
 }
 
 function securedResponse(response: Response) {

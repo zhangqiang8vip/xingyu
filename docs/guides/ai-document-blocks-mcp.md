@@ -100,11 +100,39 @@ AI 通过已有 `create_draft` / `update_post` 工具写入 `content_markdown`�
 
 顺序保持原样，`label` 可以是日期、阶段名称或相对时间，不会擅自转为日历日期。
 
+## 第二种格式：`xingyu-document`（26 个组件）
+
+组件库已合并进本仓库（`site/packages/xingyu-components`），提供另外 **26 个**受校验组件。语言名写成 `xingyu-document`，JSON 是一份完整文档：
+
+```xingyu-document
+{
+  "version": 1,
+  "blocks": [
+    { "type": "hero", "version": 1, "props": { "title": "概览", "summary": "作者提供的说明。" } },
+    { "type": "grid", "version": 1, "props": { "columns": 2 }, "children": [
+      { "type": "metric", "version": 1, "props": { "label": "示例", "value": "42" } },
+      { "type": "callout", "version": 1, "props": { "title": "说明", "body": "只有来源数据。", "tone": "info" } }
+    ] }
+  ]
+}
+```
+
+两种格式的区别：
+
+| | `xingyu-block` | `xingyu-document` |
+| --- | --- | --- |
+| 结构 | 单个块，字段平铺 | 文档，`blocks[]` + 每块 `props` |
+| 组件数 | 9 | 26 |
+| 组合 | 不支持 | `stack` / `grid` / `panel` 可带 `children` |
+| 上限 | 单块 16,384 字符 | 120,000 字符、128 区块、深度 8 |
+
+**完整且机器可读的 schema 通过 MCP 资源提供**：连接后读取 `xingyu://document-components/v1` 即可拿到全部 26 个组件的精确 `propsSchema`（只读 JSON，由解析器同一份注册表生成）。工具说明里也列出了组件名与字段摘要。
+
 ## 安全和边界
 
 - 一律不凭空创造分数、金额、任务完成状态或事件日期；如果来源不足，先使用普通 Markdown 或向用户确认。
-- 单个块最多 16,384 个字符；测验最多 60 题、指标最多 12 项、状态最多 40 项、时间线最多 30 项。多余或不符合格式的输入会**退回显示为原始代码块**，不会执行代码。
-- 块中不支持自定义 HTML/JavaScript、任意网络请求或自定义 CSS；不会改变私有知识空间的访问权限。
+- `xingyu-block` 单块最多 16,384 个字符；测验最多 60 题、指标最多 12 项、状态最多 40 项、时间线最多 30 项。`xingyu-document` 文档最多 120,000 字符、128 个区块、嵌套深度 8，容器最多 16 个子块。多余或不符合格式的输入会**退回显示为原始代码块**，不会执行代码。
+- 两种格式都不支持自定义 HTML/JavaScript、事件处理器、自定义 CSS、任意网络请求；不会改变私有知识空间的访问权限。
 - 已发布的**公开博客**调用 `update_post` 会立即改变公网文章；先预览并获得明确批准。
 - 这是一个**显式结构化数据**功能；还不是读取任意旧 Markdown、自动理解并改写为卡片的「AI 自动文档编排器」。
 

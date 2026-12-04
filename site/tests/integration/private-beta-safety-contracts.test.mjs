@@ -227,3 +227,48 @@ test("MCP v1.2 all nine document blocks round-trip privately through the officia
     await closeTestHarness(harness);
   }
 });
+
+test("MCP exposes the merged 26-component capability manifest as a read-only resource", async () => {
+  const harness = await openTestHarness({ vars: { APP_ENV: "beta", INSTANCE_ID: "beta:document-components" } });
+  try {
+    const { XINGYU_DOCUMENT_COMPONENT_CATALOG, XINGYU_DOCUMENT_CAPABILITY_URI } =
+      await import("../../features/document-blocks/catalog.ts");
+    const expectedTypes = XINGYU_DOCUMENT_COMPONENT_CATALOG.map((entry) => entry.type);
+    assert.equal(expectedTypes.length, 26);
+
+    await withMcpClient(harness, TEST_LEGACY_MCP_TOKEN, async (client) => {
+      // The instructions name the resource so an agent knows it can fetch exact schemas.
+      const instructions = client.getInstructions();
+      assert.ok(instructions.includes("xingyu-document"));
+      assert.ok(instructions.includes(XINGYU_DOCUMENT_CAPABILITY_URI));
+      for (const type of expectedTypes) assert.ok(instructions.includes(type), "instructions must name " + type);
+
+      const { resources } = await client.listResources();
+      const resource = resources.find((entry) => entry.uri === XINGYU_DOCUMENT_CAPABILITY_URI);
+      assert.ok(resource, "capability manifest resource must be listed");
+      assert.equal(resource.mimeType, "application/json");
+
+      const read = await client.readResource({ uri: XINGYU_DOCUMENT_CAPABILITY_URI });
+      const manifest = JSON.parse(read.contents[0].text);
+      assert.equal(manifest.protocol, "xingyu-document");
+      assert.equal(manifest.version, 1);
+      assert.equal(manifest.contentModel, "render-only");
+      assert.deepEqual(manifest.components.map((entry) => entry.type), expectedTypes);
+      for (const component of manifest.components) {
+        assert.equal(component.version, 1);
+        assert.equal(component.propsSchema.additionalProperties, false,
+          component.type + " must expose a closed props schema");
+      }
+
+      // Every write surface that accepts Markdown advertises both fence formats.
+      const tools = (await client.listTools()).tools;
+      for (const name of ["create_draft", "update_post"]) {
+        const description = tools.find((tool) => tool.name === name).description;
+        assert.ok(description.includes("xingyu-block"), name + " must mention xingyu-block");
+        assert.ok(description.includes("xingyu-document"), name + " must mention xingyu-document");
+      }
+    });
+  } finally {
+    await closeTestHarness(harness);
+  }
+});

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ensurePersonalWorkspace } from "@/db/workspace-access";
+import { getXingyuBlockShortList, getXingyuDocumentShortList } from "@/features/document-blocks/catalog";
 import { scopedCreateDraft, scopedPost, scopedPosts, scopedUpdatePost, WorkspaceContentError } from "@/db/workspace-content";
 import {
   AttachmentError,
@@ -85,7 +86,7 @@ export function registerPersonalKnowledgeTools({ server, origin, clientLabel, au
 
   server.registerTool("create_my_draft", {
     title: "创建私人草稿",
-    description: "在当前账号的个人知识空间创建私密草稿。不会发布到站点首页，也不能设置公开发布状态。需要 xingyu.draft。",
+    description: `在当前账号的个人知识空间创建私密草稿。不会发布到站点首页，也不能设置公开发布状态。正文支持 xingyu-block 单块组件（${getXingyuBlockShortList()}）或 xingyu-document/v1 文档（${getXingyuDocumentShortList()}）。需要 xingyu.draft。`,
     inputSchema: { title: z.string().trim().min(1).max(200), content_markdown: z.string().max(750000).optional().default(""), excerpt: z.string().max(1000).optional().default("") },
     outputSchema: { post: generic.optional(), ...MCP_ERROR_OUTPUT_FIELDS },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -99,7 +100,7 @@ export function registerPersonalKnowledgeTools({ server, origin, clientLabel, au
 
   server.registerTool("update_my_post", {
     title: "修改我的私人文章",
-    description: "仅允许修改当前账号自己的个人文章，必须提供读取时的 version。不能通过此工具发布、撤回或修改公开站点文章。需要 xingyu.draft。",
+    description: `仅允许修改当前账号自己的个人文章，必须提供读取时的 version。不能通过此工具发布、撤回或修改公开站点文章。正文可含 xingyu-block 单块组件（${getXingyuBlockShortList()}）或 xingyu-document/v1 文档（${getXingyuDocumentShortList()}）。需要 xingyu.draft。`,
     inputSchema: { identifier, expected_version: z.number().int().min(1), title: z.string().trim().min(1).max(200).optional(), content_markdown: z.string().max(750000).optional(), excerpt: z.string().max(1000).optional() },
     outputSchema: { post: generic.optional(), ...MCP_ERROR_OUTPUT_FIELDS },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },

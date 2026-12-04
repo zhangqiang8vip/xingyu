@@ -14,6 +14,7 @@
 import type { XingyuBlock } from "./schema";
 import {
   createCapabilityManifest,
+  createMcpCapabilityText,
   type ObjectSchema,
   type ValueSchema,
 } from "../../packages/xingyu-components/src/core/index.ts";
@@ -108,5 +109,19 @@ export function xingyuDocumentMcpInstructions(): string {
     XINGYU_DOCUMENT_COMPONENT_CATALOG.map(({ type, label, guide }) => `${type}（${label}）：${guide}`).join("；"),
     "只有 stack、grid、panel 三个容器接受 children，其余组件禁止 children 键；单文档最多 128 个区块、嵌套深度 8。",
     "两种格式都只能渲染受信任组件，不能携带脚本、事件处理器、自定义样式或自动网络请求；普通段落、标题、列表、代码块与表格仍用 Markdown，不要用组件重写它们。",
+    "完整且机器可读的组件 schema 见 MCP 资源 xingyu://document-components/v1。",
   ].join(" ");
 }
+
+/**
+ * The library's versioned capability manifest as plain JSON text.
+ *
+ * Exposed as a read-only MCP resource so an agent can fetch exact schemas
+ * instead of reconstructing them from prose instructions. Generated from the
+ * same registry the parser validates, so it cannot drift from runtime.
+ */
+export function xingyuDocumentCapabilityManifest(): string {
+  return createMcpCapabilityText();
+}
+
+export const XINGYU_DOCUMENT_CAPABILITY_URI = "xingyu://document-components/v1";

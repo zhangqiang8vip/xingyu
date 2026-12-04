@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { env } from "cloudflare:workers";
 import { getContentPage } from "@/db/queries";
+import { getXingyuBlockShortList, getXingyuDocumentShortList } from "@/features/document-blocks/catalog";
 import { workspaceGrant } from "@/db/workspace-access";
 import { scopedPost,scopedCreateDraft,scopedUpdatePost,scopedStatusChange,
   scopedSpace,newScopedSpace,editScopedSpace,removeEmptyScopedSpace,WorkspaceContentError } from "@/db/workspace-content";
@@ -18,7 +19,7 @@ function present(post:{publicId:string;version:number;title:string;slug:string;s
 }
 export function registerWorkspaceWriteTools({server,origin,auth,clientLabel}:McpToolContext){
   server.registerTool("create_draft",{
-    title:"在工作区创建草稿",description:"仅在用户有写入权限的工作区创建草稿；个人工作区默认私有，永不自动公开发布。",
+    title:"在工作区创建草稿",description:`仅在用户有写入权限的工作区创建草稿；个人工作区默认私有，永不自动公开发布。正文支持标准 Markdown 和可选的 xingyu-block 单块组件（${getXingyuBlockShortList()}），或 xingyu-document 协议的 xingyu-document/v1 文档（${getXingyuDocumentShortList()}）。`,
     inputSchema:{
       workspace_id:WORKSPACE_ID_SCHEMA,title:z.string().trim().min(1).max(200),
       content_markdown:z.string().max(750000).optional().default(""),
@@ -36,7 +37,7 @@ export function registerWorkspaceWriteTools({server,origin,auth,clientLabel}:Mcp
       return {post:present(post,origin,ws),receipt:receipt("create_draft",change_summary)};
     }));
   server.registerTool("update_post",{
-    title:"更新工作区文章",description:"必须先用 get_post(view=content) 读完正文和版本号。只能修改当前用户有权限的文章。",
+    title:"更新工作区文章",description:`必须先用 get_post(view=content) 读完正文和版本号。只能修改当前用户有权限的文章。正文可含 xingyu-block 单块组件（${getXingyuBlockShortList()}）或 xingyu-document/v1 文档（${getXingyuDocumentShortList()}）。`,
     inputSchema:{
       workspace_id:WORKSPACE_ID_SCHEMA,identifier:IDENTIFIER_SCHEMA,
       expected_version:z.number().int().min(1),title:z.string().trim().min(1).max(200).optional(),
