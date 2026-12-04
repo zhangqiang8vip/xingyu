@@ -585,3 +585,22 @@ L3 页面   首页 / 文章 / 归档 / 后台 / 编辑器 / 认证
 导航不是对称容器：右侧 5 个链接 + 3 个偏好约 360px，左侧品牌约 70px。数学居中会让胶囊的右缘压住「首页」。左移 60px 后，胶囊、搜索、链接三者间距分别为 11px / 16px，视觉重心落回中间。
 
 **实现位置：** `app/globals.css` 末尾的 `NAV STATE MODEL` 区块，替换了此前分散在 4 个断点里的 `:has()` 补丁；`≤1024` 的菜单形态复用既有 `MobileIslandMenu`，不新建组件。
+
+
+### 菜单面板的继承缺陷（已修）
+
+面板里的链接容器是 `<nav class="nav-mobile-links">`，而岛屿本身也是 `<nav>`，于是它被 `.site-nav nav` 命中，继承了：`display:flex`、`height:52px`、玻璃渐变背景、`justify-content:space-between`。结果五个目的地被挤成 5 列、每列宽约 45px，中文逐字竖排（「首 页」「文 章」）。
+
+修复：在面板作用域内重置为单列网格，并去掉继承来的背景与高度。
+
+```css
+.site-nav .nav-mobile-sheet .nav-mobile-links{
+  display:grid; grid-template-columns:1fr; gap:2px;
+  width:auto; height:auto; margin:0; padding:0;
+  border:0; border-radius:0; background:none; box-shadow:none;
+}
+```
+
+同时把面板背景从 `rgba(249,250,252,.94)` 改为实色 `#fafafc`（暗色 `#191b1f`）：菜单是必须读清的表面，不该透出背后的正文。
+
+**通用教训：** 语义化标签（`<nav>`）会意外继承祖先元素上的元素选择器规则。凡是「岛屿内再套导航」的结构，必须用作用域选择器显式重置。
