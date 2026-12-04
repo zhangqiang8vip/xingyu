@@ -855,7 +855,7 @@ P2 的四项——SaveState 统一、Toast 队列（第一批已完成）、后�
 
 - 本地：删除 4 个已合并分支（`codex/mcp-schema-audit-fix`、`design/floor-p0`、`integration/private-beta-sprint-01`，外加需先移走失效 worktree 的 `compare_axiqra_projects`）。保留 `main` 与 `feat/holistic-ux-polish`。
 - 远端 `beta-fork`：先删 4 个补丁已等价进入主线的分支，再删 13 个改动已落地或属一次性 CI 实验的分支。
-- 保留：`beta-fork/main`（默认分支）、`beta-fork/refactor/axis-island-foundation-20261112`（唯一含生产不存在文件的原型：营销首页 `XingyuMarketingHome.tsx` + CSS + 视觉验收 + 预览部署 workflow）。
-- `feat/holistic-ux-polish` 有 5 个生产里不存在的文件，但与本轮有 17 个文件重叠，整支合并冲突面大；作为备选功能池保留，不做整体合并。
+- 一度保留的 `beta-fork/refactor/axis-island-foundation-20261112` 经确认无用（营销首页原型未进生产，也不在本轮范围），随后删除。
+- `feat/holistic-ux-polish` 有 5 个生产里不存在的文件，但与本轮有 17 个文件重叠，整支合并冲突面大；经确认后直接删除（无备份）。
 
-最终分支数：本地 2，`beta-fork` 2，`origin` 1，远端合计 3。工作区干净，生产主线仍为 `c27e2ec`。
+最终分支数：本地 1（`main`），`beta-fork` 1（`main`），`origin` 1（`main`），远端合计 2。工作区干净，生产主线为 `27e3e16`（比上线代码 `c27e2ec` 多两个纯文档提交）。
