@@ -6,6 +6,10 @@ import { avatarSource, estimateReadingMinutesFromLength, formatLongDate } from "
 import ModalPostLink from "../reader/ModalPostLink";
 import StableLink from "@/app/StableLink";
 import { copyrightText } from "@/domain/site/config";
+import Button, { buttonAttrs } from "../ui/Button";
+import Card, { cardClassName } from "../ui/Card";
+import Field from "../ui/Field";
+import Segmented from "../ui/Segmented";
 
 export type BlogCategory={id:number;name:string;slug:string;color:string};
 export type BlogHomePost={
@@ -88,7 +92,7 @@ export default function BlogHomeExperience({
   };
 
   const card=(post:BlogHomePost,featuredCard=false)=>{
-    const cardClass=`post-card${featuredCard?" featured":""}`;
+    const cardClass=cardClassName({featured:featuredCard,className:"post-card"});
     const cardContent=<>
       <div className="card-copy">
         <span className="post-category" style={{"--post-category-color":post.categoryColor??"#0071e3"} as CSSProperties}>{personalAccount ? (post.visibility==="public" ? post.categoryName : "个人文章") : admin?(post.spaceId?post.spacePath||"知识空间":post.status==="draft"?"公开草稿":post.categoryName):post.categoryName}</span>
@@ -99,9 +103,9 @@ export default function BlogHomeExperience({
     </>;
     const link = personalAccount
       ? post.visibility==="public"
-        ? <Link className={cardClass} href={`/posts/${post.publicId}/${post.slug}`}>{cardContent}</Link>
-        : <button type="button" className={cardClass} onClick={()=>onEdit?.(post.id)}>{cardContent}</button>
-      : <ModalPostLink readerScope={admin?"admin":"public"} adminReaderContext={admin?adminReaderContext:undefined} className={cardClass} publicId={post.publicId} slug={post.slug} onEdit={onEdit}>{cardContent}</ModalPostLink>;
+        ? <Card as={Link} className={cardClass} href={`/posts/${post.publicId}/${post.slug}`}>{cardContent}</Card>
+        : <Card as="button" type="button" className={cardClass} onClick={()=>onEdit?.(post.id)}>{cardContent}</Card>
+      : <Card as={ModalPostLink} className={cardClass} readerScope={admin?"admin":"public"} adminReaderContext={admin?adminReaderContext:undefined} publicId={post.publicId} slug={post.slug} onEdit={onEdit}>{cardContent}</Card>;
     return <div className={`shared-post-card${featuredCard?" featured":""}${admin?" admin-card":""}`} key={post.id}>
       {link}
       {admin&&<div className="admin-card-actions"><span>{personalAccount ? (post.visibility==="public"?"公开文章":"个人文章") : post.spaceId?"私有知识":post.status==="draft"?"草稿":"已发布"}</span>{(!personalAccount||post.canEdit)&&<button type="button" onClick={()=>onEdit?.(post.id)}>编辑 ↗</button>}</div>}
@@ -116,14 +120,27 @@ export default function BlogHomeExperience({
         <p className="eyebrow" data-preview-field="tagline">{settings.tagline}</p>
         <h1 id={admin?"admin-home-hero-title":"home-hero-title"} className={`hero-pyramid-title${heroDensity}`}><span className="hero-title-line hero-title-lead" data-preview-field="heroLead">{settings.heroLead}</span><span className="hero-title-line hero-title-tail" data-preview-field="heroTail">{settings.heroTail}</span></h1>
         <p className="hero-copy" data-preview-field="description">{settings.description}</p>
-        {admin?<div className="admin-browser-actions"><button type="button" onClick={onWrite}>＋ 写文章</button><button type="button" onClick={onOpenSpaces}>浏览知识空间</button></div>:<a className="primary-button" href="#articles">开始阅读 <span>↓</span></a>}
+        {admin?<div className="admin-browser-actions"><Button variant="primary" onClick={onWrite}>＋ 写文章</Button><Button variant="secondary" onClick={onOpenSpaces}>浏览知识空间</Button></div>:<a {...buttonAttrs({variant:"primary",size:"lg"})} href="#articles">开始阅读 <span>↓</span></a>}
       </div>
     </section>
 
     <section className={`article-section${admin?" admin-shared-articles":""}`} id={admin?"admin-articles":"articles"}>
       <div className="section-heading">
         <div><h2 data-preview-field="homeSectionTitle">{admin?"全部内容":settings.homeSectionTitle}</h2></div>
-        {admin?<div className="admin-visibility-switch" aria-label="内容范围">{(["all","public","private"] as const).map((value)=><button type="button" className={visibility===value?"active":""} key={value} onClick={()=>onVisibilityChange?.(value)}>{value==="all"?"全部":value==="public"?(personalAccount?"公开文章":"公开博客"):(personalAccount?"我的文章":"知识空间")}</button>)}</div>:<form className="search" action="/archive" method="get">{selectedCategory!=="all"&&<input type="hidden" name="category" value={selectedCategory}/>}<input name="q" placeholder="搜索全部文章" aria-label="搜索全部文章"/><button type="submit">搜索</button></form>}
+        {admin?<Segmented
+          label="内容范围"
+          value={visibility}
+          onValueChange={(next)=>onVisibilityChange?.(next)}
+          options={[
+            {value:"all",label:"全部"},
+            {value:"public",label:personalAccount?"公开文章":"公开博客"},
+            {value:"private",label:personalAccount?"我的文章":"知识空间"},
+          ]}
+        />:<form className="search" action="/archive" method="get">
+          {selectedCategory!=="all"&&<input type="hidden" name="category" value={selectedCategory}/>}
+          <Field label="搜索全部文章" hiddenLabel bare>{(control)=><input name="q" placeholder="搜索全部文章" {...control}/>}</Field>
+          <Button variant="secondary" size="sm" type="submit">搜索</Button>
+        </form>}
       </div>
 
       <div className="category-tabs home-category-tabs" aria-label="文章分类">
@@ -135,8 +152,8 @@ export default function BlogHomeExperience({
         </details>
       </div>
 
-      {!posts.length?<div className="empty-state"><b>没有找到文章</b><p>{admin?"当前范围还没有内容，可以切换分类或开始写作。":"换一个关键词或分类试试看。"}</p></div>:<div className="post-grid">{featured&&card(featured,true)}{rest.map((post)=>card(post,false))}</div>}
-      {posts.length>0&&<div className="archive-cta"><span>{personalAccount?"同一套管理界面，内容按当前账号权限隔离":admin?"这里使用与公开博客完全相同的阅读体验":"首页只保留精选与最新文章"}</span>{admin?<button type="button" onClick={onOpenArticles}>管理全部文章 <b>→</b></button>:<Link href={selectedCategory==="all"?"/archive":`/archive?category=${selectedCategory}`}>浏览全部文章 <b>→</b></Link>}</div>}
+      {!posts.length?<Card className="empty-state"><b>没有找到文章</b><p>{admin?"当前范围还没有内容，可以切换分类或开始写作。":"换一个关键词或分类试试看。"}</p></Card>:<div className="post-grid">{featured&&card(featured,true)}{rest.map((post)=>card(post,false))}</div>}
+      {posts.length>0&&<div className="archive-cta"><span>{personalAccount?"同一套管理界面，内容按当前账号权限隔离":admin?"这里使用与公开博客完全相同的阅读体验":"首页只保留精选与最新文章"}</span>{admin?<Button variant="link" size="sm" onClick={onOpenArticles}>管理全部文章 <b>→</b></Button>:<Link {...buttonAttrs({variant:"link",size:"sm"})} href={selectedCategory==="all"?"/archive":`/archive?category=${selectedCategory}`}>浏览全部文章 <b>→</b></Link>}</div>}
     </section>
 
     {!admin&&<><section className="about-section" id="about"><div className="about-card"><div className="author-portrait"><img data-preview-src="avatarUrl" src={avatarSource(settings.avatarUrl,"portrait")} width="170" height="170" loading="lazy" decoding="async" alt={`${settings.authorName}头像`}/><span><b data-preview-field="authorName">{settings.authorName}</b> · <b data-preview-field="brandLatin">{settings.brandLatin}</b></span></div><div><p className="small-label">ABOUT <span data-preview-field="brandLatin">{settings.brandLatin}</span></p><h2 data-preview-field="homeAboutTitle">{settings.homeAboutTitle}</h2><p data-preview-field="homeAboutCopy">{settings.homeAboutCopy}</p><Link className="about-more" href="/about" prefetch={false}>更多关于<span data-preview-field="authorName">{settings.authorName}</span> <span>→</span></Link></div></div></section><footer><b><span data-preview-field="brandName">{settings.brandName}</span>。</b><span data-preview-field="footerCopyright">{copyrightText(settings.brandName,settings.footerText)}</span><span data-preview-field="tagline">{settings.tagline}</span></footer></>}

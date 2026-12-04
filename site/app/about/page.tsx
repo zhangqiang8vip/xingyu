@@ -8,6 +8,7 @@ import IslandSearch from "@/features/navigation/IslandSearch";
 import AdminPreviewBridge from "../AdminPreviewBridge";
 import SiteNavigation from "@/features/navigation/SiteNavigation";
 import MarkdownRenderer from "@/features/markdown/MarkdownRenderer";
+import { buttonAttrs } from "@/features/ui/Button";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ export default async function AboutPage({searchParams}:{searchParams:PageSearchP
 
     <section className="about-topics"><header><p>CURRENT THEMES</p><h2>浏览文章分类</h2><span>分类由写作后台维护，会随着新的关注方向继续生长。</span></header><div>{categories.map((category,index)=><article key={category.id} style={{"--topic-color":category.color} as CSSProperties}><div><span>{String(index+1).padStart(2,"0")}</span><i /></div><small>{category.slug.toUpperCase()}</small><h3>{category.name}</h3><p>阅读“{category.name}”分类下已经发布的全部文章与持续更新。</p><Link href={`/archive?category=${category.slug}`}>阅读这一类文章 <b>↗</b></Link></article>)}</div></section>
 
-    <section className="about-next"><div><p>KEEP EXPLORING</p><h2>继续从文章认识<span data-preview-field="authorName">{settings.authorName}</span>。</h2></div><Link className="primary-button" href="/archive">阅读全部文章 <span>→</span></Link></section>
+    <section className="about-next"><div><p>KEEP EXPLORING</p><h2>继续从文章认识<span data-preview-field="authorName">{settings.authorName}</span>。</h2></div><Link {...buttonAttrs({variant:"primary",size:"lg"})} href="/archive">阅读全部文章 <span>→</span></Link></section>
     <footer><b><span data-preview-field="brandName">{settings.brandName}</span>。</b><span data-preview-field="footerCopyright">{copyrightText(settings.brandName,settings.footerText)}</span><Link href="/">返回首页</Link></footer>
     {search.adminPreview === "about" && <AdminPreviewBridge kind="about" />}
   </main>;

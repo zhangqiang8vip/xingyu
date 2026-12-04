@@ -1,0 +1,76 @@
+/* AXIS 2.0 UI primitives — one implementation per control, all values from tokens. */
+
+.ui-button {
+  display:inline-flex; min-height:40px; padding:0 15px;
+  align-items:center; justify-content:center; gap:8px;
+  color:var(--ink); border:1px solid transparent; border-radius:var(--r-sm);
+  background:transparent; font:inherit; font-size:13px; font-weight:600; line-height:1;
+  white-space:nowrap; cursor:pointer; text-decoration:none;
+  transition:background var(--dur-fast) ease,color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease,transform var(--dur-fast) ease;
+}
+.ui-button:disabled { opacity:.45; cursor:not-allowed; }
+.ui-button[data-variant="primary"] { color:var(--on-fill-inverse); border-color:var(--primary-border); background:var(--blue); box-shadow:0 8px 22px var(--blue-soft); }
+.ui-button[data-variant="primary"]:hover:not(:disabled) { background:var(--blue-hover); transform:translateY(-1px); }
+.ui-button[data-variant="secondary"] { border-color:var(--line); background:var(--surface); box-shadow:0 4px 14px rgba(0,0,0,.04); }
+.ui-button[data-variant="secondary"]:hover:not(:disabled) { border-color:var(--line-strong); background:var(--soft); }
+.ui-button[data-variant="ghost"] { color:var(--ink-2); }
+.ui-button[data-variant="ghost"]:hover:not(:disabled) { color:var(--ink); background:var(--fill); }
+.ui-button[data-variant="danger"] { color:var(--danger); border-color:color-mix(in srgb,var(--danger) 24%,transparent); }
+.ui-button[data-variant="danger"]:hover:not(:disabled) { background:color-mix(in srgb,var(--danger) 10%,transparent); }
+.ui-button[data-variant="link"] { min-height:32px; padding:0; color:var(--ink); }
+.ui-button[data-variant="link"]:hover:not(:disabled) { color:var(--blue); }
+.ui-button[data-size="sm"] { min-height:32px; padding:0 11px; border-radius:var(--r-xs); font-size:12px; }
+.ui-button[data-size="lg"] { min-height:48px; padding:0 21px; border-radius:999px; font-size:15px; }
+/* The hero CTA keeps its original footprint — this is the only elevated button. */
+.ui-button[data-variant="primary"][data-size="lg"] { box-shadow:var(--primary-shadow); }
+.ui-button[data-variant="primary"][data-size="lg"]:hover:not(:disabled) { transform:translateY(-2px); }
+/* Legacy hosts still supply their own padding/font-size; keep the primitive in charge. */
+.admin-browser-actions .ui-button { font-size:13px; }
+.admin-browser-actions .ui-button[data-variant="primary"] { border-color:var(--blue); background:var(--blue); }
+.search .ui-button { padding:0 13px; color:var(--on-fill-inverse); border:0; border-radius:10px; background:var(--fill-inverse); }
+.search .ui-button:hover:not(:disabled) { background:var(--fill-inverse); }
+.archive-cta .ui-button { gap:12px; }
+
+.ui-field { display:grid; gap:6px; min-width:0; color:var(--ink-2); font-size:13px; }
+.ui-field-label { color:var(--muted); font-weight:600; }
+.ui-field[data-hidden-label="true"] > .ui-field-label {
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+  overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
+}
+.ui-field :is(input,textarea,select) {
+  width:100%; min-height:44px; padding:10px 12px;
+  color:var(--ink); border:1px solid var(--line); border-radius:var(--r-sm);
+  background:var(--surface); font:inherit; font-size:16px;
+  transition:border-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease;
+}
+.ui-field :is(input,textarea,select):focus-visible { outline:0; border-color:var(--blue); box-shadow:0 0 0 4px var(--focus-ring); }
+.ui-field[data-invalid="true"] :is(input,textarea,select) { border-color:var(--danger); }
+.ui-field-hint { color:var(--muted); font-size:12px; }
+.ui-field-error { color:var(--danger); font-size:12px; }
+/* Bare fields live inside an already-bordered search shell. */
+.ui-field[data-bare="true"] :is(input,textarea,select) {
+  min-height:0; padding:0 11px; border:0; border-radius:0; background:transparent; font-size:inherit;
+}
+.ui-field[data-bare="true"] :is(input,textarea,select):focus-visible { box-shadow:none; }
+.search .ui-field { flex:1; display:flex; align-items:center; min-width:0; }
+.search .ui-field :is(input,textarea,select) { flex:1; }
+
+.ui-segmented {
+  display:inline-flex; padding:3px; gap:2px;
+  border:1px solid var(--line); border-radius:999px; background:var(--fill);
+}
+.ui-segmented > button {
+  min-height:34px; padding:0 14px;
+  color:var(--muted); border:0; border-radius:999px; background:transparent;
+  font:inherit; font-size:13px; font-weight:600; white-space:nowrap; cursor:pointer;
+  transition:background var(--dur-fast) ease,color var(--dur-fast) ease,box-shadow var(--dur-fast) ease;
+}
+.ui-segmented > button[aria-pressed="true"] { color:var(--ink); background:var(--surface); box-shadow:0 3px 12px rgba(0,0,0,.08); }
+.ui-segmented > button:hover:not([aria-pressed="true"]) { color:var(--ink-2); background:color-mix(in srgb,var(--surface) 50%,transparent); }
+.ui-segmented[data-size="sm"] > button { min-height:28px; padding:0 10px; font-size:12px; }
+.ui-segmented[data-size="lg"] > button { min-height:40px; padding:0 18px; }
+@media(max-width:800px){.section-heading .ui-segmented{width:100%}.section-heading .ui-segmented>button{flex:1}}
+
+.ui-card { position:relative; min-width:0; }
+.ui-card:not(.post-card) { border:1px solid var(--line); border-radius:var(--r-lg); background:var(--surface); }

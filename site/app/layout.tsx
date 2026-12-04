@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "@/features/ui/ui.css";
 import GlobalAskAssistant from "@/features/ask/GlobalAskAssistant";
 import ScrollIndicator from "./ScrollIndicator";
 import RouteTransition from "./RouteTransition";

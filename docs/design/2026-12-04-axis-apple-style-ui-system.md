@@ -604,3 +604,43 @@ L3 页面   首页 / 文章 / 归档 / 后台 / 编辑器 / 认证
 同时把面板背景从 `rgba(249,250,252,.94)` 改为实色 `#fafafc`（暗色 `#191b1f`）：菜单是必须读清的表面，不该透出背后的正文。
 
 **通用教训：** 语义化标签（`<nav>`）会意外继承祖先元素上的元素选择器规则。凡是「岛屿内再套导航」的结构，必须用作用域选择器显式重置。
+
+---
+
+## 10. P1 第一批：UI 原语与首页迁移（本轮）
+
+### 落地内容
+
+| 原语 | 文件 | API 要点 |
+|---|---|---|
+| Button | `features/ui/Button.tsx` | `variant: primary/secondary/ghost/danger/link` × `size: sm/md/lg`；`buttonAttrs()` 供 `<Link>` 复用同一套 class |
+| Field | `features/ui/Field.tsx` | `label/hint/error/bare/hiddenLabel`；children 支持 render-prop 注入 `id` / `aria-describedby` / `aria-invalid` |
+| Segmented | `features/ui/Segmented.tsx` | 受控 `value/onValueChange`；`role="group"` + `aria-pressed`，方向键 / Home / End 切换并移动焦点 |
+| Card | `features/ui/Card.tsx` | `as` 多态（link / button / 组件），`cardClassName()` 给已有链接根节点复用；`:not(.post-card)` 才施加通用表面样式，避免污染既有卡片 |
+
+样式集中在 `features/ui/ui.css`，由 `app/layout.tsx` 引入；所有取色、圆角、动效时长走 AXIS 令牌，没有新增 `html[data-theme]` 选择器。
+
+### 首页迁移
+
+- Hero CTA → `buttonAttrs({variant:"primary",size:"lg"})`，视觉与旧 `.primary-button` 一致；旧规则及暗色覆盖删除，改由 `--primary-border` / `--primary-shadow` 两个令牌承载。
+- 后台首屏按钮 → `Button`，分类范围 → `Segmented`。顺带把后台分段控件 9px 字抬到 13px，命中高度 30→34px。
+- 搜索表单 → `Field(bare, hiddenLabel)` + `Button`，隐藏标签仍提供可访问名称。
+- 文章卡片根节点 → `Card as={...}`，保留 `post-card` 类，网格与 hover 选择器不变。
+- 空态 → `Card`；底部 CTA → `buttonAttrs({variant:"link"})`。
+- About 页「阅读全部文章」同步迁移，`.primary-button` 全站清零。
+
+### 顺带修掉的字号地板回归
+
+- `@media(max-width:480px)` 里 `.post-meta` 被旧规则压回 9px，改为 12px。
+- 同一现象：`.home-nav-title` 10px、`.nav-mobile-section-title` 10px、搜索预览 9–11px、搜索触发文字 10px、`kbd` 8px，统一抬到 12px。
+- 删除 `island-search-empty` 的后置重复规则（把 12px 又覆盖回 10px）及无引用的 `@keyframes island-dot`。**这是「考古层」的典型样本：修复写在前面，旧规则在后面把修复吃掉。**
+
+### 验证
+
+- 1440 / 900 / 390 三宽度截图对照：首页卡片、Hero 按钮、搜索框与基线一致；900px 文章页标题胶囊、搜索图标、菜单三者无重叠。
+- `tsc --noEmit` 通过；`eslint` 0 error / 7 既有 warning；`npm run build` 通过；`test:source` 181/181。
+- 主 CSS 258,149 bytes（预算 270,000），余量约 11.8KB。
+
+### 下一刀
+
+P1 第二批建议：归档页 `ListRow` 化（把 `.archive-row` 抽成原语并接上分类/年份分组），以及把 Segmented 推广到阅读模式、动效模式两处偏好开关；这两处现在仍是各自手写的 `view-switch` / `motion-mode-switch`。
