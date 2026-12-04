@@ -806,3 +806,12 @@ test("AXIS dark palette uses semantic tokens for recurring surfaces", async () =
   assert.match(css, /html\[data-theme="dark"\] body \{ color:var\(--ink-strong\); background:var\(--canvas\); \}/);
   assert.match(css, /html\[data-theme="dark"\] \.post-card:not\(\.dark\) \{[^}]*background:var\(--surface-sunken\)/);
 });
+
+test("AXIS reader chrome keeps informational text at the 12px floor", async () => {
+  const css = await source("app/globals.css");
+  assert.match(css, /\.reader-toolbar>div \{[^}]*font-size:12px/);
+  assert.match(css, /\.reader-toolbar>\.reader-toolbar-title\{[^}]*font-size:12px/);
+  assert.match(css, /\.reader-toolbar>\.reader-toolbar-title b\{[^}]*font-size:12px/);
+  assert.match(css, /\.reader-quick-neighbors button\{[^}]*font-size:12px/);
+  assert.doesNotMatch(css, /\.reader-toolbar>div \{[^}]*font-size:8px/);
+});

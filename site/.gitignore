@@ -12,6 +12,8 @@
 
 # testing
 /coverage
+/visual-backstage/
+/visual-baseline/current/
 
 # next.js
 /.next/

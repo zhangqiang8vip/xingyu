@@ -4,6 +4,9 @@
 # Local agent working memory
 /.workbuddy-ai/
 
+# Local capture artifacts
+/.tmp/
+
 # OS and editor files
 .DS_Store
 Thumbs.db
