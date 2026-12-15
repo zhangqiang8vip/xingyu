@@ -1,0 +1,518 @@
+package httpapi
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/agent"
+	"github.com/xingyu/engine/internal/artifacts"
+	"github.com/xingyu/engine/internal/auth"
+	"github.com/xingyu/engine/internal/collab"
+	"github.com/xingyu/engine/internal/commerce"
+	"github.com/xingyu/engine/internal/components"
+	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/doc"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/events"
+	"github.com/xingyu/engine/internal/ingest"
+	"github.com/xingyu/engine/internal/mcp"
+	"github.com/xingyu/engine/internal/memory"
+	"github.com/xingyu/engine/internal/network"
+	"github.com/xingyu/engine/internal/pub"
+	"github.com/xingyu/engine/internal/rag"
+	"github.com/xingyu/engine/internal/registry"
+	"github.com/xingyu/engine/internal/security"
+	"github.com/xingyu/engine/internal/space"
+	"github.com/xingyu/engine/internal/storage"
+)
+
+// Services bundles all M1, M2, and M3 backend services for the HTTP router.
+type Services struct {
+	AppPool            *db.Pool
+	AdminPool          *db.Pool
+	Auth               *auth.Service
+	OAuth              *auth.OAuthService
+	Space              *space.Service
+	Doc                *doc.Service
+	RAG                *rag.Service
+	Chat               *rag.ChatService
+	Memory             *memory.Service
+	Pub                *pub.Service
+	Stats              *pub.StatsCollector
+	Blob               *storage.Service
+	Tasks              *agent.TaskRuntime
+	MCP                *mcp.Server
+	SSE                *events.SSEHub
+	WSHub              *collab.WSHub
+	Webhooks           *events.WebhookService
+	Collab             *collab.Service
+	Ingest             *ingest.Service
+	Artifacts          *artifacts.Service
+	Network            *network.Service
+	Registry           *registry.Service
+	Commerce           *commerce.Service
+	Catalog            *components.Catalog
+	PublicBaseURL      string
+	CORSAllowedOrigins []string
+	PublicRPM          int
+	MCPRPM             int
+}
+
+type Router struct {
+	svc        Services
+	metrics    *Metrics
+	pubLimiter *security.RateLimiter
+	mcpLimiter *security.RateLimiter
+	mux        *http.ServeMux
+}
+
+func NewRouter(svc Services) *Router {
+	if svc.PublicRPM <= 0 {
+		svc.PublicRPM = 300
+	}
+	if svc.MCPRPM <= 0 {
+		svc.MCPRPM = 240
+	}
+	if svc.PublicBaseURL == "" {
+		svc.PublicBaseURL = "http://127.0.0.1:8080"
+	}
+	if len(svc.CORSAllowedOrigins) == 0 {
+		svc.CORSAllowedOrigins = []string{"http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173"}
+	}
+	if svc.WSHub == nil {
+		svc.WSHub = collab.NewWSHub()
+	}
+	r := &Router{
+		svc:        svc,
+		metrics:    NewMetrics(),
+		pubLimiter: security.NewRateLimiter(svc.PublicRPM),
+		mcpLimiter: security.NewRateLimiter(svc.MCPRPM),
+		mux:        http.NewServeMux(),
+	}
+	r.registerRoutes()
+	r.registerExtendedRoutes()
+	return r
+}
+
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	reqID := domain.NewID().String()
+	w.Header().Set("X-Request-ID", reqID)
+	applySecurityHeaders(w)
+	if r.applyCORS(w, req) {
+		return
+	}
+	defer recoverPanic(w, reqID, r.metrics)
+
+	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	start := time.Now()
+	r.mux.ServeHTTP(sw, req)
+	dur := time.Since(start)
+	r.metrics.ObserveHTTP(sw.status, dur)
+	slog.Info("http", "method", req.Method, "path", req.URL.Path, "status", sw.status, "ms", dur.Milliseconds(), "req_id", reqID)
+}
+
+func (r *Router) authenticate(req *http.Request) (*domain.PrincipalContext, error) {
+	var token string
+	hdr := strings.TrimSpace(req.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(hdr), "bearer ") {
+		token = strings.TrimSpace(hdr[7:])
+	} else if c, err := req.Cookie("xingyu_session"); err == nil && c.Value != "" {
+		token = strings.TrimSpace(c.Value)
+	} else if q := strings.TrimSpace(req.URL.Query().Get("access_token")); q != "" {
+		// Allows browser EventSource / WebSocket clients that cannot set custom Authorization headers
+		token = q
+	}
+	if token == "" {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "missing Bearer token or session cookie", nil)
+	}
+	var (
+		pc  *domain.PrincipalContext
+		err error
+	)
+	if strings.HasPrefix(token, "xy_sess_") {
+		pc, err = r.svc.Auth.AuthenticateSession(req.Context(), token)
+	} else {
+		pc, err = r.svc.Auth.AuthenticateBearer(req.Context(), token)
+	}
+	if err != nil {
+		return nil, err
+	}
+	pc.RequestID = domain.NewID().String()
+	pc.TraceID = pc.RequestID
+	pc.IPAddress = req.RemoteAddr
+	return pc, nil
+}
+
+func (r *Router) withAuth(fn func(http.ResponseWriter, *http.Request, *domain.PrincipalContext)) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		pc, err := r.authenticate(req)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		fn(w, req, pc)
+	}
+}
+
+func (r *Router) registerRoutes() {
+	// ============================================================
+	// Health, Readiness, Prometheus Metrics & OpenAPI 3.1
+	// ============================================================
+	r.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "engine": "xingyu-v2"})
+	})
+	r.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, req *http.Request) {
+		rep, err := r.svc.AppPool.Doctor(req.Context())
+		if err != nil || !rep.Healthy {
+			domain.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "report": rep, "error": err})
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, rep)
+	})
+	r.mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = w.Write([]byte(r.metrics.RenderPrometheus(r.svc.AppPool)))
+	})
+	r.mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, OpenAPISpec(r.svc.PublicBaseURL))
+	})
+
+	// ============================================================
+	// OAuth 2.1 Discovery (RFC 9728 & RFC 8414 — MCP 2026-07-28 CIMD)
+	// ============================================================
+	r.mux.HandleFunc("GET /.well-known/oauth-protected-resource", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.ProtectedResourceMetadata())
+	})
+	r.mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.ProtectedResourceMetadata())
+	})
+	r.mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.AuthorizationServerMetadata())
+	})
+	r.mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			GrantType    string `json:"grant_type"`
+			Code         string `json:"code"`
+			CodeVerifier string `json:"code_verifier"`
+			RedirectURI  string `json:"redirect_uri"`
+			ClientID     string `json:"client_id"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		var (
+			tok *auth.TokenResponse
+			err error
+		)
+		switch in.GrantType {
+		case "authorization_code":
+			tok, err = r.svc.OAuth.ExchangeAuthCode(req.Context(), in.Code, in.CodeVerifier, in.RedirectURI, in.ClientID)
+		case "refresh_token":
+			tok, err = r.svc.OAuth.RotateRefreshToken(req.Context(), in.RefreshToken, in.ClientID)
+		default:
+			err = domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported grant_type", nil)
+		}
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, tok)
+	})
+
+	// ============================================================
+	// MCP 2026-07-28 Stateless Streamable HTTP endpoint
+	// ============================================================
+	r.mux.HandleFunc("/mcp", func(w http.ResponseWriter, req *http.Request) {
+		r.metrics.MCPRequestsTotal.Add(1)
+		pc, err := r.authenticate(req)
+		if err != nil {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="/.well-known/oauth-protected-resource/mcp"`)
+			domain.WriteError(w, "", err)
+			return
+		}
+		if !r.mcpLimiter.Allow(pc.TenantID.String() + ":" + pc.ActorID.String()) {
+			w.Header().Set("Retry-After", "60")
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "rate limit exceeded", nil))
+			return
+		}
+		if r.svc.Commerce != nil {
+			_ = r.svc.Commerce.RecordUsage(req.Context(), pc.TenantID, &pc.ActorID, "mcp_calls", "mcp.request", 1, "call", nil)
+		}
+		r.svc.MCP.HandleHTTP(w, req, pc)
+	})
+
+	// ============================================================
+	// Core Authenticated REST API (/api/v1/*)
+	// ============================================================
+	r.mux.HandleFunc("GET /api/v1/me", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		domain.WriteJSON(w, http.StatusOK, pc)
+	}))
+	r.mux.HandleFunc("GET /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"spaces": spaces})
+	}))
+	r.mux.HandleFunc("POST /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in space.CreateSpaceInput
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		sp, err := r.svc.Space.CreateSpace(req.Context(), pc, in)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, sp)
+	}))
+	r.mux.HandleFunc("POST /api/v1/documents", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in doc.CreateInput
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		d, err := r.svc.Doc.Create(req.Context(), pc, in)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, d)
+	}))
+	r.mux.HandleFunc("GET /api/v1/documents/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		d, err := r.svc.Doc.Get(req.Context(), pc, id)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, d)
+	}))
+	r.mux.HandleFunc("PATCH /api/v1/documents/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		var in doc.UpdateInput
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		in.DocumentID = id
+		res, err := r.svc.Doc.Update(req.Context(), pc, in)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		status := http.StatusOK
+		if res.Status == "conflict" {
+			status = http.StatusConflict
+		}
+		domain.WriteJSON(w, status, res)
+	}))
+	r.mux.HandleFunc("POST /api/v1/search", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		r.metrics.RAGSearchesTotal.Add(1)
+		var in rag.SearchRequest
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		t0 := time.Now()
+		res, err := r.svc.RAG.Search(req.Context(), pc, in)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		topScore := float32(0)
+		if len(res.Hits) > 0 {
+			topScore = float32(res.Hits[0].Score)
+		}
+		_ = r.svc.RAG.LogQuery(req.Context(), pc, in.Query, string(res.StrategyUsed), len(res.Hits), topScore, int(time.Since(t0).Milliseconds()), len(res.Hits) == 0)
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
+	r.mux.HandleFunc("POST /api/v1/blobs/upload-sessions", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			Filename string `json:"filename"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&in)
+		rec, err := r.svc.Blob.CreateUploadSession(req.Context(), pc, in.Filename)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, rec)
+	}))
+	r.mux.HandleFunc("PUT /api/v1/blobs/{id}/content", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
+			return
+		}
+		rec, err := r.svc.Blob.WriteAndFinalize(req.Context(), pc, id, req.Body, false)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, rec)
+	}))
+	r.mux.HandleFunc("GET /api/v1/blobs/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
+			return
+		}
+		rec, rc, err := r.svc.Blob.OpenBlob(req.Context(), pc.TenantID, id)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		defer rc.Close()
+		w.Header().Set("Content-Type", rec.MIMEType)
+		if rec.MIMEType == "image/svg+xml" {
+			w.Header().Set("Content-Disposition", `attachment; filename="`+rec.OriginalFilename+`"`)
+		}
+		_, _ = io.Copy(w, rc)
+	}))
+	r.mux.HandleFunc("POST /api/v1/publications/publish", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in pub.PublishInput
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		p, err := r.svc.Pub.Publish(req.Context(), pc, in)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, p)
+	}))
+	r.mux.HandleFunc("POST /api/v1/export", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `
+				SELECT slug, title, content_markdown FROM documents WHERE deleted_at IS NULL AND lifecycle_status = 'active'
+			`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var slug, title, md string
+				if rows.Scan(&slug, &title, &md) == nil {
+					f, _ := zw.Create("documents/" + slug + ".md")
+					_, _ = f.Write([]byte("---\ntitle: " + title + "\n---\n\n" + md))
+				}
+			}
+			return rows.Err()
+		})
+		_ = zw.Close()
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="xingyu-portable-export.zip"`)
+		_, _ = w.Write(buf.Bytes())
+	}))
+
+	// ============================================================
+	// Public Read-Only SaaS Publication Endpoints (/public/v1/*)
+	// ============================================================
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts", func(w http.ResponseWriter, req *http.Request) {
+		if !r.pubLimiter.Allow(req.RemoteAddr) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 20)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "posts": posts})
+	})
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts/{slug}", func(w http.ResponseWriter, req *http.Request) {
+		if !r.pubLimiter.Allow(req.RemoteAddr) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		handle := req.PathValue("handle")
+		slug := req.PathValue("slug")
+		site, post, err := r.svc.Pub.GetPublicPost(req.Context(), handle, slug)
+		if err != nil {
+			if targetSlug, code, ok := r.svc.Pub.ResolveRedirect(req.Context(), handle, slug); ok {
+				http.Redirect(w, req, "/public/v1/sites/"+handle+"/posts/"+targetSlug, code)
+				return
+			}
+			domain.WriteError(w, "", err)
+			return
+		}
+		if r.svc.Stats != nil {
+			r.svc.Stats.RecordView(site.TenantID, site.ID, post.LogicalPublicationID, req.RemoteAddr, req.UserAgent(), req.Referer())
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "post": post})
+	})
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/rss.xml", func(w http.ResponseWriter, req *http.Request) {
+		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 30)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		xmlBytes, err := r.svc.Pub.RenderRSS(site, posts)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		_, _ = w.Write(xmlBytes)
+	})
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/feed.json", func(w http.ResponseWriter, req *http.Request) {
+		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 30)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/feed+json; charset=utf-8")
+		domain.WriteJSON(w, http.StatusOK, r.svc.Pub.RenderJSONFeed(site, posts))
+	})
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/sitemap.xml", func(w http.ResponseWriter, req *http.Request) {
+		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 100)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		xmlBytes, err := r.svc.Pub.RenderSitemapXML(site, posts)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		_, _ = w.Write(xmlBytes)
+	})
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/llms.txt", func(w http.ResponseWriter, req *http.Request) {
+		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 50)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(r.svc.Pub.RenderLLMsTxt(site, posts)))
+	})
+}

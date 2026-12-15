@@ -1,0 +1,419 @@
+package pub
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/auth"
+	"github.com/xingyu/engine/internal/components"
+	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/rag"
+	"github.com/xingyu/engine/internal/security"
+)
+
+type Site struct {
+	ID               uuid.UUID   `json:"id"`
+	TenantID         uuid.UUID   `json:"tenant_id"`
+	Handle           string      `json:"handle"`
+	CustomDomain     *string     `json:"custom_domain,omitempty"`
+	Title            string      `json:"title"`
+	Subtitle         string      `json:"subtitle"`
+	OwnerPrincipalID uuid.UUID   `json:"owner_principal_id"`
+	BoundSpaceIDs    []uuid.UUID `json:"bound_space_ids"`
+	Status           string      `json:"status"`
+	CreatedAt        time.Time   `json:"created_at"`
+}
+
+type AuthorCredit struct {
+	PrincipalID      uuid.UUID `json:"principal_id"`
+	DisplayName      string    `json:"display_name"`
+	Role             string    `json:"role"` // author | co_author | editor | ai_assisted
+	ContributionNote string    `json:"contribution_note,omitempty"`
+}
+
+type Publication struct {
+	ID                   uuid.UUID      `json:"id"`
+	SiteID               uuid.UUID      `json:"site_id"`
+	LogicalPublicationID uuid.UUID      `json:"logical_publication_id"`
+	Revision             int            `json:"revision"`
+	Slug                 string         `json:"slug"`
+	SourceDocumentID     uuid.UUID      `json:"source_document_id"`
+	DocumentVersionID    uuid.UUID      `json:"document_version_id"`
+	CanonicalURL         *string        `json:"canonical_url,omitempty"`
+	Visibility           string         `json:"visibility"`
+	Title                string         `json:"title"`
+	Summary              string         `json:"summary"`
+	SnapshotMarkdown     string         `json:"snapshot_markdown"`
+	FallbackMarkdown     string         `json:"fallback_markdown,omitempty"`
+	SnapshotHash         string         `json:"snapshot_hash"`
+	Authors              []AuthorCredit `json:"authors"`
+	Tags                 []string       `json:"tags"`
+	PublishedAt          time.Time      `json:"published_at"`
+	WithdrawnAt          *time.Time     `json:"withdrawn_at,omitempty"`
+}
+
+type Service struct {
+	appPool    *db.Pool
+	authSvc    *auth.Service
+	catalog    *components.Catalog
+	publicBase string
+}
+
+func NewService(appPool *db.Pool, authSvc *auth.Service, catalog *components.Catalog, publicBase string) *Service {
+	return &Service{
+		appPool:    appPool,
+		authSvc:    authSvc,
+		catalog:    catalog,
+		publicBase: strings.TrimRight(publicBase, "/"),
+	}
+}
+
+type PublishInput struct {
+	SiteID            uuid.UUID      `json:"site_id"`
+	DocumentID        uuid.UUID      `json:"document_id"`
+	DocumentVersionID uuid.UUID      `json:"document_version_id"`
+	Slug              string         `json:"slug"`
+	Visibility        string         `json:"visibility"` // public | unlisted | members_only | password
+	CanonicalURL      string         `json:"canonical_url,omitempty"`
+	Authors           []AuthorCredit `json:"authors,omitempty"`
+}
+
+type PreviewResult struct {
+	PreviewHash       string               `json:"preview_hash"`
+	SnapshotTitle     string               `json:"snapshot_title"`
+	Visibility        string               `json:"visibility"`
+	TargetURL         string               `json:"target_url"`
+	ComponentWarnings []components.Warning `json:"component_warnings,omitempty"`
+	RequiresApproval  bool                 `json:"requires_approval"`
+}
+
+// Preview performs a read-only dry-run of publishing a specific immutable document version.
+func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in PublishInput) (*PreviewResult, error) {
+	var spaceID uuid.UUID
+	var title, md, siteHandle string
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT handle FROM publication_sites WHERE id = $1 AND status = 'active'`, in.SiteID).Scan(&siteHandle); err != nil {
+			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "publication site not found", err)
+		}
+		return tx.QueryRow(ctx, `
+			SELECT d.space_id, dv.title, COALESCE(dv.snapshot_markdown, d.content_markdown)
+			FROM documents d
+			JOIN document_versions dv ON dv.id = $2 AND dv.document_id = d.id
+			WHERE d.id = $1 AND d.deleted_at IS NULL
+		`, in.DocumentID, in.DocumentVersionID).Scan(&spaceID, &title, &md)
+	})
+	if err != nil {
+		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "document version not found", err)
+	}
+	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "viewer"); err != nil {
+		return nil, err
+	}
+	_, warnings := s.catalog.ParseAndValidate(md)
+	vis := in.Visibility
+	if vis == "" {
+		vis = "public"
+	}
+	slug := strings.TrimSpace(in.Slug)
+	if slug == "" {
+		slug = "post-" + domain.RandomHex(3)
+	}
+	return &PreviewResult{
+		PreviewHash:       security.SHA256Hex(md),
+		SnapshotTitle:     title,
+		Visibility:        vis,
+		TargetURL:         fmt.Sprintf("%s/public/v1/sites/%s/posts/%s", s.publicBase, siteHandle, slug),
+		ComponentWarnings: warnings,
+		RequiresApproval:  pc.RequireApproval != nil && pc.RequireApproval["publication.publish"],
+	}, nil
+}
+
+// Publish freezes an explicit immutable document_version into a Publication Snapshot and indexes public chunks.
+func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in PublishInput) (*Publication, error) {
+	if in.Visibility == "" {
+		in.Visibility = "public"
+	}
+	var spaceID, workspaceID uuid.UUID
+	var title, summary, md string
+	var tags []string
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT d.workspace_id, d.space_id, dv.title, d.summary, COALESCE(dv.snapshot_markdown, d.content_markdown), d.tags
+			FROM documents d
+			JOIN document_versions dv ON dv.id = $2 AND dv.document_id = d.id
+			WHERE d.id = $1 AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
+		`, in.DocumentID, in.DocumentVersionID).Scan(&workspaceID, &spaceID, &title, &summary, &md, &tags)
+	})
+	if err != nil {
+		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "document version not found", err)
+	}
+	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "editor"); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Slug) == "" {
+		in.Slug = "post-" + domain.RandomHex(4)
+	}
+	snapHash := security.SHA256Hex(md)
+	authorsJSON, _ := json.Marshal(in.Authors)
+	pubID := domain.NewID()
+	var logicalID uuid.UUID
+	var rev int
+	var publishedAt time.Time
+
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Check if this (site_id, source_document_id) already has a logical_publication_id
+		var existingLogical uuid.UUID
+		var maxRev int
+		err := tx.QueryRow(ctx, `
+			SELECT logical_publication_id, MAX(revision)
+			FROM publications
+			WHERE site_id = $1 AND source_document_id = $2
+			GROUP BY logical_publication_id
+		`, in.SiteID, in.DocumentID).Scan(&existingLogical, &maxRev)
+		if err == nil {
+			logicalID = existingLogical
+			rev = maxRev + 1
+			_, _ = tx.Exec(ctx, `UPDATE publications SET is_current = FALSE WHERE logical_publication_id = $1 AND is_current = TRUE`, logicalID)
+		} else {
+			logicalID = domain.NewID()
+			rev = 1
+		}
+
+		var canon *string
+		if strings.TrimSpace(in.CanonicalURL) != "" {
+			c := strings.TrimSpace(in.CanonicalURL)
+			canon = &c
+		}
+
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO publications (
+				id, tenant_id, site_id, logical_publication_id, revision, is_current, slug,
+				source_document_id, document_version_id, canonical_url, visibility,
+				snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
+				authors_snapshot, tags_snapshot, published_by
+			) VALUES (
+				$1, $2, $3, $4, $5, TRUE, $6,
+				$7, $8, $9, $10,
+				$11, $12, $13, $14,
+				$15, $16, $17
+			) RETURNING published_at
+		`, pubID, pc.TenantID, in.SiteID, logicalID, rev, in.Slug,
+			in.DocumentID, in.DocumentVersionID, canon, in.Visibility,
+			title, summary, md, snapHash,
+			authorsJSON, tags, pc.ActorID).Scan(&publishedAt); err != nil {
+			return err
+		}
+
+		// Index physically isolated public snapshot chunks (only for public visibility)
+		_, _ = tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = TRUE AND publication_site_id = $2`, in.DocumentID, in.SiteID)
+		if in.Visibility == "public" {
+			chunks := rag.ChunkDocument(s.catalog, title, "", md)
+			for _, ch := range chunks {
+				_, _ = tx.Exec(ctx, `
+					INSERT INTO document_chunks (
+						id, tenant_id, workspace_id, space_id, document_id, document_version, document_version_id,
+						chunk_index, block_id, ast_path, start_line, end_line, raw_content, contextual_text,
+						search_tokens, title_text, content_sha256, is_public_snapshot, publication_site_id
+					) VALUES (
+						$1, $2, $3, $4, $5, $6, $7,
+						$8, $9, $10, $11, $12, $13, $14,
+						$15, $16, $17, TRUE, $18
+					)
+				`, domain.NewID(), pc.TenantID, workspaceID, spaceID, in.DocumentID, rev, in.DocumentVersionID,
+					ch.Index, ch.BlockID, ch.ASTPath, ch.StartLine, ch.EndLine, ch.RawContent, ch.ContextualText,
+					ch.SearchTokens, ch.TitleText, ch.ContentSHA256, in.SiteID)
+			}
+		}
+
+		return s.authSvc.WriteAuditTx(ctx, tx, pc, "publication.publish", "publication", &pubID, "allow", "", map[string]any{"site_id": in.SiteID, "revision": rev, "visibility": in.Visibility})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Publication{
+		ID:                   pubID,
+		SiteID:               in.SiteID,
+		LogicalPublicationID: logicalID,
+		Revision:             rev,
+		Slug:                 in.Slug,
+		SourceDocumentID:     in.DocumentID,
+		DocumentVersionID:    in.DocumentVersionID,
+		Visibility:           in.Visibility,
+		Title:                title,
+		Summary:              summary,
+		SnapshotMarkdown:     md,
+		FallbackMarkdown:     s.catalog.RenderFallbackMarkdown(md),
+		SnapshotHash:         snapHash,
+		Authors:              in.Authors,
+		Tags:                 tags,
+		PublishedAt:          publishedAt,
+	}, nil
+}
+
+// Retract immediately blocks public access, bumps security_epoch, and purges public chunks.
+func (s *Service) Retract(ctx context.Context, pc *domain.PrincipalContext, logicalPubID uuid.UUID) error {
+	return s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var siteID, docID uuid.UUID
+		err := tx.QueryRow(ctx, `
+			UPDATE publications
+			SET withdrawn_at = NOW(), security_epoch = security_epoch + 1
+			WHERE logical_publication_id = $1 AND is_current = TRUE AND withdrawn_at IS NULL
+			RETURNING site_id, source_document_id
+		`, logicalPubID).Scan(&siteID, &docID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "active publication not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		_, _ = tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = TRUE AND publication_site_id = $2`, docID, siteID)
+		return s.authSvc.WriteAuditTx(ctx, tx, pc, "publication.retract", "publication", &logicalPubID, "allow", "", nil)
+	})
+}
+
+// ListPublicPosts reads ONLY published public snapshots via WithPublicReadTx (never touches private documents!).
+func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limit int) (*Site, []Publication, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	var site Site
+	var posts []Publication
+	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
+			FROM publication_sites
+			WHERE (handle = $1 OR custom_domain = $1) AND status = 'active'
+		`, strings.ToLower(strings.TrimSpace(handleOrHost))).Scan(&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle, &site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt)
+		if err != nil {
+			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "public site not found", err)
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT id, site_id, logical_publication_id, revision, slug, source_document_id, document_version_id,
+			       canonical_url, visibility, snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
+			       authors_snapshot, tags_snapshot, published_at
+			FROM publications
+			WHERE site_id = $1 AND is_current = TRUE AND visibility = 'public' AND withdrawn_at IS NULL
+			ORDER BY published_at DESC
+			LIMIT $2
+		`, site.ID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p Publication
+			var authorsRaw []byte
+			if err := rows.Scan(&p.ID, &p.SiteID, &p.LogicalPublicationID, &p.Revision, &p.Slug, &p.SourceDocumentID, &p.DocumentVersionID,
+				&p.CanonicalURL, &p.Visibility, &p.Title, &p.Summary, &p.SnapshotMarkdown, &p.SnapshotHash,
+				&authorsRaw, &p.Tags, &p.PublishedAt); err != nil {
+				return err
+			}
+			_ = json.Unmarshal(authorsRaw, &p.Authors)
+			p.FallbackMarkdown = s.catalog.RenderFallbackMarkdown(p.SnapshotMarkdown)
+			posts = append(posts, p)
+		}
+		return rows.Err()
+	})
+	return &site, posts, err
+}
+
+// GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx.
+func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) (*Site, *Publication, error) {
+	var site Site
+	var p Publication
+	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
+			FROM publication_sites
+			WHERE (handle = $1 OR custom_domain = $1) AND status = 'active'
+		`, strings.ToLower(strings.TrimSpace(handleOrHost))).Scan(&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle, &site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt); err != nil {
+			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "public site not found", err)
+		}
+		var authorsRaw []byte
+		if err := tx.QueryRow(ctx, `
+			SELECT id, site_id, logical_publication_id, revision, slug, source_document_id, document_version_id,
+			       canonical_url, visibility, snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
+			       authors_snapshot, tags_snapshot, published_at
+			FROM publications
+			WHERE site_id = $1 AND slug = $2 AND is_current = TRUE AND withdrawn_at IS NULL AND visibility IN ('public', 'unlisted')
+		`, site.ID, slug).Scan(&p.ID, &p.SiteID, &p.LogicalPublicationID, &p.Revision, &p.Slug, &p.SourceDocumentID, &p.DocumentVersionID,
+			&p.CanonicalURL, &p.Visibility, &p.Title, &p.Summary, &p.SnapshotMarkdown, &p.SnapshotHash,
+			&authorsRaw, &p.Tags, &p.PublishedAt); err != nil {
+			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "public post not found", err)
+		}
+		_ = json.Unmarshal(authorsRaw, &p.Authors)
+		p.FallbackMarkdown = s.catalog.RenderFallbackMarkdown(p.SnapshotMarkdown)
+		return nil
+	})
+	return &site, &p, err
+}
+
+// RenderRSS generates a clean RSS 2.0 XML feed using static fallback markdown (never raw JS widgets).
+func (s *Service) RenderRSS(site *Site, posts []Publication) ([]byte, error) {
+	type rssItem struct {
+		Title       string `xml:"title"`
+		Link        string `xml:"link"`
+		GUID        string `xml:"guid"`
+		PubDate     string `xml:"pubDate"`
+		Description string `xml:"description"`
+	}
+	type rssChannel struct {
+		Title       string    `xml:"title"`
+		Link        string    `xml:"link"`
+		Description string    `xml:"description"`
+		Items       []rssItem `xml:"item"`
+	}
+	type rssDoc struct {
+		XMLName xml.Name   `xml:"rss"`
+		Version string     `xml:"version,attr"`
+		Channel rssChannel `xml:"channel"`
+	}
+
+	items := make([]rssItem, 0, len(posts))
+	for _, p := range posts {
+		link := fmt.Sprintf("%s/public/v1/sites/%s/posts/%s", s.publicBase, site.Handle, p.Slug)
+		desc := p.Summary
+		if desc == "" {
+			desc = p.FallbackMarkdown
+		}
+		items = append(items, rssItem{
+			Title:       p.Title,
+			Link:        link,
+			GUID:        p.LogicalPublicationID.String(),
+			PubDate:     p.PublishedAt.Format(time.RFC1123Z),
+			Description: desc,
+		})
+	}
+	doc := rssDoc{
+		Version: "2.0",
+		Channel: rssChannel{
+			Title:       site.Title,
+			Link:        fmt.Sprintf("%s/public/v1/sites/%s/posts", s.publicBase, site.Handle),
+			Description: site.Subtitle,
+			Items:       items,
+		},
+	}
+	out, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(xml.Header), out...), nil
+}
+
+// RenderLLMsTxt generates an AI-friendly llms.txt index of public posts only.
+func (s *Service) RenderLLMsTxt(site *Site, posts []Publication) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n> %s\n\n## Published Articles\n\n", site.Title, site.Subtitle)
+	for _, p := range posts {
+		fmt.Fprintf(&b, "- [%s](%s/public/v1/sites/%s/posts/%s): %s\n", p.Title, s.publicBase, site.Handle, p.Slug, p.Summary)
+	}
+	return b.String()
+}

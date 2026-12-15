@@ -1,0 +1,290 @@
+package events
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+const (
+	ConsumerSearchIndexer     = "search_indexer"
+	ConsumerSSEHub            = "sse_hub"
+	ConsumerPubRefresh        = "pub_refresh"
+	ConsumerWebhookDispatcher = "webhook_dispatcher"
+)
+
+// EmitTx writes a domain event into outbox_events and schedules deliveries inside the caller's transaction.
+func EmitTx(ctx context.Context, tx pgx.Tx, env domain.EventEnvelope, consumers []string, dedupKey string, debounce time.Duration) error {
+	if env.EventID == uuid.Nil {
+		env.EventID = domain.NewID()
+	}
+	if env.SchemaVersion <= 0 {
+		env.SchemaVersion = 1
+	}
+	if env.OccurredAt.IsZero() {
+		env.OccurredAt = time.Now().UTC()
+	}
+	payloadBytes, err := json.Marshal(env.Payload)
+	if err != nil {
+		return fmt.Errorf("marshal event payload: %w", err)
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, aggregate_version, event_type, schema_version, payload, trace_id, occurred_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, env.EventID, env.TenantID, env.AggregateType, env.AggregateID, env.AggregateVersion, env.EventType, env.SchemaVersion, payloadBytes, env.TraceID, env.OccurredAt)
+	if err != nil {
+		return fmt.Errorf("insert outbox_events: %w", err)
+	}
+
+	runAfter := time.Now().UTC().Add(debounce)
+	for _, consumer := range consumers {
+		// Debounce: if there's already a pending delivery with the same dedup_key for this consumer,
+		// mark older pending deliveries superseded so only the latest version runs after the debounce window.
+		if dedupKey != "" && debounce > 0 {
+			_, _ = tx.Exec(ctx, `
+				UPDATE outbox_deliveries
+				SET delivery_status = 'succeeded', last_error = 'debounced_by_newer_event', updated_at = NOW()
+				WHERE tenant_id = $1 AND consumer_name = $2 AND dedup_key = $3 AND delivery_status = 'pending'
+			`, env.TenantID, consumer, dedupKey)
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO outbox_deliveries (id, event_id, tenant_id, consumer_name, dedup_key, delivery_status, run_after)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), 'pending', $6)
+		`, domain.NewID(), env.EventID, env.TenantID, consumer, dedupKey, runAfter)
+		if err != nil {
+			return fmt.Errorf("insert outbox_deliveries(%s): %w", consumer, err)
+		}
+	}
+	return nil
+}
+
+// Handler processes a single outbox event for a consumer.
+type Handler func(ctx context.Context, env domain.EventEnvelope) error
+
+// Worker polls outbox_deliveries with SKIP LOCKED using the migrator/worker pool.
+// Each event is executed with tenant context isolated via SET LOCAL.
+type Worker struct {
+	pool         *db.Pool
+	consumerName string
+	handler      Handler
+	batchSize    int
+	pollInterval time.Duration
+}
+
+func NewWorker(pool *db.Pool, consumerName string, handler Handler) *Worker {
+	return &Worker{
+		pool:         pool,
+		consumerName: consumerName,
+		handler:      handler,
+		batchSize:    16,
+		pollInterval: 1 * time.Second,
+	}
+}
+
+func (w *Worker) Run(ctx context.Context) {
+	ticker := time.NewTicker(w.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := w.processBatch(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("outbox worker batch error", "consumer", w.consumerName, "err", err)
+			}
+		}
+	}
+}
+
+// ProcessOnce runs a single poll cycle (useful for deterministic tests).
+func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
+	return w.processBatchCount(ctx)
+}
+
+func (w *Worker) processBatch(ctx context.Context) error {
+	_, err := w.processBatchCount(ctx)
+	return err
+}
+
+type claimedDelivery struct {
+	DeliveryID   uuid.UUID
+	EventID      uuid.UUID
+	TenantID     uuid.UUID
+	AttemptCount int
+}
+
+func (w *Worker) processBatchCount(ctx context.Context) (int, error) {
+	rows, err := w.pool.Query(ctx, `
+		UPDATE outbox_deliveries
+		SET delivery_status = 'processing',
+		    lease_until = NOW() + INTERVAL '60 seconds',
+		    attempt_count = attempt_count + 1,
+		    updated_at = NOW()
+		WHERE id IN (
+			SELECT id
+			FROM outbox_deliveries
+			WHERE consumer_name = $1
+			  AND delivery_status IN ('pending', 'failed')
+			  AND run_after <= NOW()
+			  AND (lease_until IS NULL OR lease_until < NOW())
+			ORDER BY run_after ASC
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, event_id, tenant_id, attempt_count
+	`, w.consumerName, w.batchSize)
+	if err != nil {
+		return 0, err
+	}
+	var claimed []claimedDelivery
+	for rows.Next() {
+		var c claimedDelivery
+		if err := rows.Scan(&c.DeliveryID, &c.EventID, &c.TenantID, &c.AttemptCount); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		claimed = append(claimed, c)
+	}
+	rows.Close()
+
+	for _, c := range claimed {
+		w.handleOne(ctx, c)
+	}
+	return len(claimed), nil
+}
+
+func (w *Worker) handleOne(ctx context.Context, c claimedDelivery) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("outbox handler panic recovered", "consumer", w.consumerName, "event_id", c.EventID, "panic", r)
+			w.markFailed(ctx, c, fmt.Sprintf("panic: %v", r))
+		}
+	}()
+
+	var env domain.EventEnvelope
+	var rawPayload []byte
+	err := w.pool.QueryRow(ctx, `
+		SELECT id, tenant_id, aggregate_type, aggregate_id, aggregate_version, event_type, schema_version, payload, trace_id, occurred_at
+		FROM outbox_events
+		WHERE id = $1
+	`, c.EventID).Scan(&env.EventID, &env.TenantID, &env.AggregateType, &env.AggregateID, &env.AggregateVersion, &env.EventType, &env.SchemaVersion, &rawPayload, &env.TraceID, &env.OccurredAt)
+	if err != nil {
+		w.markFailed(ctx, c, err.Error())
+		return
+	}
+	_ = json.Unmarshal(rawPayload, &env.Payload)
+
+	if err := w.handler(ctx, env); err != nil {
+		w.markFailed(ctx, c, err.Error())
+		return
+	}
+	_, _ = w.pool.Exec(ctx, `
+		UPDATE outbox_deliveries
+		SET delivery_status = 'succeeded', lease_until = NULL, last_error = NULL, updated_at = NOW()
+		WHERE id = $1
+	`, c.DeliveryID)
+}
+
+func (w *Worker) markFailed(ctx context.Context, c claimedDelivery, errMsg string) {
+	status := "failed"
+	backoffSec := 5 * (1 << min(c.AttemptCount, 6))
+	if c.AttemptCount >= 5 {
+		status = "dead_letter"
+	}
+	_, _ = w.pool.Exec(ctx, `
+		UPDATE outbox_deliveries
+		SET delivery_status = $2,
+		    lease_until = NULL,
+		    last_error = $3,
+		    run_after = NOW() + make_interval(secs => $4),
+		    updated_at = NOW()
+		WHERE id = $1
+	`, c.DeliveryID, status, errMsg, backoffSec)
+}
+
+// PresenceEntry tracks who is currently viewing/editing a document (M1 lightweight presence).
+type PresenceEntry struct {
+	PrincipalID uuid.UUID `json:"principal_id"`
+	DisplayName string    `json:"display_name"`
+	Mode        string    `json:"mode"` // viewing | editing | agent_writing
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// SSEHub fans out lightweight real-time notifications and presence updates per tenant.
+type SSEHub struct {
+	mu       sync.RWMutex
+	subs     map[uuid.UUID]map[chan []byte]struct{}
+	presence map[uuid.UUID]map[uuid.UUID]PresenceEntry // doc_id -> principal_id -> entry
+}
+
+func NewSSEHub() *SSEHub {
+	return &SSEHub{
+		subs:     make(map[uuid.UUID]map[chan []byte]struct{}),
+		presence: make(map[uuid.UUID]map[uuid.UUID]PresenceEntry),
+	}
+}
+
+func (h *SSEHub) Subscribe(tenantID uuid.UUID) (chan []byte, func()) {
+	ch := make(chan []byte, 32)
+	h.mu.Lock()
+	if h.subs[tenantID] == nil {
+		h.subs[tenantID] = make(map[chan []byte]struct{})
+	}
+	h.subs[tenantID][ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		delete(h.subs[tenantID], ch)
+		close(ch)
+		h.mu.Unlock()
+	}
+}
+
+func (h *SSEHub) Broadcast(tenantID uuid.UUID, eventType string, payload any) {
+	msg, err := json.Marshal(map[string]any{"event": eventType, "data": payload, "ts": time.Now().UTC()})
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for ch := range h.subs[tenantID] {
+		select {
+		case ch <- msg:
+		default:
+		}
+	}
+}
+
+func (h *SSEHub) Heartbeat(tenantID, docID, principalID uuid.UUID, displayName, mode string) []PresenceEntry {
+	now := time.Now().UTC()
+	h.mu.Lock()
+	if h.presence[docID] == nil {
+		h.presence[docID] = make(map[uuid.UUID]PresenceEntry)
+	}
+	h.presence[docID][principalID] = PresenceEntry{
+		PrincipalID: principalID,
+		DisplayName: displayName,
+		Mode:        mode,
+		ExpiresAt:   now.Add(45 * time.Second),
+	}
+	var active []PresenceEntry
+	for pid, entry := range h.presence[docID] {
+		if entry.ExpiresAt.Before(now) {
+			delete(h.presence[docID], pid)
+		} else {
+			active = append(active, entry)
+		}
+	}
+	h.mu.Unlock()
+	h.Broadcast(tenantID, "presence.updated", map[string]any{"document_id": docID, "active": active})
+	return active
+}

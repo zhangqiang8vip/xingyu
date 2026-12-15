@@ -1,0 +1,1238 @@
+{
+  "protocol": "xingyu-document",
+  "version": 1,
+  "contentModel": "render-only",
+  "constraints": {
+    "maxSourceCharacters": 120000,
+    "maxBlocks": 128,
+    "maxDepth": 8
+  },
+  "components": [
+    {
+      "type": "callout",
+      "version": 1,
+      "label": "提示卡片",
+      "description": "A contextual tip, note, or warning. No HTML or executable content.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1500
+          },
+          "tone": {
+            "type": "string",
+            "maxLength": 40,
+            "enum": [
+              "info",
+              "success",
+              "warning"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "body",
+          "tone"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "metric",
+      "version": 1,
+      "label": "指标展示",
+      "description": "A factual label/value/note; the model must not fabricate metrics.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 220
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "stack",
+      "version": 1,
+      "label": "纵向布局",
+      "description": "Compose up to sixteen child blocks in a vertical flow.",
+      "category": "layout",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "gap": {
+            "type": "string",
+            "maxLength": 40,
+            "enum": [
+              "sm",
+              "md",
+              "lg"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "children": "required"
+    },
+    {
+      "type": "grid",
+      "version": 1,
+      "label": "响应式网格",
+      "description": "Compose child blocks into two or three responsive columns.",
+      "category": "layout",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 3
+          }
+        },
+        "required": [
+          "columns"
+        ],
+        "additionalProperties": false
+      },
+      "children": "required"
+    },
+    {
+      "type": "badge",
+      "version": 1,
+      "label": "状态标签",
+      "description": "A short neutral/info/success/warning label; does not claim real-time status.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "tone": {
+            "type": "string",
+            "maxLength": 30,
+            "enum": [
+              "neutral",
+              "info",
+              "success",
+              "warning"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "tone"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "progress",
+      "version": 1,
+      "label": "进度条",
+      "description": "Factual progress from 0 to 100, with an optional explanatory note.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "timeline",
+      "version": 1,
+      "label": "时间线",
+      "description": "A chronological or staged list. Labels stay exactly as authored; no inferred dates.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 600
+                }
+              },
+              "required": [
+                "label",
+                "title"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 30
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "bar_chart",
+      "version": 1,
+      "label": "条形图",
+      "description": "Dependency-free static SVG bar chart with an accessible raw-data table; non-negative verified numbers only.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 70
+                },
+                "value": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000000000
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 16
+          }
+        },
+        "required": [
+          "title",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "accordion",
+      "version": 1,
+      "label": "折叠问答组",
+      "description": "Multiple keyboard-operable native disclosures, each with a question and plain-text answer.",
+      "category": "interaction",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "question": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 180
+                },
+                "answer": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "required": [
+                "question",
+                "answer"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "status_list",
+      "version": 1,
+      "label": "状态清单",
+      "description": "Author-confirmed done, active, pending, blocked states with optional explanatory details.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 180
+                },
+                "status": {
+                  "type": "string",
+                  "maxLength": 32,
+                  "enum": [
+                    "done",
+                    "active",
+                    "pending",
+                    "blocked"
+                  ]
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 400
+                }
+              },
+              "required": [
+                "text",
+                "status"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 24
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "line_chart",
+      "version": 1,
+      "label": "折线图",
+      "description": "Static SVG line graph with an accessible raw-data table. At least two finite nonnegative measurements.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 28
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 70
+                },
+                "value": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000000000
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 16
+          }
+        },
+        "required": [
+          "title",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "pie_chart",
+      "version": 1,
+      "label": "比例饼图",
+      "description": "Static SVG share chart, accessible values table, and a required positive sum.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 28
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 70
+                },
+                "value": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000000000
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 8,
+            "positiveSumField": "value"
+          }
+        },
+        "required": [
+          "title",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "pros_cons",
+      "version": 1,
+      "label": "优缺点对照",
+      "description": "Balanced pros and cons supplied by the author; no automatic verdict.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "pros": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "cons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "minItems": 1,
+            "maxItems": 16
+          }
+        },
+        "required": [
+          "pros",
+          "cons"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "glossary",
+      "version": 1,
+      "label": "术语解释",
+      "description": "A readable glossary of short terms and author-written plain-text definitions.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "term": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "definition": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 700
+                }
+              },
+              "required": [
+                "term",
+                "definition"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 24
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "tag_list",
+      "version": 1,
+      "label": "主题标签组",
+      "description": "A compact collection of static categorization tags, not navigation or clickable filters.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48
+            },
+            "minItems": 1,
+            "maxItems": 24
+          }
+        },
+        "required": [
+          "tags"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "panel",
+      "version": 1,
+      "label": "内容分组面板",
+      "description": "Bounded section container with a visible heading and optional summary, composable with approved child blocks.",
+      "category": "layout",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 360
+          },
+          "tone": {
+            "type": "string",
+            "maxLength": 32,
+            "enum": [
+              "neutral",
+              "soft",
+              "accent"
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "children": "required"
+    },
+    {
+      "type": "hero",
+      "version": 1,
+      "label": "文章主题引言",
+      "description": "Editorial introduction with title and summary. No image requests, custom HTML or automatic actions.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "eyebrow": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800
+          },
+          "align": {
+            "type": "string",
+            "maxLength": 32,
+            "enum": [
+              "left",
+              "center"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "summary"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "link_cards",
+      "version": 1,
+      "label": "外部资源卡片",
+      "description": "Author-supplied HTTPS links with concise labels and descriptions; navigation is click-only and unverified.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "url": {
+                  "type": "https-url",
+                  "maxLength": 600
+                },
+                "note": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 360
+                }
+              },
+              "required": [
+                "label",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "stacked_bar_chart",
+      "version": 1,
+      "label": "分段比例条",
+      "description": "Static SVG stacked share bar with a positive total and an accessible raw values table.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 28
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "value": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000000000
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 8,
+            "positiveSumField": "value"
+          }
+        },
+        "required": [
+          "title",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "scatter_chart",
+      "version": 1,
+      "label": "二维散点图",
+      "description": "Static SVG XY points with finite signed coordinates, axis names and an accessible raw-data table.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "xLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "yLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "x": {
+                  "type": "number",
+                  "minimum": -1000000,
+                  "maximum": 1000000
+                },
+                "y": {
+                  "type": "number",
+                  "minimum": -1000000,
+                  "maximum": 1000000
+                }
+              },
+              "required": [
+                "label",
+                "x",
+                "y"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 18
+          }
+        },
+        "required": [
+          "title",
+          "xLabel",
+          "yLabel",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "heatmap",
+      "version": 1,
+      "label": "数值热力矩阵",
+      "description": "Bounded 0–100 numeric matrix; cell colors are accompanied by visible values and row/column labels.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 70
+            },
+            "minItems": 2,
+            "maxItems": 8
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 70
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "minItems": 2,
+                  "maxItems": 8
+                }
+              },
+              "required": [
+                "label",
+                "values"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "title",
+          "columns",
+          "rows"
+        ],
+        "additionalProperties": false,
+        "arrayLengthsMatch": [
+          {
+            "collection": "rows",
+            "nestedField": "values",
+            "comparison": "columns"
+          }
+        ]
+      },
+      "children": "none"
+    },
+    {
+      "type": "rating_group",
+      "version": 1,
+      "label": "多维评分组",
+      "description": "Author-entered numeric ratings from 0 to 5 using semantic meters, not inferred rankings.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "score": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 5
+                },
+                "note": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 360
+                }
+              },
+              "required": [
+                "label",
+                "score"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 10
+          }
+        },
+        "required": [
+          "title",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "agenda",
+      "version": 1,
+      "label": "日程安排",
+      "description": "Read-only agenda with author-provided when/title/details; times are displayed verbatim, not parsed or booked.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "when": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 360
+                }
+              },
+              "required": [
+                "when",
+                "title"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "title",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "kanban_board",
+      "version": 1,
+      "label": "只读看板",
+      "description": "Compact read-only workflow board. Cards cannot be moved, edited or persisted by the renderer.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "cards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 160
+                      },
+                      "detail": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 360
+                      }
+                    },
+                    "required": [
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "maxItems": 8
+                }
+              },
+              "required": [
+                "title",
+                "cards"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 4
+          }
+        },
+        "required": [
+          "title",
+          "columns"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "tip",
+      "version": 1,
+      "label": "轻量状态提示",
+      "description": "Author-provided hint or state: pill, inline or note. Does not claim independent verification or live status.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "tone": {
+            "type": "string",
+            "maxLength": 24,
+            "enum": [
+              "neutral",
+              "info",
+              "success",
+              "warning",
+              "danger"
+            ]
+          },
+          "variant": {
+            "type": "string",
+            "maxLength": 24,
+            "enum": [
+              "pill",
+              "inline",
+              "note"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "text",
+          "tone"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    },
+    {
+      "type": "metric_transition",
+      "version": 1,
+      "label": "前后变化指标",
+      "description": "Compact integer before-to-after comparison. Difference is computed from numbers and never taken from an unverified delta prop.",
+      "category": "data",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "beforeLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "afterLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "differenceLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260
+          }
+        },
+        "required": [
+          "beforeLabel",
+          "before",
+          "afterLabel",
+          "after",
+          "differenceLabel"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
+    }
+  ],
+  "authoringGuidance": [
+    "The agent chooses when a component is useful. Use regular Markdown for normal prose.",
+    "Only use the advertised type/version and exact props schema; do not add unknown fields.",
+    "Never invent metrics, sources, dates, task states, or user data.",
+    "Tip tones are author-supplied visual cues, not independently checked live status.",
+    "For metric_transition supply factual nonnegative integer before/after values; the difference is computed by the renderer.",
+    "Components are read-only render data, not commands, HTML, code execution or network fetches.",
+    "Keep persisted source and fall back to escaped original text on invalid/unknown components."
+  ]
+}
