@@ -1,0 +1,16 @@
+FROM golang:1.24-alpine AS builder
+WORKDIR /src
+RUN apk add --no-cache git ca-certificates
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/xingyu-engine ./cmd/xingyu-engine && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/xingyu-migrate ./cmd/xingyu-migrate
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata && mkdir -p /data/blobs
+COPY --from=builder /out/xingyu-engine /usr/local/bin/xingyu-engine
+COPY --from=builder /out/xingyu-migrate /usr/local/bin/xingyu-migrate
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/xingyu-engine"]
+CMD ["serve"]

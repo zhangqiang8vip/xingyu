@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xingyu-cli"
+version = "2.6.0"
+description = "XINGYU Local Multi-Agent War Room Relay, Doctor, Pipeline, Parallel Orchestrator & Two-Tier Knowledge Flywheel CLI"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+xingyu = "xingyu:main"
+
+[tool.setuptools]
+py-modules = [
+    "xingyu",
+    "xingyu_context_sync",
+    "xingyu_doctor",
+    "xingyu_knowledge",
+    "xingyu_lease_guard",
+    "xingyu_merge_gate",
+    "xingyu_orchestrator",
+    "xingyu_relay",
+    "xingyu_sessions",
+]

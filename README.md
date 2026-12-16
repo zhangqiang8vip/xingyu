@@ -176,23 +176,26 @@ flowchart LR
 
 ## 快速开始
 
-### 1. 接入云端 MCP
+### 1. 5 分钟自托管云端引擎（或接入已有实例）
 
+- **一键自托管**：详见 [deploy/self-host/README.md](deploy/self-host/README.md)（复制 `.env.example` → `docker compose up -d --build`，自动拉起 PostgreSQL 18 ParadeDB + 自动迁移 + Go v2 引擎）。
 - **认证端点（OAuth 2.1 / PAT）**：`https://<your-domain>/mcp`
 - **公开只读端点（免登录）**：`https://<your-domain>/mcp/public`
 - 首次接入后，AI 客户端会自动读取 `initialize.instructions` 或按需读取 `xingyu://guide/product-manual` 掌握完整工作流。
 
-### 2. 一键初始化并启动本地多 Agent Relay（统一入口 `xingyu.py`）
+### 2. 一行命令安装 `xingyu` CLI 并启动本地多 Agent Relay
 
 ```powershell
-# 首次初始化（交互式配置 PAT、电脑名称、项目映射，并自动探测本机已登录 CLI）
-python engine/scripts/xingyu.py init
+# 一行安装全局 xingyu 命令（纯 Python 标准库，零第三方依赖，支持 Windows / macOS / Linux）
+uv tool install "git+https://github.com/zhangqiang8vipp/xingyu.git#subdirectory=engine/scripts"
+# 或从本地仓库安装：uv tool install ./engine/scripts
 
-# 日常一键启动（自动读取 ~/.xingyu/config.json，动态只接入已登录的 CLI）
-python engine/scripts/xingyu.py up
-
-# 随时查看本机 CLI 状态 + 云端作战室概览（在线电脑、待拍板问题、活跃锁、漂移文档）
-python engine/scripts/xingyu.py status
+# 首次初始化 & 一键体检修复 & 启动作战室 Relay（也可不安装直接跑 python engine/scripts/xingyu.py ...）
+xingyu init
+xingyu doctor --fix
+xingyu agents          # 查看本机自动探测出的所有可用 CLI（含 ~/.xingyu/agents.json 可插拔适配器）
+xingyu up
+xingyu status
 ```
 
 ### 3. 既有会话复用、项目 Brief 与跨模型评审合流

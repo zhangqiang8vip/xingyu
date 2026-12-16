@@ -22,6 +22,8 @@ engine/deploy/.env.prod
 .xingyu-worktrees/
 .xingyu-relay-logs/
 .xingyu-context.md
+engine/scripts/build/
+engine/scripts/*.egg-info/
 
 # Local machine agent rule files
 AGENTS.md
