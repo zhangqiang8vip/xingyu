@@ -17,6 +17,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - distill   : Record a single anchored entry (ADR/rule/milestone) directly into Tier-2 daily log
   - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
+  - pipeline  : Run a bounded multi-round impl -> review -> fix -> merge pipeline with 4 anti-loop hard guards
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import xingyu_context_sync as xy_ctx  # noqa: E402
 import xingyu_knowledge as xy_kb  # noqa: E402
 import xingyu_merge_gate as xy_mg  # noqa: E402
+import xingyu_orchestrator as xy_orch  # noqa: E402
 import xingyu_relay as xy_relay  # noqa: E402
 import xingyu_sessions as xy_sess  # noqa: E402
 
@@ -627,6 +629,41 @@ def cmd_monthly(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_pipeline(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    node_id = cfg.get("node_id", "")
+    author_model = args.model or (cfg.get("default_models") or {}).get(args.author, "")
+    guards = xy_orch.GuardConfig(
+        max_rounds=args.max_rounds,
+        max_duration_sec=args.max_duration,
+        stagnation_limit=args.stagnation_limit,
+    )
+    res = xy_orch.run_bounded_pipeline(
+        url=url,
+        pat=pat,
+        room=room,
+        repo_dir=repo_dir,
+        author_agent=args.author,
+        task_body=args.task,
+        session_name=args.session,
+        base_ref=args.base,
+        reviewer_agent=args.reviewer,
+        author_model=author_model,
+        test_cmd=args.test_cmd,
+        guards=guards,
+        auto_merge=args.auto_merge,
+        auto_curate=args.auto_curate,
+        curator_agent=args.curator,
+        node_id=node_id,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="xingyu",
@@ -777,6 +814,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_mo.add_argument("--url", default="")
     p_mo.add_argument("--pat", default="")
     p_mo.set_defaults(func=cmd_monthly)
+
+    p_pl = sub.add_parser("pipeline", help="Run a bounded multi-round impl -> cross-review -> fix pipeline with anti-loop guards")
+    p_pl.add_argument("--dir", default=".")
+    p_pl.add_argument("--room", default="")
+    p_pl.add_argument("--author", default="codex", help="Authoring CLI (default: codex)")
+    p_pl.add_argument("--reviewer", default="", help="Override cross-model reviewer CLI")
+    p_pl.add_argument("--model", default="", help="Override author model")
+    p_pl.add_argument("--session", default="pipeline", help="Isolated session name (default: pipeline)")
+    p_pl.add_argument("--base", default="main")
+    p_pl.add_argument("--task", required=True, help="Task specification for the pipeline")
+    p_pl.add_argument("--test-cmd", default="", help="Test command executed before each review")
+    p_pl.add_argument("--max-rounds", type=int, default=3, help="Hard max rounds before escalating [NEED_DECISION]")
+    p_pl.add_argument("--max-duration", type=int, default=600, help="Hard total duration budget in seconds")
+    p_pl.add_argument("--stagnation-limit", type=int, default=2, help="Consecutive identical diff/error rounds before halting")
+    p_pl.add_argument("--auto-merge", action="store_true", help="Squash-merge into base when approved")
+    p_pl.add_argument("--auto-curate", action="store_true", help="Dispatch isolated session=curator after merge")
+    p_pl.add_argument("--curator", default="codex")
+    p_pl.add_argument("--url", default="")
+    p_pl.add_argument("--pat", default="")
+    p_pl.set_defaults(func=cmd_pipeline)
 
     return p
 

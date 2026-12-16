@@ -622,6 +622,61 @@ def load_default_models(model_args: list[str]) -> dict[str, str]:
     return out
 
 
+def derive_sse_stream_url(mcp_url: str) -> str:
+    """Derive authenticated SSE live event stream URL (/api/engine/api/v1/events/stream) from MCP URL."""
+    base = mcp_url.rstrip("/")
+    if base.endswith("/mcp"):
+        base = base[:-4]
+    return f"{base}/api/engine/api/v1/events/stream"
+
+
+def start_sse_wakeup_listener(
+    mcp_url: str,
+    pat: str,
+    wake_event: threading.Event,
+    stop_event: threading.Event,
+    status_box: dict[str, bool],
+) -> threading.Thread:
+    """
+    Background SSE event subscriber for instant War Room dispatch wake-up.
+    Falls back gracefully to polling with exponential backoff if SSE drops or is unavailable.
+    """
+    sse_url = derive_sse_stream_url(mcp_url)
+
+    def _run() -> None:
+        backoff = 2.0
+        while not stop_event.is_set():
+            try:
+                req = urllib.request.Request(
+                    sse_url,
+                    headers={
+                        "Authorization": f"Bearer {pat}",
+                        "Accept": "text/event-stream",
+                        "Cache-Control": "no-cache",
+                        "User-Agent": UA,
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=65) as resp:
+                    status_box["sse_connected"] = True
+                    backoff = 2.0
+                    for raw_line in resp:
+                        if stop_event.is_set():
+                            break
+                        line = raw_line.decode("utf-8", "replace").strip()
+                        if line.startswith("data:") or line.startswith("event:"):
+                            wake_event.set()
+            except Exception:
+                status_box["sse_connected"] = False
+                if stop_event.is_set():
+                    break
+                stop_event.wait(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+
+    t = threading.Thread(target=_run, name="xingyu-sse-wakeup", daemon=True)
+    t.start()
+    return t
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="XINGYU Active CLI Relay v2.4 (Multi-Session + Model Selection + Git Worktree)")
     p.add_argument("--url", default=os.environ.get("XINGYU_MCP_URL", DEFAULT_MCP_URL))
@@ -666,10 +721,16 @@ def main() -> int:
     )
 
     last_hb = 0.0
+    wake_event = threading.Event()
+    stop_event = threading.Event()
+    sse_status = {"sse_connected": False}
+    if not args.once:
+        start_sse_wakeup_listener(args.url, args.pat, wake_event, stop_event, sse_status)
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures: list[concurrent.futures.Future] = []
             while True:
+                wake_event.clear()
                 now = time.time()
                 if now - last_hb >= 25.0:
                     try:
@@ -708,8 +769,11 @@ def main() -> int:
                     for f in futures:
                         f.result()
                     break
-                time.sleep(args.interval)
+                # SSE 连通时放宽兜底轮询间隔并依赖事件瞬间唤醒；断线时自动回退到 args.interval
+                wait_sec = max(args.interval, 10.0) if sse_status.get("sse_connected") else args.interval
+                wake_event.wait(timeout=wait_sec)
     finally:
+        stop_event.set()
         if not args.once:
             try:
                 send_heartbeat(args.url, args.pat, node_id, rooms, {}, agents, args.worktree, args.safe, "offline")
