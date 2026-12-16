@@ -1,11 +1,82 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { studioUrl, type StudioProps } from "../studio-kit";
-import { distillDecisionToMemory, leaseResource, time, useRoom, type Lease, type Message, type Post, type Snapshot } from "./api";
+import { distillDecisionToMemory, leaseResource, time, useRoom, type Lease, type Message, type Post, type Question, type Snapshot } from "./api";
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
 import Topology from "./topology";
 import "./rooms.css";
+
+const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
+
+type AdrItem = (Question & { git_commit?: string; pending?: boolean });
+
+function AdrReaderDrawer({ adr, related, lang, t, canPost, close, onDistill, onAnswer }: {
+  adr: AdrItem;
+  related: Message[];
+  lang: string;
+  t: StudioProps["locale"]["t"];
+  canPost: boolean;
+  close: () => void;
+  onDistill: () => void;
+  onAnswer: () => void;
+}) {
+  const modal = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = modal.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  return <dialog className="rm-drawer" ref={modal} aria-label={t("阅读 ADR 决策", "Read ADR decision")}
+    onCancel={e => { e.preventDefault(); close(); }}
+    onClick={e => { if (e.target === e.currentTarget) close(); }}>
+    <div className="rm-drawer-shell">
+      <header className="rm-drawer-head">
+        <div>
+          <h2>{adr.pending ? t("待拍板决策详情", "Pending Decision") : t("ADR 架构决策详情", "ADR Decision")}</h2>
+          <p>#{adr.room}{adr.session ? ` · [XY:${adr.room}/${adr.session}]` : ""} · @{adr.from_agent} · {time(adr.at, lang)}</p>
+        </div>
+        <button className="is-icon" type="button" onClick={close} aria-label={t("关闭", "Close")}>
+          <Icon name="close" size={19} />
+        </button>
+      </header>
+      <div className="rm-drawer-body">
+        <div className="rm-tags">
+          <span className={adr.pending ? "rm-tag rm-tag-warn" : "rm-tag rm-tag-ok"}>
+            {adr.pending ? t("待拍板", "Pending") : t("已拍板 ADR", "Decided ADR")}
+          </span>
+          {adr.git_commit && <span className="rm-code">git:{adr.git_commit.slice(0, 7)}</span>}
+        </div>
+        <article className="markdown-body" style={{ fontSize: 14.5 }}>
+          <Suspense fallback={<p className="st-muted">…</p>}>
+            <Markdown>{adr.body}</Markdown>
+          </Suspense>
+        </article>
+        {related.length > 0 && <div className="rm-drawer-sec" style={{ paddingTop: 12, borderTop: "1px solid var(--rule)" }}>
+          <span className="rm-drawer-label">{t("同会话因果上下文", "Session causal context")} ({related.length})</span>
+          <div className="st-stack" style={{ gap: 8 }}>
+            {related.map(m => <div className="rm-lease-card" key={m.id}>
+              <div className="rm-between">
+                <strong>@{m.from_agent}{m.to_agent ? " → @" + m.to_agent : ""}</strong>
+                <small className="st-muted">{time(m.at, lang)}</small>
+              </div>
+              <p className="st-muted" style={{ fontSize: 13, color: "var(--body)" }}>{m.body}</p>
+            </div>)}
+          </div>
+        </div>}
+      </div>
+      <footer className="rm-drawer-foot">
+        <button type="button" className="st-btn" onClick={close}>{t("关闭", "Close")}</button>
+        {adr.pending ? <button type="button" className="st-btn st-primary" disabled={!canPost} onClick={onAnswer}>
+          {t("拍板回复", "Decide now")}
+        </button> : <button type="button" className="st-btn st-primary" onClick={onDistill}>
+          <Icon name="stars" size={15} />{t("沉淀到主权记忆", "Distill to Memory")}
+        </button>}
+      </footer>
+    </div>
+  </dialog>;
+}
 
 function LiveRooms({ room, onData }: {
   room: string;
@@ -48,6 +119,7 @@ export default function Rooms(props: StudioProps) {
   const [stage, setStage] = useState<"lanes" | "timeline" | "decisions">("lanes");
   const [kindFilter, setKindFilter] = useState("all");
   const [compose, setCompose] = useState<Compose>();
+  const [readingAdr, setReadingAdr] = useState<AdrItem>();
   const [notice, setNotice] = useState("");
   const [offline, setOffline] = useState(false);
   const [addingLease, setAddingLease] = useState(false);
@@ -421,9 +493,32 @@ export default function Rooms(props: StudioProps) {
 
         {/* View C: ADR Decisions & Knowledge Flywheel */}
         {data && stage === "decisions" && <div className="st-stack">
-          <h3 className="st-title">{t("近期已拍板 ADR 决策", "Recent ADR decisions")}</h3>
+          {data.pending_decisions.length > 0 && <>
+            <h3 className="st-title" style={{ fontSize: 16 }}>{t("待拍板事项", "Pending decisions")}</h3>
+            {data.pending_decisions.map(q => <div className="rm-decision-card" key={q.id}>
+              <div className="rm-between">
+                <div className="rm-tags">
+                  <span className="rm-tag rm-tag-warn">{t("待拍板", "Pending")}</span>
+                  <strong>#{q.room}{q.session ? " / " + q.session : ""}</strong>
+                  <span className="st-muted">@{q.from_agent}</span>
+                </div>
+                <small className="st-muted">{time(q.at, lang)}</small>
+              </div>
+              <p className="rm-event-body">{q.body}</p>
+              <div className="st-row">
+                <button type="button" className="st-btn" onClick={() => setReadingAdr({ ...q, pending: true })}>
+                  <Icon name="eye" size={14} />{t("阅读全文", "Read")}
+                </button>
+                <button type="button" className="st-btn st-primary" disabled={!data.can_post}
+                  onClick={() => setCompose({ kind: "decision", question: q, room: q.room })}>
+                  {t("拍板回复", "Decide")}
+                </button>
+              </div>
+            </div>)}
+          </>}
+          <h3 className="st-title" style={{ fontSize: 16 }}>{t("已拍板 ADR 决策", "Decided ADRs")}</h3>
           {!data.recent_decisions.length ? <p className="st-muted">{t("暂无历史决策记录。", "No recent ADR decisions.")}</p> :
-            data.recent_decisions.map(dec => <div className="rm-card" key={dec.id}>
+            data.recent_decisions.map(dec => <div className="rm-rail-card" key={dec.id}>
               <div className="rm-between">
                 <div className="rm-tags">
                   <span className="rm-tag rm-tag-ok">ADR</span>
@@ -434,6 +529,9 @@ export default function Rooms(props: StudioProps) {
               </div>
               <p className="rm-event-body">{dec.body}</p>
               <div className="st-row">
+                <button type="button" className="st-btn" onClick={() => setReadingAdr(dec)}>
+                  <Icon name="eye" size={14} />{t("阅读详情", "Read ADR")}
+                </button>
                 <button type="button" className="st-btn" onClick={() => void saveDecisionToMemory(dec.room, dec.body)}>
                   <Icon name="stars" size={14} />{t("一键沉淀到主权记忆", "Distill to Memory")}
                 </button>
@@ -510,7 +608,13 @@ export default function Rooms(props: StudioProps) {
             data.knowledge_health.drifted_docs.map(doc => <div className="rm-drift-row" key={doc.document_id}>
               <div className="rm-between">
                 <strong style={{ fontSize: 14 }}>{doc.title}</strong>
-                <a className="st-btn" style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }} href={studioUrl("editor", demo, { doc: doc.document_id })} data-route-transition="none">{t("更新", "Edit")}</a>
+                <div className="st-row" style={{ gap: 6 }}>
+                  <button type="button" className="st-btn" style={{ minHeight: 28, padding: "3px 9px", fontSize: 12 }}
+                    onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.document_id }))}>
+                    {t("阅读", "Read")}
+                  </button>
+                  <a className="st-btn" style={{ minHeight: 28, padding: "3px 9px", fontSize: 12 }} href={studioUrl("editor", demo, { doc: doc.document_id })} data-route-transition="none">{t("更新", "Edit")}</a>
+                </div>
               </div>
               <div className="rm-tags">
                 {doc.changed_files.map(f => <span className="rm-code" key={f}>{f}</span>)}
@@ -522,5 +626,15 @@ export default function Rooms(props: StudioProps) {
 
     {compose && data && <Composer compose={compose} data={data} t={t} offline={offline} demo={demo}
       close={() => setCompose(undefined)} sent={handleSent} />}
+    {readingAdr && data && <AdrReaderDrawer
+      adr={readingAdr}
+      related={data.messages.filter(m => m.id !== readingAdr.id && m.room === readingAdr.room && (!readingAdr.session || m.session === readingAdr.session)).slice(0, 6)}
+      lang={lang}
+      t={t}
+      canPost={data.can_post}
+      close={() => setReadingAdr(undefined)}
+      onDistill={() => { void saveDecisionToMemory(readingAdr.room, readingAdr.body); setReadingAdr(undefined); }}
+      onAnswer={() => { const q = readingAdr; setReadingAdr(undefined); setCompose({ kind: "decision", question: q, room: q.room }); }}
+    />}
   </div>;
 }
