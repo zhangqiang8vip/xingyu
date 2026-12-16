@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { studioUrl, type StudioProps } from "../studio-kit";
-import { distillDecisionToMemory, leaseResource, postMessage, time, useRoom, type Lease, type Message, type Post, type Question, type Snapshot } from "./api";
+import { distillDecisionToMemory, leaseResource, parseRelayBody, postMessage, time, useRoom, type Lease, type Message, type Post, type Question, type Snapshot } from "./api";
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
 import Topology from "./topology";
@@ -34,9 +34,17 @@ function summarizeMarkdown(raw: string): { heading?: string; preview: string } {
 }
 
 function CardBody({ text }: { text: string }) {
-  const { heading, preview } = summarizeMarkdown(text);
-  return <div className="st-stack" style={{ gap: 4 }}>
-    {heading && <strong style={{ fontSize: 14, color: "var(--tone)", lineHeight: 1.45 }}>{heading}</strong>}
+  const parsed = parseRelayBody(text);
+  const { heading, preview } = summarizeMarkdown(parsed.cleanBody);
+  const displayTitle = parsed.title || heading;
+  return <div className="st-stack" style={{ gap: 5 }}>
+    {(parsed.ok !== undefined || parsed.duration || parsed.branch) && <div className="rm-tags">
+      {parsed.ok !== undefined && <span className={parsed.ok ? "rm-tag rm-tag-ok" : "rm-tag rm-tag-warn"}>
+        {parsed.ok ? "✓ 执行成功" : "✕ 执行失败"}{parsed.duration ? ` · ${parsed.duration}` : ""}
+      </span>}
+      {parsed.branch && <span className="rm-code">{parsed.branch}</span>}
+    </div>}
+    {displayTitle && <strong style={{ fontSize: 14, color: "var(--tone)", lineHeight: 1.45 }}>{displayTitle}</strong>}
     <p className="rm-clamp">{preview}</p>
   </div>;
 }
@@ -131,7 +139,7 @@ function AdrReaderDrawer({ adr, related, queueIndex, queueTotal, lang, t, canPos
         </div>
         <article className="markdown-body" style={{ fontSize: 14.5 }}>
           <Suspense fallback={<p className="st-muted">…</p>}>
-            <Markdown>{adr.body}</Markdown>
+            <Markdown>{parseRelayBody(adr.body).cleanBody}</Markdown>
           </Suspense>
         </article>
         {related.length > 0 && <div className="rm-drawer-sec" style={{ paddingTop: 12, borderTop: "1px solid var(--rule)" }}>
@@ -256,18 +264,19 @@ export default function Rooms(props: StudioProps) {
       : kind === "dispatch" || kind === "handoff" ? "rm-tag rm-tag-sea"
       : "rm-tag";
 
-  // Group messages into [XY:room/session] swimlanes
+  // Group messages into [XY:room/session] swimlanes (also reading session/title parsed from Relay result headers)
   const lanes = useMemo(() => {
     const map = new Map<string, { key: string; room: string; session: string; title?: string; messages: Message[]; agents: Set<string>; hasOpenQuestion: boolean; latestCommit?: string }>();
     for (const msg of data?.messages ?? []) {
-      const sess = msg.session || "default";
+      const parsed = parseRelayBody(msg.body);
+      const sess = msg.session || parsed.session || "default";
       const key = `${msg.room}/${sess}`;
       let lane = map.get(key);
       if (!lane) {
-        lane = { key, room: msg.room, session: sess, title: msg.session_title, messages: [], agents: new Set(), hasOpenQuestion: false };
+        lane = { key, room: msg.room, session: sess, title: msg.session_title || parsed.title, messages: [], agents: new Set(), hasOpenQuestion: false };
         map.set(key, lane);
       }
-      if (!lane.title && msg.session_title) lane.title = msg.session_title;
+      if (!lane.title && (msg.session_title || parsed.title)) lane.title = msg.session_title || parsed.title;
       if (!lane.latestCommit && msg.git_commit) lane.latestCommit = msg.git_commit;
       if (msg.from_agent) lane.agents.add(msg.from_agent);
       if (msg.to_agent) lane.agents.add(msg.to_agent);
@@ -515,10 +524,16 @@ export default function Rooms(props: StudioProps) {
                   <small className="st-muted">{time(msg.at, lang)}</small>
                 </div>
                 <CardBody text={msg.body} />
-                {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
-                  onClick={() => setReadingAdr({ ...msg, pending: true })}>
-                  {t("展开完整方案并拍板", "Read & decide")}
-                </button>}
+                <div className="st-row">
+                  <button type="button" className="st-btn" style={{ minHeight: 28, padding: "3px 10px", fontSize: 12 }}
+                    onClick={() => setReadingAdr({ ...msg, pending: msg.kind === "question" && msg.status === "open" })}>
+                    <Icon name="eye" size={13} />{t("查看完整输出", "Read full")}
+                  </button>
+                  {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
+                    onClick={() => setReadingAdr({ ...msg, pending: true })}>
+                    {t("展开完整方案并拍板", "Read & decide")}
+                  </button>}
+                </div>
               </div>)}
             </article>)}
         </div>}
@@ -547,12 +562,13 @@ export default function Rooms(props: StudioProps) {
                     {msg.git_commit && <span className="rm-code">git:{msg.git_commit.slice(0, 7)}</span>}
                   </div>
                   <div className="st-row">
+                    <button type="button" className="st-btn" style={{ minHeight: 28, padding: "3px 10px", fontSize: 12 }}
+                      onClick={() => setReadingAdr({ ...msg, pending: msg.kind === "question" && msg.status === "open" })}>
+                      <Icon name="eye" size={13} />{t("查看详情", "Read")}
+                    </button>
                     {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
                       onClick={() => setReadingAdr({ ...msg, pending: true })}>{t("阅读并拍板", "Read & decide")}</button>}
-                    {msg.kind === "decision" && <>
-                      <button type="button" className="st-btn" onClick={() => setReadingAdr(msg)}>{t("阅读", "Read")}</button>
-                      <button type="button" className="st-btn" onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀记忆", "Remember")}</button>
-                    </>}
+                    {msg.kind === "decision" && <button type="button" className="st-btn" onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀记忆", "Remember")}</button>}
                   </div>
                 </div>
               </div>

@@ -36,6 +36,39 @@ export type Overview = {
 type Activity = { rooms: string[]; messages: Message[]; can_post: boolean };
 export type Snapshot = Activity & Overview & { room: string; updated: Date };
 
+export type ParsedHeader = {
+  ok?: boolean;
+  duration?: string;
+  branch?: string;
+  mode?: string;
+  session?: string;
+  title?: string;
+  model?: string;
+  cleanBody: string;
+};
+
+/** 解析 xingyu_relay.py 回传的 `[ok=True | agent=... | 53.2s]` 机器头，提取结构化字段并还原人话正文。 */
+export function parseRelayBody(raw: string): ParsedHeader {
+  const trimmed = raw.trimStart();
+  if (!trimmed.startsWith("[")) return { cleanBody: raw };
+  const nl = trimmed.indexOf("\n");
+  const firstLine = (nl >= 0 ? trimmed.slice(0, nl) : trimmed).trim();
+  if (!firstLine.endsWith("]") || !firstLine.includes(" | ")) return { cleanBody: raw };
+  const inner = firstLine.slice(1, -1);
+  const parts = inner.split(" | ").map(p => p.trim());
+  const out: ParsedHeader = { cleanBody: (nl >= 0 ? trimmed.slice(nl + 1) : "").trim() || raw };
+  for (const part of parts) {
+    if (part.startsWith("ok=")) out.ok = part.slice(3).toLowerCase() === "true";
+    else if (part.startsWith("session=")) out.session = part.slice(8);
+    else if (part.startsWith("title=")) out.title = part.slice(6).replace(/^\[XY:[^\]]+\]\s*/, "");
+    else if (part.startsWith("model=")) { const v = part.slice(6); if (v && v !== "(default)") out.model = v; }
+    else if (part.startsWith("branch=")) out.branch = part.slice(7);
+    else if (part.startsWith("mode=")) out.mode = part.slice(5);
+    else if (/^\d+(\.\d+)?s$/.test(part)) out.duration = part;
+  }
+  return out;
+}
+
 async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   const query = room ? "?room=" + encodeURIComponent(room) : "";
   const overview = await request<Overview>("/api/v1/war-room/overview" + query, { signal });
