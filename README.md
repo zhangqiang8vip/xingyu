@@ -1,43 +1,232 @@
-# 星屿 XINGYU
+<p align="center">
+  <img src="docs/assets/xingyu-hero-banner.jpg" alt="XINGYU — AI-Native Sovereign Knowledge OS & Multi-Agent War Room" width="100%" />
+</p>
 
-一个仓库，两个可拆开的项目：
+<h1 align="center">星屿 XINGYU</h1>
 
-| 目录 | 项目 | 说明 |
+<p align="center">
+  <strong>AI 原生主权知识操作系统 · 多 Agent 作战室 · 可发布出版引擎</strong><br />
+  让 ChatGPT、Claude Code、Codex、Cursor、Antigravity、Gemini、Grok 留在各自原生客户端里，共享同一套主权记忆、知识图谱与本地代码协作工作流。
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Engine-Go%20v2-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go v2" />
+  <img src="https://img.shields.io/badge/Database-PostgreSQL%2018%20ParadeDB%20(BM25%20%2B%20pgvector)-336791?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18 ParadeDB" />
+  <img src="https://img.shields.io/badge/MCP-40%20Tools%20%2B%20OAuth%202.1%20%2B%20%2Fmcp%2Fpublic-10B981?style=flat-square" alt="MCP 40 Tools" />
+  <img src="https://img.shields.io/badge/Edge%20Web-Cloudflare%20Workers%20%2B%20Vinext-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" />
+</p>
+
+---
+
+## 为什么做星屿 XINGYU？
+
+今天的 AI 极客与小团队面临三个结构性痛点：
+
+1. **跨 AI 失忆与平台绑架**：你的架构决策散落在 ChatGPT、Claude、Cursor、Codex 各自封闭的聊天记录里，换一个模型就要重头喂上下文。
+2. **多 Agent 协作容易撞车**：想让不同 AI 在各自原生客户端里协同改同一个项目，却面临多台电脑盲抢任务、文件互相覆盖、每次新开空白对话窗口、AI 自动生成的窗口标题混乱不堪等问题。
+3. **Token 烧得飞快，知识库没人维护**：传统 Wiki 靠人工搬运，写完就过时；传统 MCP 工具每次编辑都要整篇回传 Markdown，极其浪费上下文。
+
+**星屿 XINGYU** 把三件事合成一个轻量闭环：
+- **主权跨 AI 知识底座**：Go + PostgreSQL 18 ParadeDB（BM25 + `pgvector` HNSW 混合检索），自带 `context_pack` 一键上下文编排与 `document_patch` 增量编辑，省掉 70%+ 无效 Token。
+- **多 Agent 作战室（War Room）+ 本地原生 CLI 桥接器**：保留各家官方 CLI 原生体验，通过多 PC 命名防呆、`FOR UPDATE SKIP LOCKED` 原子认领、按会话隔离的 `git worktree`、`PreToolUse` 硬锁拦截、已有窗口复用与 `[XY:<room>/<session>]` 统一命名，彻底锁死多机多 Agent 撞车风险。
+- **自生长知识飞轮 + 安全公开发布**：作战室沉淀的真实结论可一键蒸馏回知识库，配合矛盾守卫（Contradiction Guard）与敏感信息扫描/自动脱敏，一键发布为公开博客，并对外暴露免登录只读 `/mcp/public`。
+
+---
+
+## 系统架构全景
+
+<p align="center">
+  <img src="docs/assets/xingyu-war-room-architecture.jpg" alt="XINGYU Multi-Agent War Room Architecture" width="100%" />
+</p>
+
+```mermaid
+flowchart TB
+    subgraph Clients["AI 客户端与读者（保留各自原生体验）"]
+        WebAI["ChatGPT / Claude / Cursor / Antigravity"]
+        PublicAI["外部只读 AI 客户端"]
+        Readers["公网读者浏览器"]
+    end
+
+    subgraph Edge["Cloudflare Workers 边缘层 (site/)"]
+        Worker["Vinext SSR + Edge Proxy\n/mcp · /mcp/public · /.well-known/*"]
+        UI["公开阅读站 & XCDP 26 组件渲染"]
+    end
+
+    subgraph Core["Go v2 主权知识引擎 (engine/)"]
+        Auth["OAuth 2.1 + PKCE + PAT\n细粒度 Profile / ACL 鉴权"]
+        MCP["MCP Streamable HTTP\n40 纯 v2 工具 · 4 Prompts · 3 Resources"]
+        RAG["Hybrid RAG 编排\ncontext_pack · Contradiction Guard"]
+        WarRoom["Multi-Agent War Room\nroom_read · room_post · room_lease"]
+        PubSafety["Publish Safety\n密钥/内网 IP 扫描与自动脱敏"]
+    end
+
+    subgraph Storage["PostgreSQL 18 ParadeDB"]
+        PG["BM25 pg_search + pgvector HNSW\nRLS 多租户隔离 · 版本历史 · 引用图谱"]
+    end
+
+    subgraph LocalPC["本地命名电脑（家里台式机 / 公司笔记本）"]
+        Relay["xingyu_relay.py v2.5\n心跳 · Git 新鲜度 · 已有会话发现"]
+        Sess["xingyu_sessions.py\n[XY:room/session] 统一命名"]
+        Guard["xingyu_lease_guard.py\nPreToolUse 硬锁拦截"]
+        CLIs["官方原生 CLI（隔离 Git Worktree）\nclaude · codex · agy · gemini · grok"]
+    end
+
+    WebAI -->|"OAuth 2.1 / PAT"| Worker
+    PublicAI -->|"免登录只读 /mcp/public"| Worker
+    Readers --> UI
+    Worker --> Auth
+    Auth --> MCP
+    MCP --> RAG & WarRoom & PubSafety
+    RAG & WarRoom & PubSafety --> PG
+    Relay <-->|"原子认领 + 心跳"| WarRoom
+    Relay --> Sess --> CLIs
+    Guard -.->|"写入前硬校验租约"| CLIs
+```
+
+---
+
+## 核心工作流
+
+### 1. 多 Agent 作战室、多电脑防呆与已有会话复用
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as 用户 / 网页端 Agent
+    participant Cloud as XINGYU War Room (PG18)
+    participant Home as 本地 Relay（家里台式机）
+    participant Office as 本地 Relay（公司笔记本）
+    participant CLI as 原生 CLI (claude / codex / agy)
+
+    Home->>Cloud: Heartbeat（Git 分支/提交时间/脏文件 + 本地已有会话列表）
+    Office->>Cloud: Heartbeat（Git 分支/提交时间/脏文件 + 本地已有会话列表）
+    User->>Cloud: room_read(room="xingyu")
+    Cloud-->>User: 返回 online_relays、Git 新鲜度、active_leases 与已有本地窗口
+
+    User->>Cloud: room_post(kind="dispatch", to_agent="claude", session="auth",<br/>session_title="OAuth2.1 加固", native_session_id/auto_attach)
+    Note over Cloud: 多机安全守卫：<br/>1) >=2 台在线且未指定 target_node → 拒绝盲抢，提示询问用户<br/>2) 选中的电脑 Git 较旧 → 触发 confirm_stale 二次确认
+
+    Home->>Cloud: room_read(claim_for="claude", node_id="家里台式机")
+    Note over Cloud: FOR UPDATE SKIP LOCKED 原子认领（绝不双跑）
+    Cloud-->>Home: 下发任务（含 session / model / native_session_id / session_title）
+
+    Home->>CLI: 复用已有窗口或新建 → 原生改名为 [XY:xingyu/auth] OAuth2.1 加固
+    Note over CLI: 隔离 git worktree + PreToolUse 硬租约拦截（冲突直接 exit 2）
+    CLI-->>Home: 返回结构化结果 + session_id
+    Home->>Cloud: room_post(kind="result") 写回精简结果卡片（完整日志落本地）
+```
+
+### 2. 自生长知识飞轮与安全发布流
+
+```mermaid
+flowchart LR
+    Work["多 Agent 作战室实战\n决策 · 排障 · 方案收敛"] --> Check["knowledge_check_contradictions\npgvector + LLM 矛盾守卫"]
+    Check --> Write["document_patch 增量更新\nmemory_remember 沉淀记忆\nrelation_create 建立引用图谱"]
+    Write --> Index["PostgreSQL 18 ParadeDB\nBM25 + pgvector HNSW 混合索引"]
+    Index --> Recall["context_pack 一键召回\n按 token_budget 自动裁剪"]
+    Recall --> Work
+    Index --> Sanitize["publication_preview / publish\nAPI Key / 私钥 / 内网 IP 扫描脱敏"]
+    Sanitize --> Public["公开站 + /mcp/public\n免登录只读对外开放"]
+```
+
+---
+
+## 核心特性一览
+
+| 能力模块 | 关键实现 | 解决的实际问题 |
 | --- | --- | --- |
-| [`site/`](site/) | XINGYU Web | 博客本体：Vinext + Cloudflare Workers、D1/R2、Markdown 阅读器、后台、MCP 写作接口 |
-| [`site/packages/xingyu-components/`](site/packages/xingyu-components/) | XINGYU Components | AI 原生的受校验文档组件库：26 个组件、注册表、能力清单、图鉴与独立测试 |
+| **省 Token MCP 协议** | `context_pack`、`document_patch`（5 种原子操作）、`document_get(outline)`、紧凑 JSON | 告别整篇回传与多轮盲搜，显著降低上下文消耗 |
+| **混合语义检索 & 图谱** | PG18 ParadeDB `pg_search`（BM25）+ `pgvector`（1536d HNSW）+ RRF 融合 + 反链/语义推荐 | 中英文关键词与语义双路精准召回 |
+| **真相守卫 & 安全发布** | `knowledge_check_contradictions` + `SanitizeMarkdown`（支持 `auto_redact=true`） | 防止新决策与历史规范打架，杜绝密钥与内网信息误公开 |
+| **团队协同与治理** | `space_invite`、`document_propose`、PR 式 `proposal_review`、三方冲突解决、`knowledge_health` | 小团队共享 AI 知识库也能做到有审核、有版本、有审计 |
+| **多机多 Agent 作战室** | 电脑显式命名、Git 新鲜度防呆、原子抢单、多会话隔离 Worktree、单次指定 `--model` | 多台电脑同时在线不乱抢、不写错旧代码、并行开发不互相覆盖 |
+| **硬租约防撞车** | `xingyu_lease_guard.py` 挂载 Claude Code `PreToolUse` Hook | 防止长上下文中模型遗忘软锁而硬写他人锁定文件 |
+| **已有会话复用 & 统一改名** | `xingyu_sessions.py` 扫描本机对话 + `[XY:<room>/<session>] <主题>` 原生改名 | 不必每次新开空白对话，彻底治理 AI 乱起标题的问题 |
+| **开放公共 MCP** | `/mcp/public`（`public_list` / `public_search` / `public_get`） | 任何人都能直接用 AI 检索阅读你公开的知识文章 |
 
-`site/packages/xingyu-components/` 原本是独立仓库（`zhangqiang8vipp/xingyu-components`），
-现已合并进本仓库。它保持自包含：不 import 任何应用代码，拥有自己的 `package.json`、
-`tsconfig.build.json`、测试与图鉴，可以整体搬回独立仓库而不影响业务代码。
-应用侧唯一耦合点是 [`site/features/document-blocks/`](site/features/document-blocks/)。
-设计记录见 [docs/design/2026-12-04-xingyu-components-merge.md](docs/design/2026-12-04-xingyu-components-merge.md)。
+---
+
+## MCP 工具全景（40 个纯 v2 工具）
+
+- **Reader（18）**：`identity_whoami`、`space_list`、`document_list`、`knowledge_search`、`context_pack`、`knowledge_health`、`knowledge_check_contradictions`、`room_read`、`document_get`、`document_history`、`relation_list`、`memory_recall`、`category_list`、`page_get`、`attachment_list`、`proposal_list`、`conflict_list`、`space_members`
+- **Writer（16）**：`space_create`、`space_update`、`space_invite`、`document_create`、`document_patch`、`document_update`、`document_propose`、`proposal_review`、`conflict_resolve`、`document_ingest_url`、`room_post`、`room_lease`、`document_archive`、`relation_create`、`memory_remember`、`page_update`
+- **Publisher（3）**：`publication_preview`、`publication_publish`、`publication_retract`
+- **Admin（3）**：`access_grant`、`access_revoke`、`audit_query`
+- **内置 Prompts（4）**：`capture_conversation`、`weekly_audit`、`team_brief`、`deep_research_note`
+- **动态 Resources（3）**：`xingyu://guide/product-manual`（产品使用手册，AI 首次接入读一次即懂全套规范）、`xingyu://spaces/tree`、`xingyu://memories/confirmed`
+- **免登录公开端点（3）**：`/mcp/public` → `public_list`、`public_search`、`public_get`
+
+---
+
+## 仓库结构
+
+| 目录 | 模块 | 说明 |
+| --- | --- | --- |
+| [`engine/`](engine/) | **XINGYU Go v2 Engine** | 主权知识引擎核心：OAuth 2.1、40 工具 MCP 服务、ParadeDB 混合 RAG、War Room、安全发布与数据库迁移 |
+| [`engine/scripts/`](engine/scripts/) | **Local Native CLI Relay** | `xingyu_relay.py`（多机多会话调度）、`xingyu_sessions.py`（已有会话发现与统一改名）、`xingyu_lease_guard.py`（PreToolUse 硬锁） |
+| [`site/`](site/) | **XINGYU Edge Web** | Cloudflare Workers + Vinext 前端阅读站、管理后台与边缘 MCP/OAuth 代理 |
+| [`site/packages/xingyu-components/`](site/packages/xingyu-components/) | **XINGYU Components** | 自包含 AI 原生受校验文档组件库（26 个组件、注册表与独立测试） |
+| [`docs/`](docs/) | **文档与架构资产** | 设计记录、写作与组件指南、架构图资产 |
+
+---
 
 ## 快速开始
 
-```bash
-cd site
-npm install
-npm run dev          # http://127.0.0.1:3000
+### 1. 接入云端 MCP
+
+- **认证端点（OAuth 2.1 / PAT）**：`https://<your-domain>/mcp`
+- **公开只读端点（免登录）**：`https://<your-domain>/mcp/public`
+- 首次接入后，AI 客户端会自动读取 `initialize.instructions` 或按需读取 `xingyu://guide/product-manual` 掌握完整工作流。
+
+### 2. 启动本地多 Agent Relay（把本机原生 CLI 接入作战室）
+
+```powershell
+python engine/scripts/xingyu_relay.py `
+  --url https://<your-domain>/mcp `
+  --pat <YOUR_XINGYU_PAT> `
+  --node-id 家里台式机 `
+  --map xingyu=D:\ai\xingyu `
+  --agents claude,codex,agy,gemini,grok `
+  --worktree --enforce-lease-hook
 ```
 
-完整验证（含组件库）：
+### 3. 发现与复用已有本地对话窗口（统一命名）
 
-```bash
-cd site
+```powershell
+# 扫描当前项目下已有的本地 CLI 会话（Claude / Codex / Antigravity）
+python engine/scripts/xingyu_sessions.py list --dir D:\ai\xingyu
+
+# 指定已有 session_id 加入作战室并统一改名为 [XY:xingyu/auth] OAuth2.1 回调加固
+python engine/scripts/xingyu_sessions.py attach `
+  --room xingyu --session auth --agent claude `
+  --id <NATIVE_SESSION_ID> --title "OAuth2.1 回调加固"
+
+# 按主题关键词自动匹配已有窗口并加入改名
+python engine/scripts/xingyu_sessions.py auto-attach `
+  --room xingyu --session homepage --agent codex `
+  --dir D:\ai\xingyu --query "首页 视觉" --title "首页视觉升级"
+```
+
+### 4. 本地开发与验证
+
+```powershell
+# Go v2 引擎单元测试
+cd engine
+go test ./...
+
+# Web 前端与组件库开发 / 全量 CI
+cd ../site
+npm install
+npm run dev          # http://127.0.0.1:3000
 npm run ci           # lint → typecheck → build → 源码/集成/组件库测试
 ```
 
-单独验证组件库：
+---
 
-```bash
-cd site/packages/xingyu-components
-npm run ci           # typecheck → 图鉴构建 → 41 个测试
-```
-
-## 文档
+## 延伸文档
 
 - [写作与组件指南](docs/guides/xingyu-writing-showcase.md)
 - [文档组件 MCP 指南](docs/guides/ai-document-blocks-mcp.md)
 - [组件库 README](site/packages/xingyu-components/README.md)
 - [组件库架构](site/packages/xingyu-components/docs/architecture.md)
+- [组件库合并设计记录](docs/design/2026-12-04-xingyu-components-merge.md)
