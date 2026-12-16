@@ -113,7 +113,7 @@ const worker = {
       }), url, false, null, identityBearing, false);
     }
     const htmlDocument=isHtmlDocumentRequest(request);
-    const cacheable = isPublicDocumentRequest(request, url);
+    const cacheable = env.APP_ENV !== "development" && isPublicDocumentRequest(request, url);
     const revisionStartedAt=performance.now();
     const category=cacheable?publicDocumentCategory(url):undefined;
     const revision=cacheable?await readPublicContentRevision(env.DB,category??undefined):null;
