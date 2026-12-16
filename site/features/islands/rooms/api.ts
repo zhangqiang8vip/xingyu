@@ -72,6 +72,37 @@ export function parseRelayBody(raw: string): ParsedHeader {
 let activityEndpointSupported: boolean | null = null;
 const ROOM_SNAPSHOT_CACHE = new Map<string, Snapshot>();
 
+export function seedRoomOverview(raw: unknown) {
+  if (!raw || typeof raw !== "object" || ROOM_SNAPSHOT_CACHE.has("")) return;
+  const ov = raw as Partial<Overview>;
+  const relays = Array.isArray(ov.online_relays) ? ov.online_relays : [];
+  const pending = Array.isArray(ov.pending_decisions) ? ov.pending_decisions : [];
+  const recent = Array.isArray(ov.recent_decisions) ? ov.recent_decisions : [];
+  const leases = Array.isArray(ov.active_leases) ? ov.active_leases : [];
+  const rooms = [...new Set([
+    ...relays.flatMap(n => n.rooms ?? []),
+    ...leases.map(l => l.room),
+    ...pending.map(p => p.room),
+    ...recent.map(r => r.room),
+  ].filter(Boolean))];
+  const messages: Message[] = [
+    ...pending.map(q => ({ ...q, kind: "question", status: "open" })),
+    ...recent.map(d => ({ ...d, kind: "decision", status: "closed" })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  ROOM_SNAPSHOT_CACHE.set("", {
+    online_relays: relays,
+    pending_decisions: pending,
+    recent_decisions: recent,
+    active_leases: leases,
+    knowledge_health: ov.knowledge_health,
+    rooms,
+    messages,
+    can_post: true,
+    room: "",
+    updated: new Date(),
+  });
+}
+
 async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   const query = room ? "?room=" + encodeURIComponent(room) : "";
   const overviewPromise = request<Overview>("/api/v1/war-room/overview" + query, { signal });

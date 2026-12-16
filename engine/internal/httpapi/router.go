@@ -545,6 +545,9 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, "", err)
 			return
 		}
+		if req.URL.Query().Get("summary_only") == "1" {
+			posts = pub.StripMarkdownForList(posts)
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "posts": posts})
 	})
 	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts/{slug}", func(w http.ResponseWriter, req *http.Request) {

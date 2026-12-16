@@ -29,7 +29,9 @@ type Snapshot = {
   summary: string;
   tags: string[] | null;
   published_at: string;
-  snapshot_markdown: string;
+  cover_image?: string;
+  reading_minutes?: number;
+  snapshot_markdown?: string;
   fallback_markdown?: string;
 };
 type Site = { handle: string; custom_domain?: string; title: string; subtitle: string; status: string };
@@ -52,6 +54,7 @@ function extractFirstImage(markdown: string): string {
 }
 
 function illustration(post: Snapshot) {
+  if (post.cover_image) return post.cover_image;
   return extractFirstImage(post.snapshot_markdown || post.fallback_markdown || "");
 }
 
@@ -65,7 +68,7 @@ export async function loadBlog(base: string, handle: string): Promise<BlogResult
   const hit = BLOG_MEM_CACHE.get(cacheKey);
   if (hit && hit.exp > Date.now()) return hit.value;
   try {
-    const response = await fetch(base + publicPath(handle) + "/posts", {
+    const response = await fetch(base + publicPath(handle) + "/posts?summary_only=1", {
       cache: "no-store", headers: { Accept: "application/json", "Accept-Encoding": "gzip" }, signal: AbortSignal.timeout(6000),
     });
     if (response.status === 404) return "missing";
@@ -85,7 +88,9 @@ export async function loadBlog(base: string, handle: string): Promise<BlogResult
         summary: post.summary,
         tags: post.tags ?? [],
         date: post.published_at,
-        minutes: estimateReadingMinutes(post.snapshot_markdown || post.fallback_markdown || ""),
+        minutes: post.reading_minutes && post.reading_minutes > 0
+          ? post.reading_minutes
+          : estimateReadingMinutes(post.snapshot_markdown || post.fallback_markdown || ""),
         image: illustration(post),
       })),
     };

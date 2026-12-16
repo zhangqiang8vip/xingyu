@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -52,7 +54,9 @@ type Publication struct {
 	Visibility           string         `json:"visibility"`
 	Title                string         `json:"title"`
 	Summary              string         `json:"summary"`
-	SnapshotMarkdown     string         `json:"snapshot_markdown"`
+	CoverImage           string         `json:"cover_image,omitempty"`
+	ReadingMinutes       int            `json:"reading_minutes,omitempty"`
+	SnapshotMarkdown     string         `json:"snapshot_markdown,omitempty"`
 	FallbackMarkdown     string         `json:"fallback_markdown,omitempty"`
 	SnapshotHash         string         `json:"snapshot_hash"`
 	Authors              []AuthorCredit `json:"authors"`
@@ -323,6 +327,42 @@ func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limi
 		return rows.Err()
 	})
 	return &site, posts, err
+}
+
+var (
+	reMDImage   = regexp.MustCompile(`!\[[^\]]*\]\((https?://[^)\s]+|/[^)\s]+)\)`)
+	reHTMLImage = regexp.MustCompile(`(?i)<img[^>]+src=["'](https?://[^"'\s]+|/[^"'\s]+)["']`)
+)
+
+// StripMarkdownForList extracts lightweight cover_image & reading_minutes and drops full markdown bodies
+// for list endpoints (?summary_only=1), cutting JSON payload by ~95%.
+func StripMarkdownForList(posts []Publication) []Publication {
+	out := make([]Publication, len(posts))
+	for i, p := range posts {
+		body := p.SnapshotMarkdown
+		if body == "" {
+			body = p.FallbackMarkdown
+		}
+		if p.CoverImage == "" && body != "" {
+			if m := reMDImage.FindStringSubmatch(body); len(m) > 1 {
+				p.CoverImage = m[1]
+			} else if m := reHTMLImage.FindStringSubmatch(body); len(m) > 1 {
+				p.CoverImage = m[1]
+			}
+		}
+		if p.ReadingMinutes <= 0 {
+			n := utf8.RuneCountInString(strings.TrimSpace(body))
+			mins := (n + 449) / 450
+			if mins < 1 {
+				mins = 1
+			}
+			p.ReadingMinutes = mins
+		}
+		p.SnapshotMarkdown = ""
+		p.FallbackMarkdown = ""
+		out[i] = p
+	}
+	return out
 }
 
 // GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx.

@@ -7,7 +7,8 @@ import { studioUrl, type StudioProps, type StudioUser } from "./studio-kit";
 import { Sidebar, Topbar, viewTitle } from "./studio-navigation";
 import { CommandPalette } from "./studio-command";
 import { StudioReader } from "./studio-reader";
-import Home from "./studio-home";
+import Home, { seedHomeDesk } from "./studio-home";
+import { seedRoomOverview } from "./rooms/api";
 import "./studio.css";
 import "./studio-pages.css";
 
@@ -34,12 +35,20 @@ function Content(props: StudioProps) {
   return <Home {...props} />;
 }
 
-export default function Studio({ demo, language, view: initialView, account }: {
+export default function Studio({ demo, language, view: initialView, account, initialHome, initialRoomOverview }: {
   demo:boolean; language:Language; view:string; account:StudioUser | null;
+  initialHome?: { spaces?: unknown[]; templates?: unknown[] } | null;
+  initialRoomOverview?: unknown;
 }) {
   const locale = useLanguage(language);
   const { t } = locale;
   const user = account ?? { name: t("林屿","Lin Yu"), email:"", role:"admin", id:"demo" };
+  if (initialHome && !demo) {
+    seedHomeDesk(`${user.id}:${language}`, initialHome);
+  }
+  if (initialRoomOverview && !demo) {
+    seedRoomOverview(initialRoomOverview);
+  }
   const [view, setView] = useState(initialView);
   const [navSeq, setNavSeq] = useState(0);
   const props = { user, demo, view, locale };

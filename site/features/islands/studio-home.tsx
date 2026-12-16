@@ -30,6 +30,15 @@ async function loadDesk(demo: boolean, lang: StudioProps["locale"]["lang"]): Pro
 
 const DESK_CACHE = new Map<string, Desk>();
 
+export function seedHomeDesk(cacheKey: string, raw: { spaces?: unknown[]; templates?: unknown[] }) {
+  if (DESK_CACHE.has(cacheKey)) return;
+  const spaces = Array.isArray(raw.spaces) ? (raw.spaces as Space[]) : [];
+  const templates = Array.isArray(raw.templates) ? (raw.templates as TemplateItem[]).slice(0, 3) : [];
+  if (spaces.length || templates.length) {
+    DESK_CACHE.set(cacheKey, { spaces, recent: [], templates, partial: false });
+  }
+}
+
 export default function Home(props: StudioProps) {
   const { demo, user, locale: { lang, t } } = props;
   const cacheKey = `${demo ? "demo" : user.id}:${lang}`;
