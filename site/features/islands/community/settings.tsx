@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { request, studioUrl } from "../studio-kit";
+import { IslandAvatar, regenerateAvatarSeed, useUserAvatarSeed } from "../avatar";
 import { Icon } from "../icons";
 import { Label, Line, roleNames, Tabs, useAction, useResource, type SectionProps } from "./shared";
 import { Usage } from "./usage";
@@ -34,14 +35,17 @@ export function Settings(props: SectionProps) {
 function Account(props: SectionProps) {
   const { locale, user, demo } = props;
   const { t } = locale;
+  const avatarKey = user.id || user.email || user.name;
+  const avatarSeed = useUserAvatarSeed(avatarKey);
   const sites = useResource<{ sites: Site[] | null }>(props, "/api/v1/sites", {
     sites: [{ id: "demo", title: t("海边手记", "Coastal diary"), handle: "demo", subtitle: t("风、潮汐与日常生活", "Wind, tides and everyday life"), status: "active" }],
   });
   return <>
     <section className="st-panel cm-profile">
       <div className="cm-person">
-        {demo ? <img src="/images/islands/coast-avatar.webp" alt="" /> : <span className="cm-icon">{user.name.slice(0, 1).toUpperCase()}</span>}
+        <IslandAvatar seed={avatarSeed} size={76} />
         <div className="cm-main"><h2 className="st-title">{user.name}</h2><p>{user.email || (demo ? "yu@example.com" : "")}</p></div>
+        <button type="button" className="st-btn" onClick={() => regenerateAvatarSeed(avatarKey)}>{t("换个头像", "New avatar")}</button>
         <span className="cm-badge">{roleNames(locale)[user.role] ?? user.role}</span>
       </div>
       <Line title={t("用户 ID", "User ID")}><code>{user.id}</code></Line>

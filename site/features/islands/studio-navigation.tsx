@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Preferences, type Locale } from "./chrome";
+import { IslandAvatar, useUserAvatarSeed } from "./avatar";
 import { Icon, Wordmark, type SymbolName } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
 import { readSample } from "./community/shared";
@@ -30,6 +31,7 @@ export function viewTitle(view: string, { t }: Locale) {
 function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const avatarSeed = useUserAvatarSeed(user.id || user.email || user.name);
   async function leave() {
     if (busy) return;
     if (!demo) {
@@ -44,7 +46,7 @@ function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
   }
   return <details data-dismiss-outside="" className="is-pop st-profile">
     <summary>
-      {demo ? <img width="36" height="36" alt="" src="/images/islands/coast-avatar.webp" /> : <span>{user.name.slice(0,1)}</span>}
+      <IslandAvatar seed={avatarSeed} size={36} />
       <div><strong>{user.name}</strong><small>{demo ? t("本机体验", "Local demo") : user.email || user.id.slice(0,8)}</small></div>
       <Icon name="down" size={16} />
     </summary>

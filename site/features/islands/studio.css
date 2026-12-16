@@ -241,3 +241,23 @@ html[data-theme=dark] .st-banner { background: linear-gradient(90deg, #122741 4%
   .cmd-reader-body { padding: 18px 16px max(32px, env(safe-area-inset-bottom)); }
   .st-doc-row > button { flex: none; }
 }
+
+.st-doc-glyph {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  color: var(--sea);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.st-tpl-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.st-tpl-card strong { padding: 0 !important; }
+.st-tpl-card p { font-size: 13px; margin: 0; }

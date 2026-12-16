@@ -47,7 +47,7 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
         </a>
         {posts.map(post => <a className="is-profile" key={post.slug}
           href={blogUrl(publication) + "#read/" + encodeURIComponent(post.slug)} data-route-transition="none">
-          <div className="is-scenery"><img loading="lazy" alt="" src={post.image} /></div>
+          {post.image && <div className="is-scenery"><img loading="lazy" alt="" src={post.image} /></div>}
           <div className="is-caption">
             <div>
               <h3>{post.title}</h3>

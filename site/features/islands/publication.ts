@@ -42,17 +42,17 @@ export function publicPath(handle: string) {
   return "/public/v1/sites/" + encodeURIComponent(handle);
 }
 
-// 封面是编辑部插画。新文章按标题选图，不给未分类的文章添加虚构标签。
-function illustration(post: Snapshot, index: number) {
-  if (post.snapshot_markdown?.includes("/images/xingyu-past-present-future.webp") && !/语法/.test(post.title)) {
-    return "/images/xingyu-past-present-future.webp";
-  }
-  const art = /markdown|语法/i.test(post.title) ? "typewriter"
-    : /写作|文档|笔记/.test(post.title) ? "notebook"
-    : /windows|开发环境/i.test(post.title) ? "window"
-    : /\bAI\b/i.test(post.title) ? "stars"
-    : ["trail", "notebook", "town", "window", "stars", "typewriter"][index % 6];
-  return "/images/islands/" + art + ".webp";
+/** 提取文章 Markdown 正文中的第一张真实图片；无图时返回空串，由前端渲染纯净排版卡。 */
+function extractFirstImage(markdown: string): string {
+  const md = markdown.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/);
+  if (md?.[1]) return md[1];
+  const html = markdown.match(/<img[^>]+src=["'](https?:\/\/[^"'\s]+|\/[^"'\s]+)["']/i);
+  if (html?.[1]) return html[1];
+  return "";
+}
+
+function illustration(post: Snapshot) {
+  return extractFirstImage(post.snapshot_markdown || post.fallback_markdown || "");
 }
 
 /** 只传递该站公开列表的展示字段。空站、站点不存在和服务异常分别处理。 */
@@ -80,7 +80,7 @@ export async function loadBlog(base: string, handle: string): Promise<BlogResult
         tags: post.tags ?? [],
         date: post.published_at,
         minutes: estimateReadingMinutes(post.snapshot_markdown || post.fallback_markdown || ""),
-        image: illustration(post, index),
+        image: illustration(post),
       })),
     };
   } catch {

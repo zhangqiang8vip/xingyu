@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatLongDate, formatPublicationYear, isEditableTarget } from "@/app/content-utils";
 import { Header, Footer, Portrait, useLanguage, type Locale } from "./chrome";
+import { IslandAvatar } from "./avatar";
 import { Icon } from "./icons";
-import { exampleBlogs } from "./examples";
 import { blogUrl, publicPath, type BlogResult, type Language, type Entry, type Publication } from "./publication";
 import { ArticleReader, CopyLink } from "./reader";
 import "./blog.css";
@@ -15,7 +15,7 @@ function BlogPicker({ locale, primaryHandle }: { locale: Locale; primaryHandle: 
     <summary aria-label={t("探索博客", "Explore blogs")}><Icon name="compass" size={18} /><span>{t("探索博客", "Explore blogs")}</span><Icon name="down" size={14} /></summary>
     <div className="is-menu">
       <a href={"/blog/" + encodeURIComponent(primaryHandle)} data-route-transition="none">
-        <img src="/images/islands/coast-avatar.webp" alt="" />@{primaryHandle}
+        <IslandAvatar seed={primaryHandle} size={22} />@{primaryHandle}
       </a>
       <a href="/#blogs" data-route-transition="none">{t("查找更多博客", "Find more blogs")}<Icon name="arrow" size={16} /></a>
       <a href="/studio" data-route-transition="none">{t("进入工作台", "Open studio")}<Icon name="pen" size={16} /></a>
@@ -60,7 +60,7 @@ function EntryCard({ entry, locale, saved, toggle, compact }: {
   const label = saved ? t("取消收藏", "Remove bookmark") : t("收藏文章", "Bookmark post");
   return <article className="is-entry">
     <a href={"#read/" + encodeURIComponent(entry.slug)} data-route-transition="none">
-      {!compact && <div className="is-thumb"><img loading="lazy" src={entry.image} alt="" /></div>}
+      {!compact && entry.image && <div className="is-thumb"><img loading="lazy" src={entry.image} alt="" /></div>}
       <div className="is-entry-text">
         <h3>{entry.title}</h3>
         {!compact && <p>{entry.summary}</p>}
@@ -223,8 +223,7 @@ export default function Blog({ initialLanguage, result, primaryHandle }: {
 }) {
   const locale = useLanguage(initialLanguage);
   const { t, lang } = locale;
-  const blog = typeof result === "string" ? null :
-    result.sample && result.handle !== "demo" ? exampleBlogs(lang).find(item => item.handle === result.handle) : result;
+  const blog = typeof result === "string" ? null : result;
   return <div id="top" className="is-shell is-blog" lang={lang}>
     <Header locale={locale}>{blog?.sample && blog.handle === "demo"
       ? <a href="/studio?demo=1" data-route-transition="none">{t("回到工作台","Back to studio")}</a>

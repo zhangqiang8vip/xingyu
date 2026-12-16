@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { useThemeMode } from "@/features/navigation/ThemeToggle";
+import { IslandAvatar } from "./avatar";
 import { Icon, Wordmark } from "./icons";
 import type { Language, Profile } from "./publication";
 import "./islands.css";
@@ -24,7 +25,7 @@ export function useLanguage(initial: Language) {
 export type Locale = ReturnType<typeof useLanguage>;
 
 export function Portrait({ profile }: { profile: Profile }) {
-  return <img className="is-portrait" width="96" height="96" alt="" src={"/images/islands/" + profile.cover + "-avatar.webp"} />;
+  return <IslandAvatar seed={profile.handle || profile.title} size={48} className="is-portrait" />;
 }
 
 function Appearance({ t }: Locale) {
