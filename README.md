@@ -18,16 +18,6 @@
 
 ---
 
-## 25 秒实战演示（多 CLI 探测 → SSE 唤醒 → 三路真并行合流 → 两层知识晋升）
-
-<p align="center">
-  <img src="docs/assets/xingyu-demo.gif" alt="XINGYU War Room & Knowledge Flywheel Live Demo" width="100%" />
-</p>
-
-> 需要发视频平台可直接使用同目录高清版：[xingyu-demo.mp4](docs/assets/xingyu-demo.mp4)（294 KB）。
-
----
-
 ## 为什么做星屿 XINGYU？
 
 今天的 AI 极客与小团队面临三个结构性痛点：
