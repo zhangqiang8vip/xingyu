@@ -41,8 +41,8 @@ export default function Topology({ data, room, maxHeadByRoom, live, t, onDispatc
     <div className="rm-dock-divider" aria-hidden="true" />
 
     {!relays.length ? <div className="rm-dock-empty">
-      <span>{t("暂无在线电脑，本地运行", "No workstation online — run")}</span>
-      <code>xingyu relay up</code>
+      <span>{t("暂无在线设备，本地运行", "No device online — run")}</span>
+      <code>xingyu up</code>
     </div> : <div className="rm-dock-nodes">
       {relays.map(node => {
         const entries = Object.entries(node.rooms_meta ?? {});

@@ -78,7 +78,7 @@ export default function Health(props: StudioProps) {
             { document_id: allDocs[2]?.id || "margin", title: allDocs[2]?.title || t("页边的空白留给谁", "Margins Left Open"), verify_interval_days: 14, notes: t("关联设计规范已更新", "Linked design spec updated") },
           ]);
           setMisses([
-            { query_text: t("多机 Relay 断网恢复机制", "Multi-node relay reconnect policy"), miss_count: 7, last_seen: new Date(Date.now() - 3600000).toISOString() },
+            { query_text: t("多端协作断网恢复机制", "Multi-device reconnect policy"), miss_count: 7, last_seen: new Date(Date.now() - 3600000).toISOString() },
             { query_text: t("Webhook 签名校验示例", "Webhook HMAC verification example"), miss_count: 5, last_seen: new Date(Date.now() - 7200000).toISOString() },
             { query_text: t("文档组件注册表 schema", "Component registry JSON schema"), miss_count: 3, last_seen: new Date(Date.now() - 86400000).toISOString() },
           ]);
@@ -184,7 +184,7 @@ export default function Health(props: StudioProps) {
   return <div className="st-stack">
     <div className="rm-metrics">
       <div className="rm-metric">
-        <small>{t("代码漂移文档", "Drifted docs")}</small>
+        <small>{t("待同步文档", "Docs needing sync")}</small>
         <strong>{loading ? "—" : summary.drifted_docs}</strong>
         <span>{t("关联源码已变动", "Linked code changed")}</span>
       </div>
@@ -194,12 +194,12 @@ export default function Health(props: StudioProps) {
         <span>{t("超出复核周期", "Past review interval")}</span>
       </div>
       <div className="rm-metric">
-        <small>{t("未闭环提案 / 冲突", "Proposals & conflicts")}</small>
+        <small>{t("待处理提案 / 冲突", "Proposals & conflicts")}</small>
         <strong>{loading ? "—" : summary.open_proposals + summary.open_conflicts}</strong>
         <span>{t("可前往审阅台处理", "Handle in Reviews")}</span>
       </div>
       <div className="rm-metric">
-        <small>{t("高频搜索盲区", "Search misses")}</small>
+        <small>{t("搜索盲区", "Search misses")}</small>
         <strong>{loading ? "—" : misses.length}</strong>
         <span>{t("未命中任何文档的提问", "Zero-hit queries")}</span>
       </div>
@@ -209,9 +209,9 @@ export default function Health(props: StudioProps) {
 
     <Tabs
       labels={{
-        overview: t("漂移与过期巡检", "Drift & freshness"),
-        relations: t("文档关系图谱", "Knowledge relations"),
-        misses: t("搜索盲区洞察", "Search misses"),
+        overview: t("变更与过期巡检", "Sync & freshness"),
+        relations: t("文档关联图谱", "Knowledge relations"),
+        misses: t("搜索盲区", "Search misses"),
       }}
       active={tab}
       select={setTab}
@@ -220,7 +220,7 @@ export default function Health(props: StudioProps) {
     {tab === "overview" && <div className="rm-grid">
       <section className="st-panel st-stack">
         <div className="rm-between">
-          <h2 className="st-title">{t("代码漂移告警", "Code-drifted documents")}</h2>
+          <h2 className="st-title">{t("文档变更提醒", "Docs needing sync")}</h2>
           <a className="st-muted" href={studioUrl("reviews", demo)} data-route-transition="none">{t("前往审阅台 →", "Open reviews →")}</a>
         </div>
         {!health?.drifted_docs?.length ? <p className="st-muted">{t("所有文档与代码库保持同步。", "All documents are aligned with code.")}</p> :

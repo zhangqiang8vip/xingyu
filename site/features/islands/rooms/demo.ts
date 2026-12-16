@@ -15,24 +15,24 @@ export function demoRoomSnapshot(lang: Language, room: string): Snapshot {
       status: "open",
       from_agent: "codex",
       body: zh
-        ? `## [NEED_DECISION] 多租户幂等键（idempotency_key）作用域设计
+        ? `## 多租户幂等键（idempotency_key）作用域设计
 
-在并发写入 \`POST /api/v1/documents\` 与 MCP \`document_patch\` 时，客户端可能因弱网超时触发自动重试。目前需要拍板 \`idempotency_key\` 的唯一约束粒度：
+在并发写入 \`POST /api/v1/documents\` 与 MCP \`document_patch\` 时，客户端可能因弱网超时触发自动重试。目前需要确认 \`idempotency_key\` 的唯一约束粒度：
 
 ### 方案对比
 
 | 维度 | 方案 A：按 \`tenant_id\` 隔离（推荐） | 方案 B：按 \`space_id\` 隔离 |
 | --- | --- | --- |
 | 唯一索引 | \`(tenant_id, idempotency_key)\` | \`(tenant_id, space_id, idempotency_key)\` |
-| 跨空间误重试防护 | ✅ 彻底杜绝同一请求被误投递到两个空间 | ❌ 若调用方切换空间重放会创建重复文档 |
+| 跨空间误重试防护 | 彻底杜绝同一请求被误投递到两个空间 | 若调用方切换空间重放会创建重复文档 |
 | RLS 与清理代价 | 单表分区索引，TTL 24h 清理极快 | 需额外维护 \`space_id\` 组合索引 |
 
 ### 影响范围
 - 涉及迁移：\`engine/migrations/0042_idempotency_keys.sql\`
 - 涉及中间件：\`engine/internal/httpapi/middleware.go\`
 
-**Codex 建议**：选择 **方案 A（按 tenant 隔离）**，与现有 PG18 RLS 租户隔离模型完全一致，零额外心智负担。请拍板确认后我立即落盘迁移并补齐并发回归测试。`
-        : `## [NEED_DECISION] Multi-Tenant Idempotency Key Scope
+**建议**：选择 **方案 A（按 tenant 隔离）**，与现有租户隔离模型完全一致。确认后我立即落盘迁移并补齐并发回归测试。`
+        : `## Multi-Tenant Idempotency Key Scope
 
 Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`document_patch\` need deterministic deduplication:
 
@@ -41,10 +41,10 @@ Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`docum
 | Unique Index | \`(tenant_id, idempotency_key)\` | \`(tenant_id, space_id, idempotency_key)\` |
 | Cross-space replay guard | Prevents duplicate creation across spaces | Allows duplicates if space changes |
 
-**Recommendation**: Choose **Option A** to align with PG18 tenant RLS. Confirm to proceed with migration & concurrency tests.`,
+**Recommendation**: Choose **Option A** to align with tenant isolation. Confirm to proceed with migration & concurrency tests.`,
       at: ago(8),
       session: "adr-idempotency",
-      model: "gpt-5.3-codex",
+      session_title: zh ? "多租户幂等键作用域确认" : "Multi-tenant idempotency key scope",
     },
     {
       id: "rm-msg-2",
@@ -56,12 +56,11 @@ Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`docum
       target_node: "win-dev-01",
       claimed_by_node: "win-dev-01",
       body: zh
-        ? "补齐 Studio 作战室视图与知识健康检查面板，并在 3087 端口完成集成验证。"
-        : "Complete the Studio War Room view and Knowledge Health dashboard, then verify on port 3087.",
+        ? "补齐多端协作页面与知识健康检查面板，并在本地完成集成验证。"
+        : "Complete the multi-device collaboration view and Knowledge Health dashboard, then verify locally.",
       at: ago(19),
       session: "studio-3087",
-      session_title: zh ? "Studio 作战室前端落地" : "Studio War Room UI",
-      model: "claude-opus",
+      session_title: zh ? "多端协作前端落地" : "Collaboration UI rollout",
     },
     {
       id: "rm-msg-3",
@@ -70,12 +69,11 @@ Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`docum
       status: "done",
       from_agent: "gemini",
       body: zh
-        ? "已完成 /api/v1/war-room/overview 与 /api/v1/documents/{id}/relations 接口契约对齐，零新增破坏性变更。"
-        : "Aligned /api/v1/war-room/overview and /api/v1/documents/{id}/relations contracts with zero breaking changes.",
+        ? "已完成协作总览与文档关联接口契约对齐，无破坏性变更。"
+        : "Aligned collaboration overview and document relation contracts with zero breaking changes.",
       at: ago(34),
       session: "studio-3087",
       git_commit: "6a3167d",
-      model: "gemini-4",
     },
     {
       id: "rm-msg-4",
@@ -85,10 +83,11 @@ Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`docum
       from_agent: "human",
       to_agent: "claude",
       body: zh
-        ? "决策：所有原生 Agent 均在独立 worktree 执行写入，通过 room_lease 锁住文件归属，杜绝覆盖主分支。"
-        : "Decision: Run all native agents in isolated worktrees and guard file ownership via room_lease.",
+        ? "所有本地 AI 工具均在独立工作区执行写入，并通过文件锁明确归属，避免覆盖主分支。"
+        : "Run all local AI tools in isolated workspaces and guard file ownership via file locks.",
       at: ago(65),
-      session: "war-room-policy",
+      session: "collab-policy",
+      session_title: zh ? "并行写入防冲突规范" : "Parallel write safety policy",
       git_commit: "9282f55",
     },
     {
@@ -130,8 +129,8 @@ Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`docum
           xingyu: {
             branch: "feat/studio-3087", head_sha: "6a3167d", dirty_files: 3, head_ts: Math.floor(now / 1000),
             sessions: [
-              { agent: "claude", id: "sess-claude-01", title: "[XY:xingyu/studio-3087] Studio 作战室前端落地", xy_tagged: true, updated_at: ago(5) },
-              { agent: "codex", id: "sess-codex-02", title: "[XY:xingyu/adr-idempotency] 多租户幂等键评审", xy_tagged: true, updated_at: ago(11) },
+              { agent: "claude", id: "sess-claude-01", title: "多端协作前端落地", xy_tagged: true, updated_at: ago(5) },
+              { agent: "codex", id: "sess-codex-02", title: "多租户幂等键评审", xy_tagged: true, updated_at: ago(11) },
             ],
           },
           "docs-site": { branch: "main", head_sha: "bb91d0b", dirty_files: 0, head_ts: Math.floor(now / 1000), sessions: [] },
@@ -157,7 +156,7 @@ Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`docum
         holder_agent: "antigravity",
         room: "xingyu",
         expires_at: inMins(24),
-        note: zh ? "补齐作战室视图与实时时间线" : "Completing War Room view and timeline",
+        note: zh ? "完善多端协作视图与实时时间线" : "Polishing collaboration view and live timeline",
       },
       {
         resource_key: "engine/internal/httpapi/rooms.go",

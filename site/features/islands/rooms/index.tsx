@@ -209,6 +209,7 @@ export default function Rooms(props: StudioProps) {
   const [stage, setStage] = useState<"lanes" | "timeline" | "decisions">("lanes");
   const [kindFilter, setKindFilter] = useState("all");
   const [visibleCount, setVisibleCount] = useState(10);
+  const [showRail, setShowRail] = useState(true);
   const [compose, setCompose] = useState<Compose>();
   const [readingAdr, setReadingAdr] = useState<AdrItem>();
   const dismissedIds = useRef<Set<string>>(new Set());
@@ -241,13 +242,6 @@ export default function Rooms(props: StudioProps) {
   const failure = demo ? "" : liveState.failure;
   const liveConnected = demo ? true : liveState.live;
   const refresh = demo ? () => setDemoState(demoRoomSnapshot(lang, room)) : liveState.refresh;
-
-  // Auto-pop Decision Drawer when a new un-dismissed [NEED_DECISION] arrives while user is in the War Room
-  useEffect(() => {
-    if (!data?.pending_decisions.length || compose || readingAdr) return;
-    const next = data.pending_decisions.find(q => !dismissedIds.current.has(q.id));
-    if (next) setReadingAdr({ ...next, pending: true });
-  }, [data?.pending_decisions, compose, readingAdr]);
 
   const kindLabel = (kind: string) => ({
     dispatch: t("派单", "Dispatch"),
@@ -420,13 +414,16 @@ export default function Rooms(props: StudioProps) {
           <button className="is-icon" type="button" onClick={refresh} title={t("刷新", "Refresh")} aria-label={t("刷新", "Refresh")}>
             <Icon name="clock" size={17} />
           </button>
+          <button className="st-btn" type="button" onClick={() => setShowRail(v => !v)}>
+            {showRail ? t("隐藏护栏", "Hide rail") : t("护栏", "Rail")}
+          </button>
           <button className="st-btn" type="button" disabled={!data?.can_post}
             onClick={() => setCompose({ kind: "decision", room })}>
             {t("记录决策", "Post ADR")}
           </button>
           <button className="st-btn st-primary" type="button" disabled={!data?.can_post}
             onClick={() => setCompose({ kind: "dispatch", room })}>
-            <Icon name="send" size={15} />{t("派发任务", "Dispatch")}
+            <Icon name="send" size={15} />{t("指派任务", "Assign")}
           </button>
         </div>
       </div>
@@ -450,19 +447,32 @@ export default function Rooms(props: StudioProps) {
       }
     />}
 
-    {/* 4. Main Tactical Stage + Right Guardrail Rail */}
-    <div className="rm-grid">
+    {/* Calm Attention Strip for Pending Decisions */}
+    {data && data.pending_decisions.length > 0 && <section className="rm-notice" role="region" aria-label={t("待确认提醒", "Pending review")}
+      style={{ background: "color-mix(in srgb, #ec9926 11%, var(--paper))", border: "1px solid color-mix(in srgb, #ec9926 32%, var(--rule))", color: "var(--tone)" }}>
+      <div className="rm-tags" style={{ gap: 8 }}>
+        <span className="rm-tag rm-tag-warn">{data.pending_decisions.length} {t("项待确认", "pending")}</span>
+        <strong style={{ fontSize: 13.5 }}>{summarizeMarkdown(data.pending_decisions[0].body).heading || data.pending_decisions[0].body.slice(0, 60)}</strong>
+      </div>
+      <button type="button" className="st-btn st-primary" style={{ minHeight: 32, padding: "4px 12px", fontSize: 12.5 }}
+        onClick={() => setReadingAdr({ ...data.pending_decisions[0], pending: true })}>
+        {t("查看方案并确认", "Review & decide")}
+      </button>
+    </section>}
+
+    {/* 3. Main Tactical Stage + Collapsible Right Guardrail Rail */}
+    <div className="rm-grid" style={showRail ? undefined : { gridTemplateColumns: "minmax(0, 1fr)" }}>
       <section className="st-panel st-stack">
         <div className="rm-between rm-tabs">
           <div className="rm-tags">
             <button type="button" className="rm-pill" aria-pressed={stage === "lanes"} onClick={() => setStage("lanes")}>
-              {t("会话泳道", "Session lanes")} ({lanes.length})
+              {t("会话泳道", "Sessions")} ({lanes.length})
             </button>
             <button type="button" className="rm-pill" aria-pressed={stage === "timeline"} onClick={() => setStage("timeline")}>
-              {t("实时黑板流", "Blackboard")} ({data?.messages.length ?? 0})
+              {t("全部动态", "Activity")} ({data?.messages.length ?? 0})
             </button>
             <button type="button" className="rm-pill" aria-pressed={stage === "decisions"} onClick={() => setStage("decisions")}>
-              {t("ADR 决策与飞轮", "ADR & Flywheel")} ({(data?.pending_decisions.length ?? 0) + (data?.recent_decisions.length ?? 0)})
+              {t("关键决策", "Decisions")} ({(data?.pending_decisions.length ?? 0) + (data?.recent_decisions.length ?? 0)})
             </button>
           </div>
           {stage === "timeline" && <select className="st-field" style={{ width: 160, paddingBlock: 7 }} value={kindFilter} onChange={e => setKindFilter(e.target.value)} aria-label={t("按消息类型筛选", "Filter by kind")}>
@@ -628,7 +638,7 @@ export default function Rooms(props: StudioProps) {
       </section>
 
       {/* Right Guardrail Column */}
-      <div className="st-stack">
+      {showRail && <div className="st-stack">
         {/* Pending Decisions (only shown when non-empty to keep layout clean) */}
         {!!data?.pending_decisions.length && <section className="st-panel st-stack">
           <div className="rm-between">
@@ -702,7 +712,7 @@ export default function Rooms(props: StudioProps) {
               </div>)}
           </div>
         </section>
-      </div>
+      </div>}
     </div>
 
     {compose && data && <Composer compose={compose} data={data} t={t} offline={offline} demo={demo}

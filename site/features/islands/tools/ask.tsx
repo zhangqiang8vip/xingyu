@@ -35,7 +35,7 @@ type ArtifactItem = { id: string; slug: string; title: string; version: number; 
 
 function ArtifactsPanel({ demo, locale: { t } }: StudioProps) {
   const [items, setItems] = useState<ArtifactItem[]>(() => demo ? [
-    { id: "art-demo-1", slug: "architecture-map", title: t("星屿多 Agent 协作架构图", "Xingyu Multi-Agent Architecture"), version: 1, fallback_markdown: t("基于 MCP 黑板与 Worktree 租约的跨客户端协作拓扑。", "Cross-client topology backed by MCP blackboard & worktree leases.") },
+    { id: "art-demo-1", slug: "architecture-map", title: t("星屿多端协作架构图", "Xingyu Multi-Device Collaboration Architecture"), version: 1, fallback_markdown: t("基于统一协作协议与文件锁的跨电脑、多工具协同架构。", "Cross-device collaboration topology backed by shared sessions and file locks.") },
   ] : []);
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");

@@ -57,7 +57,7 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
           </div>
         </a>)}
       </div> : <div className="is-empty" style={{ padding: "36px 0", color: "var(--faint)" }}>
-        {t("公开博客正在连接引擎，或暂未发布公开文章。登录工作台发布第一篇公开文章。", "No public blog posts available yet. Sign in to Studio to publish.")}
+        {t("暂未发布公开文章。登录工作台即可写下并发布第一篇。", "No public posts yet. Sign in to Studio to publish your first article.")}
       </div>}
     </div>
   </section>;
@@ -66,18 +66,18 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
 function Features({ t }: Locale) {
   const [selected, select] = useState(0);
   const choices = [
-    { icon: "compass", image: "war-room", label: t("多 Agent 作战室与文件租约", "Multi-Agent War Room & file leases"),
-      text: t("让多台电脑上的 Claude、Codex、Gemini、Cursor 在各自原生终端并行协作，实时监控 Git 新鲜度、文件硬锁与 [NEED_DECISION] 拍板流。", "Coordinate Claude, Codex, Gemini, and Cursor across workstations with Git freshness guards, file leases, and live ADR decisions.") },
-    { icon: "layers", image: "notebook", label: t("主权知识空间与关系图谱", "Sovereign spaces & knowledge graph"),
-      text: t("按项目建空间，内置版本回滚、文档语义关联、代码漂移雷达与搜索盲区洞察，让知识库随代码自动演进。", "Organize project knowledge with version history, semantic relations, code-drift radar, and search-miss analytics.") },
-    { icon: "stars", image: "window", label: t("AI 问答、主权记忆与 MCP 协议", "Ask AI, sovereign memory & MCP"),
-      text: t("原生提供 Streamable HTTP MCP 协议、OAuth 2.1 / PAT 鉴权、跨模型共享记忆、Artifacts 产出物与 HMAC Webhook。", "Standard Streamable HTTP MCP with OAuth 2.1 / PAT auth, cross-model memories, versioned Artifacts, and signed webhooks.") },
-    { icon: "globe", image: "town", label: t("多租户独立博客与开放协议", "Independent blogs & open protocols"),
+    { icon: "compass", image: "war-room", label: t("多端协作与文件防冲突", "Multi-device collaboration & file locks"),
+      text: t("让多台电脑上的 Claude、Codex、Gemini、Cursor 在各自终端并行协作，实时同步代码版本、自动锁定编辑文件，重要决策随时由你确认。", "Coordinate Claude, Codex, Gemini, and Cursor across your computers with live Git sync, automatic file locking, and clear decision checkpoints.") },
+    { icon: "layers", image: "notebook", label: t("项目知识库与关系图谱", "Project spaces & knowledge graph"),
+      text: t("按项目组织文档，内置历史版本回滚、文档关联、代码变更提醒与搜索盲区分析，让文档随代码一起演进。", "Organize project knowledge with version history, semantic relations, code-drift alerts, and search-miss analytics.") },
+    { icon: "stars", image: "window", label: t("AI 问答、共享记忆与 MCP 接入", "Ask AI, shared memory & MCP"),
+      text: t("原生提供标准 MCP 协议、OAuth 2.1 与个人令牌授权，支持跨工具共享记忆、产出物管理与事件回调。", "Standard Streamable HTTP MCP with OAuth 2.1 / PAT auth, cross-tool memories, versioned artifacts, and signed webhooks.") },
+    { icon: "globe", image: "town", label: t("独立博客与开放订阅", "Independent blogs & open feeds"),
       text: t("Markdown 排好图文、代码、公式与 Mermaid，一键安全脱敏发布公开快照，原生支持 RSS、JSON Feed、llms.txt 与 Fediverse。", "Publish sanitized Markdown snapshots with code, math, and Mermaid, backed by RSS, JSON Feed, llms.txt, and ActivityPub.") },
   ] as const;
   return <section id="features" className="is-features is-wrap">
     <div>
-      <h2>{t("从第一笔到发布", "From War Room to publication")}</h2>
+      <h2>{t("从协作到发布", "From collaboration to publication")}</h2>
       {choices.map(({ icon, label, text }, i) => <div key={icon} className="is-choice">
         <button type="button" aria-expanded={selected === i} aria-controls={"idea-" + i} onClick={() => select(i)}>
           <Icon name={icon} size={21} />{label}<Icon name="down" size={16} />
@@ -93,8 +93,8 @@ function Questions({ t }: Locale) {
   const questions = [
     [t("笔记会自动出现在博客上吗？", "Are notes automatically published?"),
       t("不会。空间里的草稿和博客里的公开文章分开保存，发布前还会自动扫描敏感密钥与内网地址。", "No. Drafts and public snapshots are strictly isolated, with automated secret & internal-IP scanning before publishing.")],
-    [t("多台电脑上的原生 CLI 如何防撞车？", "How do multiple workstations avoid collisions?"),
-      t("通过本地 Relay 心跳上报 Git 新鲜度与已有会话，结合隔离 git worktree 与 PreToolUse 文件硬锁，彻底避免盲抢与互相覆盖。", "Local relays report Git freshness and active CLI sessions, combining isolated git worktrees with PreToolUse file lease hooks.")],
+    [t("多台电脑上的 AI 工具同时改代码会冲突吗？", "How do multiple computers avoid code conflicts?"),
+      t("不会。本地同步服务会自动上报每台机器的代码版本与活跃会话，配合独立工作区和编辑前文件锁校验，避免互相覆盖。", "Local sync services report Git freshness and active sessions, combining isolated workspaces with automatic file-lock checks before edits.")],
     [t("在哪里连接 AI 助手？", "How do I connect my AI assistant?"),
       t("登录工作台后打开「AI 与 MCP」，复制标准 MCP HTTP 端点并通过 OAuth 2.1 或个人令牌授权即可。", "Sign in to Studio, open AI & MCP, copy the MCP HTTP endpoint, and authorize via OAuth 2.1 or a personal token.")],
   ];
@@ -119,11 +119,11 @@ export default function Landing({ publication, initialLanguage }: { publication:
               <path d="M1 14Q64-3 183 4Q204 5 219 11Q149 4 73 11Q18 14 1 16Z" fill="currentColor" />
             </svg>
           </em>{t("。", ".")}</h1>
-          <p>{t("AI 原生主权知识操作系统与多 Agent 作战室，", "AI-native sovereign knowledge OS & Multi-Agent War Room,")}
-            <br />{t("连接你的本地原生 CLI、知识图谱与独立博客。", "uniting your native CLIs, knowledge graph, and independent blog.")}</p>
+          <p>{t("AI 原生知识空间与多端协作台，", "An AI-native knowledge space & multi-device collaboration hub,")}
+            <br />{t("连接本地 AI 工具、项目文档与独立博客。", "uniting your local AI tools, project docs, and independent blog.")}</p>
           <div className="is-actions">
             <a className="is-btn is-primary" href="/studio" data-route-transition="none">{t("进入工作台", "Open Studio")}<Icon name="arrow" size={19} /></a>
-            <a className="is-btn" href="/studio?view=rooms" data-route-transition="none"><Icon name="compass" size={19} />{t("多 Agent 作战室", "War Room")}</a>
+            <a className="is-btn" href="/studio?view=rooms" data-route-transition="none"><Icon name="compass" size={19} />{t("多端协作", "Collaboration")}</a>
             {publication && <a className="is-btn" href={blogUrl(publication)} data-route-transition="none"><Icon name="globe" size={19} />{t("公开博客", "Live Blog")}</a>}
           </div>
         </div>
