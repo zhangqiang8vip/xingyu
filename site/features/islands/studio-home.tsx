@@ -67,6 +67,9 @@ export default function Home(props: StudioProps) {
         <a className="st-ask-link" href={studioUrl("ask",demo)} data-route-transition="none">
           <Icon name="stars" size={20} />{t("向知识库提问","Ask your library")}<Icon name="arrow" size={16} />
         </a>
+        <a className="st-ask-link" style={{ marginTop: 10 }} href={studioUrl("rooms",demo)} data-route-transition="none">
+          <Icon name="compass" size={20} />{t("多 Agent 作战室","Multi-Agent War Room")}<Icon name="arrow" size={16} />
+        </a>
       </section>
     </div>
     <div className="st-home-title"><h2 className="st-title">{t("从模板开始","Start with a template")}</h2>

@@ -15,6 +15,8 @@ const Tools = lazy(() => import("./tools"));
 const Search = lazy(() => import("./studio-search"));
 const Templates = lazy(() => import("./studio-templates"));
 const Reviews = lazy(() => import("./studio-reviews"));
+const Rooms = lazy(() => import("./rooms"));
+const Health = lazy(() => import("./studio-health"));
 const subscribe = () => () => {};
 
 function Content(props: StudioProps) {
@@ -22,6 +24,8 @@ function Content(props: StudioProps) {
   if (view === "library" || view === "editor" || view === "publish") return <Writing {...props} />;
   if (view === "settings" || view === "notifications" || view === "team") return <Community {...props} />;
   if (view === "assets" || view === "ask" || view === "connections") return <Tools {...props} />;
+  if (view === "rooms") return <Rooms {...props} />;
+  if (view === "health") return <Health {...props} />;
   if (view === "templates") return <Templates {...props} />;
   if (view === "search") return <Search {...props} />;
   if (view === "reviews") return <Reviews {...props} />;

@@ -143,12 +143,119 @@ function Logs({ demo, locale }: StudioProps) {
   </section>;
 }
 
+type CatalogItem = { name?: string; type?: string; title?: string; category?: string; description?: string };
+type WebhookEntry = { id: string; name: string; target_url: string; events: string[] };
+
+const WEBHOOK_EVENTS = [
+  "document.created",
+  "document.updated",
+  "publication.published",
+  "proposal.created",
+  "room.message_posted",
+] as const;
+
+function WebhooksPanel({ demo, locale: { t } }: StudioProps) {
+  const [items, setItems] = useState<WebhookEntry[]>(() => demo ? [
+    { id: "wh-demo-1", name: t("飞书 / Slack 变更通知", "Team chat release hook"), target_url: "https://hooks.example.com/xingyu", events: ["publication.published", "proposal.created"] },
+  ] : []);
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [selected, setSelected] = useState<string[]>(["document.updated", "publication.published"]);
+  const [secret, setSecret] = useState("");
+  const action = useAction();
+
+  function toggleEvent(ev: string) {
+    setSelected(prev => prev.includes(ev) ? prev.filter(x => x !== ev) : [...prev, ev]);
+  }
+
+  function create() {
+    if (!name.trim() || !url.trim() || !selected.length || action.busy) return;
+    void action.run(async () => {
+      if (demo) {
+        const id = crypto.randomUUID();
+        setItems(prev => [{ id, name: name.trim(), target_url: url.trim(), events: selected }, ...prev]);
+        setSecret("whsec_demo_" + id.slice(0, 12));
+      } else {
+        const res = await request<{ id: string; signing_secret: string }>("/api/v1/webhooks", {
+          method: "POST",
+          body: JSON.stringify({ name: name.trim(), target_url: url.trim(), subscribed_events: selected }),
+        });
+        setItems(prev => [{ id: res.id, name: name.trim(), target_url: url.trim(), events: selected }, ...prev]);
+        setSecret(res.signing_secret);
+      }
+      setName("");
+      setUrl("");
+      return t("Webhook 已创建。", "Webhook created.");
+    });
+  }
+
+  return <section className="st-panel st-stack">
+    <h2 className="st-title">{t("事件 Webhook 订阅", "Webhook subscriptions")}</h2>
+    <p className="st-muted">{t("文档更新、博客发布或作战室新消息触发时，向你的自动化服务发送带 HMAC 签名的 HTTP 推送。", "Deliver HMAC-signed HTTP callbacks whenever documents update, posts publish, or War Room events arrive.")}</p>
+    <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); create(); }}>
+      <div className="xt-pair">
+        <label>{t("名称", "Name")}<input className="st-field" required value={name} onChange={e => setName(e.target.value)} placeholder={t("例如，部署触发器", "e.g. Deploy trigger")} /></label>
+        <label>{t("目标 URL", "Target URL")}<input className="st-field" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder="https://example.com/webhook" /></label>
+      </div>
+      <div className="st-row">
+        {WEBHOOK_EVENTS.map(ev => <label key={ev} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+          <input type="checkbox" checked={selected.includes(ev)} onChange={() => toggleEvent(ev)} />{ev}
+        </label>)}
+      </div>
+      <button type="submit" className="st-btn st-primary" disabled={!name.trim() || !url.trim() || !selected.length || action.busy}>
+        <Icon name="plus" size={16} />{t("创建 Webhook", "Create webhook")}
+      </button>
+    </form>
+    {secret && <div className="xt-box st-stack" role="status">
+      <strong>{t("签名密钥（仅显示一次）：", "Signing secret (shown once):")}</strong>
+      <code>{secret}</code>
+      <div className="st-row"><Copy value={secret} t={t} /><button type="button" className="st-btn" onClick={() => setSecret("")}>{t("隐藏", "Hide")}</button></div>
+    </div>}
+    {action.feedback}
+    {items.map(item => <div className="xt-line" key={item.id}>
+      <div><strong>{item.name}</strong><p>{item.target_url} · {item.events.join(", ")}</p></div>
+      <span className="xt-chip">{t("已启用", "Active")}</span>
+    </div>)}
+  </section>;
+}
+
+function ComponentsCatalog({ demo, locale: { t } }: StudioProps) {
+  const list = useList<CatalogItem>(demo, "catalog/components", "components", [
+    { name: "callout", category: "editorial", description: t("提示与警示块（info / tip / warning）", "Callout block (info / tip / warning)") },
+    { name: "mermaid", category: "diagram", description: t("流程图、时序图与架构图", "Mermaid flowcharts, sequence & architecture diagrams") },
+    { name: "katex", category: "math", description: t("行内与块级数学公式渲染", "Inline and block LaTeX math rendering") },
+    { name: "code-tabs", category: "code", description: t("多语言代码切换卡片", "Multi-language tabbed code showcase") },
+    { name: "adr-card", category: "engineering", description: t("架构决策记录（ADR）状态卡片", "Architecture Decision Record status block") },
+    { name: "embed-doc", category: "knowledge", description: t("跨空间文档实时引用嵌入", "Live cross-space document embed") },
+  ]);
+  return <section className="st-panel st-stack">
+    <div className="xt-between">
+      <h2 className="st-title">{t("文档组件目录", "Document component catalog")}</h2>
+      <span className="xt-chip">{list.items.length} {t("个组件", "blocks")}</span>
+    </div>
+    <p className="st-muted">{t("引擎内置与注册表扩展的富文档块协议，可供编辑器与 AI Agent 统一生成和校验。", "Built-in and registry document blocks shared across the editor and MCP agents.")}</p>
+    <Status t={t} list={list} empty={t("暂无已注册组件。", "No components registered.")} />
+    {list.items.map((item, i) => <div className="xt-line" key={item.name || item.type || i}>
+      <div>
+        <strong>{item.title || item.name || item.type}</strong>
+        {item.description && <p>{item.description}</p>}
+      </div>
+      {item.category && <span className="xt-chip">{item.category}</span>}
+    </div>)}
+  </section>;
+}
+
 export function Connections(props: StudioProps) {
   const { locale: { t }, user, demo } = props;
   const admin = user.role === "admin";
   const [tab, select] = useState("pat");
   const endpoint = useSyncExternalStore(listen, () => window.location.origin + "/mcp", () => "/mcp");
-  const labels = { pat: t("个人令牌", "Tokens"), ...(admin ? { oauth: "OAuth", log: t("活动", "Activity"), model: t("问答配置", "Model settings") } : {}) };
+  const labels = {
+    pat: t("个人令牌", "Tokens"),
+    webhooks: "Webhooks",
+    catalog: t("文档组件", "Components"),
+    ...(admin ? { oauth: "OAuth", log: t("活动", "Activity"), model: t("问答配置", "Model settings") } : {}),
+  };
   return <div className="st-stack">
     <section className="st-panel st-stack xt-endpoint">
       <h2 className="st-title"><Icon name="link" size={22} />{t("连接你的 AI 助手", "Connect your AI assistant")}</h2>
@@ -157,6 +264,8 @@ export function Connections(props: StudioProps) {
     </section>
     <Tabs labels={labels} active={tab} select={select} />
     {(tab === "pat" || demo) && <div hidden={tab !== "pat"}><PersonalTokens {...props} /></div>}
+    {(tab === "webhooks" || demo) && <div hidden={tab !== "webhooks"}><WebhooksPanel {...props} /></div>}
+    {tab === "catalog" && <ComponentsCatalog {...props} />}
     {admin && (tab === "oauth" || demo) && <div hidden={tab !== "oauth"}><OAuth {...props} /></div>}
     {admin && tab === "log" && <Logs {...props} />}
     {admin && (tab === "model" || demo) && <div hidden={tab !== "model"}><ModelSettings demo={demo} locale={props.locale} /></div>}

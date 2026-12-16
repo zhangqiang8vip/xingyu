@@ -6,10 +6,10 @@ export type Compose = { kind:Post["kind"]; question?:Question; room?:string };
 
 type Props = {
   compose:Compose; data:Snapshot; t:Translate; close:()=>void;
-  sent:(room:string,warning?:string)=>void; offline:boolean;
+  sent:(room:string,warning?:string)=>void; offline:boolean; demo?:boolean;
 };
 
-export default function Composer({compose, data, t, close, sent, offline}: Props) {
+export default function Composer({compose, data, t, close, sent, offline, demo}: Props) {
   const {question}=compose;
   const dispatch=compose.kind==="dispatch";
   const [room,setRoom]=useState(question?.room || compose.room || data.room || data.rooms[0] || "");
@@ -50,7 +50,7 @@ export default function Composer({compose, data, t, close, sent, offline}: Props
         ...(dispatch ? {target_node:node,to_agent:agent,session_title:title.trim() || undefined,confirm_stale:stale} : {}),
         ...(question ? { reply_to_id:question.id, to_agent:question.from_agent } : {}),
       };
-      const result=await postMessage(post);
+      const result = demo ? { message_id: crypto.randomUUID(), warning: undefined } : await postMessage(post);
       sent(post.room,result.warning);
     } catch(e) {
       const message=e instanceof Error ? e.message : String(e);

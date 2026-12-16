@@ -11,8 +11,10 @@ const items = [
   ["assets", "image", "素材与导入", "Media & import"],
   ["publish", "send", "博客发布", "Publishing"],
   ["reviews", "chat", "评论与审阅", "Reviews"],
+  ["rooms", "compass", "作战室", "War Room"],
   ["team", "users", "团队协作", "Team"],
   ["ask", "stars", "AI 问答", "Ask AI"],
+  ["health", "layers", "知识健康", "Health & Graph"],
   ["connections", "link", "AI 与 MCP", "AI & MCP"],
   ["settings", "tune", "设置", "Settings"],
 ] as const;
@@ -69,9 +71,9 @@ export function Sidebar(props: StudioProps & { close: () => void }) {
     <nav aria-label={t("创作导航","Studio navigation")}>
       {items.slice(0,4).map(link)}
       <div>{t("发布与协作", "Publish & collaborate")}</div>
-      {items.slice(4,7).map(link)}
+      {items.slice(4,8).map(link)}
       <div>{t("工具与管理", "Tools & settings")}</div>
-      {items.slice(7).map(link)}
+      {items.slice(8).map(link)}
     </nav>
     <ProfileMenu {...props} />
   </aside>;
