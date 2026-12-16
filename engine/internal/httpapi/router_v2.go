@@ -200,7 +200,7 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
 			return
 		}
-		st, err := r.svc.Doc.TransitionLifecycle(req.Context(), pc, id, "withdraw")
+		st, err := r.svc.Doc.TransitionLifecycle(req.Context(), pc, id, "trash")
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return

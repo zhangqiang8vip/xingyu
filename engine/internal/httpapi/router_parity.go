@@ -1,0 +1,1198 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/security"
+)
+
+func randomHexToken(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (r *Router) recordMCPActivity(ctx context.Context, pc *domain.PrincipalContext, method, toolName string, statusCode, durationMs int) {
+	if r.svc.AdminPool == nil || pc == nil {
+		return
+	}
+	_, _ = r.svc.AdminPool.Exec(ctx, `
+		INSERT INTO mcp_activity_logs (id, tenant_id, actor_id, client_label, method, tool_name, status_code, duration_ms)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	`, domain.NewID(), pc.TenantID, pc.ActorID, pc.ActorType, method, toolName, statusCode, durationMs)
+}
+
+func (r *Router) registerParityRoutes() {
+	// ============================================================
+	// 1. OAuth 2.1 DCR + Authorize Consent + Revoke + Clients + MCP Activity
+	// ============================================================
+	r.mux.HandleFunc("POST /oauth/register", func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			ClientName   string   `json:"client_name"`
+			RedirectURIs []string `json:"redirect_uris"`
+			Scope        string   `json:"scope"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		if strings.TrimSpace(in.ClientName) == "" {
+			in.ClientName = "MCP Client"
+		}
+		var tenantID uuid.UUID
+		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		clientID := "xy_client_" + randomHexToken(12)
+		scopes := strings.Fields(in.Scope)
+		if len(scopes) == 0 {
+			scopes = []string{"knowledge:read", "knowledge:write"}
+		}
+		id := domain.NewID()
+		_, err := r.svc.AdminPool.Exec(req.Context(), `
+			INSERT INTO oauth_clients (id, tenant_id, client_id, client_name, redirect_uris, scopes)
+			VALUES ($1, $2, $3, $4, $5, $6)
+		`, id, tenantID, clientID, strings.TrimSpace(in.ClientName), in.RedirectURIs, scopes)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{
+			"id":                         id,
+			"client_id":                  clientID,
+			"client_name":                in.ClientName,
+			"redirect_uris":              in.RedirectURIs,
+			"grant_types":                []string{"authorization_code", "refresh_token"},
+			"response_types":             []string{"code"},
+			"token_endpoint_auth_method": "none",
+		})
+	})
+
+	r.mux.HandleFunc("POST /oauth/authorize/decision", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			ClientID            string   `json:"client_id"`
+			RedirectURI         string   `json:"redirect_uri"`
+			CodeChallenge       string   `json:"code_challenge"`
+			CodeChallengeMethod string   `json:"code_challenge_method"`
+			State               string   `json:"state"`
+			Scopes              []string `json:"scopes"`
+			Decision            string   `json:"decision"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		if in.Decision != "approve" {
+			u, _ := url.Parse(in.RedirectURI)
+			if u != nil && in.RedirectURI != "" {
+				q := u.Query()
+				q.Set("error", "access_denied")
+				if in.State != "" {
+					q.Set("state", in.State)
+				}
+				u.RawQuery = q.Encode()
+				domain.WriteJSON(w, http.StatusOK, map[string]any{"redirect_to": u.String(), "status": "denied"})
+				return
+			}
+			domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "denied"})
+			return
+		}
+		if len(in.Scopes) == 0 {
+			in.Scopes = []string{"knowledge:read", "knowledge:write"}
+		}
+		if in.CodeChallenge == "" {
+			in.CodeChallenge = security.SHA256Hex(randomHexToken(16))
+		}
+		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, in.ClientID, "dcr_compat", in.RedirectURI, in.CodeChallenge, r.svc.PublicBaseURL+"/mcp", in.Scopes, []string{"reader", "writer"}, nil)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		// Ensure client is recorded in oauth_clients for visibility
+		_, _ = r.svc.AdminPool.Exec(req.Context(), `
+			INSERT INTO oauth_clients (id, tenant_id, client_id, client_name, redirect_uris, scopes, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (client_id) DO NOTHING
+		`, domain.NewID(), pc.TenantID, in.ClientID, in.ClientID, []string{in.RedirectURI}, in.Scopes, pc.ActorID)
+
+		redirectTo := ""
+		if u, err := url.Parse(in.RedirectURI); err == nil && in.RedirectURI != "" {
+			q := u.Query()
+			q.Set("code", code)
+			if in.State != "" {
+				q.Set("state", in.State)
+			}
+			u.RawQuery = q.Encode()
+			redirectTo = u.String()
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"status":      "approved",
+			"code":        code,
+			"redirect_to": redirectTo,
+		})
+	}))
+
+	r.mux.HandleFunc("POST /oauth/revoke", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			ClientID string `json:"client_id"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&in)
+		if in.ClientID != "" {
+			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_clients SET revoked_at = NOW() WHERE tenant_id = $1 AND client_id = $2`, pc.TenantID, in.ClientID)
+			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_grants SET revoked_at = NOW() WHERE tenant_id = $1 AND client_id = $2`, pc.TenantID, in.ClientID)
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/oauth/clients", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		type clientRow struct {
+			ID           uuid.UUID  `json:"id"`
+			ClientID     string     `json:"client_id"`
+			ClientName   string     `json:"client_name"`
+			RedirectURIs []string   `json:"redirect_uris"`
+			Scopes       []string   `json:"scopes"`
+			RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+			CreatedAt    time.Time  `json:"created_at"`
+		}
+		var out []clientRow
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `
+				SELECT id, client_id, client_name, redirect_uris, scopes, revoked_at, created_at
+				FROM oauth_clients ORDER BY created_at DESC LIMIT 50
+			`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var c clientRow
+				if rows.Scan(&c.ID, &c.ClientID, &c.ClientName, &c.RedirectURIs, &c.Scopes, &c.RevokedAt, &c.CreatedAt) == nil {
+					out = append(out, c)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"clients": out})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/oauth/clients/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid id", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `UPDATE oauth_clients SET revoked_at = NOW() WHERE id = $1`, id)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/mcp/activity", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		type actRow struct {
+			ID          uuid.UUID `json:"id"`
+			ClientLabel string    `json:"client_label"`
+			Method      string    `json:"method"`
+			ToolName    string    `json:"tool_name"`
+			StatusCode  int       `json:"status_code"`
+			DurationMs  int       `json:"duration_ms"`
+			CreatedAt   time.Time `json:"created_at"`
+		}
+		var out []actRow
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `
+				SELECT id, client_label, method, tool_name, status_code, duration_ms, created_at
+				FROM mcp_activity_logs ORDER BY created_at DESC LIMIT 50
+			`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var a actRow
+				if rows.Scan(&a.ID, &a.ClientLabel, &a.Method, &a.ToolName, &a.StatusCode, &a.DurationMs, &a.CreatedAt) == nil {
+					out = append(out, a)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"activities": out})
+	}))
+
+	// ============================================================
+	// 2. Spaces Rename / Move / Inherit ACL / Delete Empty Space
+	// ============================================================
+	r.mux.HandleFunc("PATCH /api/v1/spaces/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space id", nil))
+			return
+		}
+		if _, err := r.svc.Auth.AuthorizeSpace(req.Context(), pc, id, "admin"); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		var in struct {
+			Name          *string    `json:"name"`
+			Description   *string    `json:"description"`
+			ParentSpaceID *uuid.UUID `json:"parent_space_id"`
+			InheritACL    *bool      `json:"inherit_acl"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET name = $2, updated_at = NOW() WHERE id = $1`, id, strings.TrimSpace(*in.Name)); err != nil {
+					return err
+				}
+			}
+			if in.Description != nil {
+				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET description = $2, updated_at = NOW() WHERE id = $1`, id, *in.Description); err != nil {
+					return err
+				}
+			}
+			if in.InheritACL != nil {
+				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET inherit_acl = $2, updated_at = NOW() WHERE id = $1`, id, *in.InheritACL); err != nil {
+					return err
+				}
+			}
+			if in.ParentSpaceID != nil && *in.ParentSpaceID != id {
+				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET parent_space_id = $2, updated_at = NOW() WHERE id = $1`, id, *in.ParentSpaceID); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/spaces/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space id", nil))
+			return
+		}
+		if _, err := r.svc.Auth.AuthorizeSpace(req.Context(), pc, id, "admin"); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			var docCnt, childCnt int
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM documents WHERE space_id = $1 AND deleted_at IS NULL`, id).Scan(&docCnt)
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM spaces WHERE parent_space_id = $1`, id).Scan(&childCnt)
+			if docCnt > 0 || childCnt > 0 {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("空间非空（含 %d 篇文档、%d 个子空间），请先移空后再删除", docCnt, childCnt), nil)
+			}
+			_, err := tx.Exec(req.Context(), `DELETE FROM spaces WHERE id = $1`, id)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	}))
+
+	// ============================================================
+	// 3. Blobs / Files Library
+	// ============================================================
+	r.mux.HandleFunc("GET /api/v1/blobs", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		type blobRow struct {
+			ID        uuid.UUID `json:"id"`
+			Filename  string    `json:"filename"`
+			MimeType  string    `json:"mime_type"`
+			SizeBytes int64     `json:"size_bytes"`
+			CreatedAt time.Time `json:"created_at"`
+		}
+		var out []blobRow
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `
+				SELECT id, COALESCE(original_filename, 'unnamed'), COALESCE(mime_type, 'application/octet-stream'), COALESCE(size_bytes, 0), created_at
+				FROM blobs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100
+			`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var b blobRow
+				if rows.Scan(&b.ID, &b.Filename, &b.MimeType, &b.SizeBytes, &b.CreatedAt) == nil {
+					out = append(out, b)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"blobs": out})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/blobs/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `DELETE FROM blobs WHERE id = $1`, id)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	}))
+
+	// ============================================================
+	// 4. Private Preview Links (/preview/[token])
+	// ============================================================
+	r.mux.HandleFunc("GET /api/v1/documents/{id}/preview-links", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		docID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		type linkRow struct {
+			ID        uuid.UUID `json:"id"`
+			Token     string    `json:"token"`
+			Label     string    `json:"label"`
+			ExpiresAt time.Time `json:"expires_at"`
+			CreatedAt time.Time `json:"created_at"`
+		}
+		var out []linkRow
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `
+				SELECT id, token, label, expires_at, created_at
+				FROM preview_links
+				WHERE document_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+				ORDER BY created_at DESC LIMIT 20
+			`, docID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var l linkRow
+				if rows.Scan(&l.ID, &l.Token, &l.Label, &l.ExpiresAt, &l.CreatedAt) == nil {
+					out = append(out, l)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"links": out})
+	}))
+
+	r.mux.HandleFunc("POST /api/v1/documents/{id}/preview-links", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		docID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		var in struct {
+			Label    string `json:"label"`
+			TTLHours int    `json:"ttl_hours"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&in)
+		if strings.TrimSpace(in.Label) == "" {
+			in.Label = "限时审阅链接"
+		}
+		if in.TTLHours <= 0 || in.TTLHours > 720 {
+			in.TTLHours = 72
+		}
+		token := "prv_" + randomHexToken(20)
+		exp := time.Now().Add(time.Duration(in.TTLHours) * time.Hour)
+		id := domain.NewID()
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `
+				INSERT INTO preview_links (id, tenant_id, document_id, token, label, created_by, expires_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
+			`, id, pc.TenantID, docID, token, in.Label, pc.ActorID, exp)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{
+			"id":         id,
+			"token":      token,
+			"label":      in.Label,
+			"expires_at": exp,
+		})
+	}))
+
+	r.mux.HandleFunc("GET /public/v1/preview/{token}", func(w http.ResponseWriter, req *http.Request) {
+		token := strings.TrimSpace(req.PathValue("token"))
+		var docID uuid.UUID
+		var label, title, summary, content string
+		var headVersion int
+		var expiresAt time.Time
+		err := r.svc.AdminPool.QueryRow(req.Context(), `
+			SELECT p.document_id, p.label, p.expires_at, d.title, COALESCE(d.summary, ''), COALESCE(v.content_markdown, ''), d.head_version
+			FROM preview_links p
+			JOIN documents d ON d.id = p.document_id
+			LEFT JOIN document_versions v ON v.id = d.head_version_id
+			WHERE p.token = $1 AND p.revoked_at IS NULL AND p.expires_at > NOW() AND d.deleted_at IS NULL
+		`, token).Scan(&docID, &label, &expiresAt, &title, &summary, &content, &headVersion)
+		if err != nil {
+			domain.WriteError(w, "", domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "预览链接无效或已过期", err))
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"document_id":      docID,
+			"label":            label,
+			"expires_at":       expiresAt,
+			"title":            title,
+			"summary":          summary,
+			"content_markdown": content,
+			"head_version":     headVersion,
+		})
+	})
+
+	// ============================================================
+	// 5. Categories CRUD
+	// ============================================================
+	r.mux.HandleFunc("GET /api/v1/categories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		type catRow struct {
+			ID          uuid.UUID `json:"id"`
+			Slug        string    `json:"slug"`
+			Name        string    `json:"name"`
+			Description string    `json:"description"`
+			SortOrder   int       `json:"sort_order"`
+		}
+		var out []catRow
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `SELECT id, slug, name, description, sort_order FROM categories ORDER BY sort_order ASC, created_at ASC`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var c catRow
+				if rows.Scan(&c.ID, &c.Slug, &c.Name, &c.Description, &c.SortOrder) == nil {
+					out = append(out, c)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"categories": out})
+	}))
+
+	r.mux.HandleFunc("POST /api/v1/categories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			Name        string `json:"name"`
+			Slug        string `json:"slug"`
+			Description string `json:"description"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+			return
+		}
+		if strings.TrimSpace(in.Slug) == "" {
+			in.Slug = fmt.Sprintf("cat-%d", time.Now().Unix())
+		}
+		id := domain.NewID()
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `INSERT INTO categories (id, tenant_id, slug, name, description) VALUES ($1, $2, $3, $4, $5)`,
+				id, pc.TenantID, strings.TrimSpace(in.Slug), strings.TrimSpace(in.Name), in.Description)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "slug": in.Slug, "name": in.Name})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/categories/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid id", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `DELETE FROM categories WHERE id = $1`, id)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	}))
+
+	// ============================================================
+	// 6. Organizations / Units / Teams / Members
+	// ============================================================
+	r.mux.HandleFunc("GET /api/v1/organizations", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		type orgRow struct {
+			ID          uuid.UUID `json:"id"`
+			Name        string    `json:"name"`
+			Slug        string    `json:"slug"`
+			Description string    `json:"description"`
+			CreatedAt   time.Time `json:"created_at"`
+		}
+		var out []orgRow
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `SELECT id, name, slug, description, created_at FROM organizations ORDER BY created_at ASC`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var o orgRow
+				if rows.Scan(&o.ID, &o.Name, &o.Slug, &o.Description, &o.CreatedAt) == nil {
+					out = append(out, o)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"organizations": out})
+	}))
+
+	r.mux.HandleFunc("POST /api/v1/organizations", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			Name        string `json:"name"`
+			Slug        string `json:"slug"`
+			Description string `json:"description"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+			return
+		}
+		if strings.TrimSpace(in.Slug) == "" {
+			in.Slug = fmt.Sprintf("org-%d", time.Now().Unix())
+		}
+		id := domain.NewID()
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `INSERT INTO organizations (id, tenant_id, name, slug, description, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+				id, pc.TenantID, strings.TrimSpace(in.Name), strings.TrimSpace(in.Slug), in.Description, pc.ActorID)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "name": in.Name, "slug": in.Slug})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/organizations/{id}/units", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
+		type unitRow struct {
+			ID           uuid.UUID  `json:"id"`
+			ParentUnitID *uuid.UUID `json:"parent_unit_id,omitempty"`
+			Name         string     `json:"name"`
+			Description  string     `json:"description"`
+		}
+		var out []unitRow
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `SELECT id, parent_unit_id, name, description FROM organization_units WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var u unitRow
+				if rows.Scan(&u.ID, &u.ParentUnitID, &u.Name, &u.Description) == nil {
+					out = append(out, u)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"units": out})
+	}))
+
+	r.mux.HandleFunc("POST /api/v1/organizations/{id}/units", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
+		var in struct {
+			Name         string     `json:"name"`
+			ParentUnitID *uuid.UUID `json:"parent_unit_id"`
+			Description  string     `json:"description"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+			return
+		}
+		id := domain.NewID()
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `INSERT INTO organization_units (id, tenant_id, organization_id, parent_unit_id, name, description) VALUES ($1, $2, $3, $4, $5, $6)`,
+				id, pc.TenantID, orgID, in.ParentUnitID, strings.TrimSpace(in.Name), in.Description)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "name": in.Name})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		unitID, err := uuid.Parse(req.PathValue("unitId"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid unit id", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `DELETE FROM organization_units WHERE id = $1`, unitID)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/organizations/{id}/teams", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
+		type teamRow struct {
+			ID          uuid.UUID  `json:"id"`
+			UnitID      *uuid.UUID `json:"unit_id,omitempty"`
+			Name        string     `json:"name"`
+			Description string     `json:"description"`
+		}
+		var out []teamRow
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `SELECT id, unit_id, name, description FROM organization_teams WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var t teamRow
+				if rows.Scan(&t.ID, &t.UnitID, &t.Name, &t.Description) == nil {
+					out = append(out, t)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"teams": out})
+	}))
+
+	r.mux.HandleFunc("POST /api/v1/organizations/{id}/teams", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
+		var in struct {
+			Name        string     `json:"name"`
+			UnitID      *uuid.UUID `json:"unit_id"`
+			Description string     `json:"description"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+			return
+		}
+		id := domain.NewID()
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `INSERT INTO organization_teams (id, tenant_id, organization_id, unit_id, name, description) VALUES ($1, $2, $3, $4, $5, $6)`,
+				id, pc.TenantID, orgID, in.UnitID, strings.TrimSpace(in.Name), in.Description)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "name": in.Name})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/teams/{teamId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		teamID, err := uuid.Parse(req.PathValue("teamId"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid team id", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `DELETE FROM organization_teams WHERE id = $1`, teamID)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/organizations/{id}/members", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
+		type memberRow struct {
+			ID          uuid.UUID  `json:"id"`
+			UnitID      *uuid.UUID `json:"unit_id,omitempty"`
+			TeamID      *uuid.UUID `json:"team_id,omitempty"`
+			Email       string     `json:"email"`
+			DisplayName string     `json:"display_name"`
+			Role        string     `json:"role"`
+			Status      string     `json:"status"`
+		}
+		var out []memberRow
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(req.Context(), `SELECT id, unit_id, team_id, email, display_name, role, status FROM organization_members WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var m memberRow
+				if rows.Scan(&m.ID, &m.UnitID, &m.TeamID, &m.Email, &m.DisplayName, &m.Role, &m.Status) == nil {
+					out = append(out, m)
+				}
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"members": out})
+	}))
+
+	r.mux.HandleFunc("POST /api/v1/organizations/{id}/members", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
+		var in struct {
+			Email       string     `json:"email"`
+			DisplayName string     `json:"display_name"`
+			Role        string     `json:"role"`
+			UnitID      *uuid.UUID `json:"unit_id"`
+			TeamID      *uuid.UUID `json:"team_id"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Email) == "" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email required", nil))
+			return
+		}
+		if strings.TrimSpace(in.DisplayName) == "" {
+			in.DisplayName = in.Email
+		}
+		if in.Role == "" {
+			in.Role = "member"
+		}
+		id := domain.NewID()
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `INSERT INTO organization_members (id, tenant_id, organization_id, unit_id, team_id, email, display_name, role) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+				id, pc.TenantID, orgID, in.UnitID, in.TeamID, strings.ToLower(strings.TrimSpace(in.Email)), strings.TrimSpace(in.DisplayName), in.Role)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "email": in.Email, "role": in.Role})
+	}))
+
+	r.mux.HandleFunc("PATCH /api/v1/organizations/{id}/members/{memberId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		memberID, err := uuid.Parse(req.PathValue("memberId"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
+			return
+		}
+		var in struct {
+			Role string `json:"role"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&in)
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `UPDATE organization_members SET role = $2 WHERE id = $1`, memberID, in.Role)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated"})
+	}))
+
+	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/members/{memberId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		memberID, err := uuid.Parse(req.PathValue("memberId"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
+			return
+		}
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `DELETE FROM organization_members WHERE id = $1`, memberID)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	}))
+
+	// ============================================================
+	// 7. Account Self-Service (Register, Forgot/Reset Password)
+	// ============================================================
+	r.mux.HandleFunc("POST /api/v1/auth/register", func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			Email       string `json:"email"`
+			Password    string `json:"password"`
+			DisplayName string `json:"display_name"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		email := strings.ToLower(strings.TrimSpace(in.Email))
+		if email == "" || len(in.Password) < 8 {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "请输入有效邮箱且密码不少于 8 位", nil))
+			return
+		}
+		if strings.TrimSpace(in.DisplayName) == "" {
+			in.DisplayName = strings.Split(email, "@")[0]
+		}
+		var tenantID uuid.UUID
+		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		hash, err := security.HashPassword(in.Password)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		pid := domain.NewID()
+		handle := strings.Split(email, "@")[0] + "-" + randomHexToken(3)
+		_, err = r.svc.AdminPool.Exec(req.Context(), `
+			INSERT INTO principals (id, principal_type, handle, display_name, email, status)
+			VALUES ($1, 'user', $2, $3, $4, 'active')
+		`, pid, handle, strings.TrimSpace(in.DisplayName), email)
+		if err != nil {
+			domain.WriteError(w, "", domain.WrapError(http.StatusConflict, domain.ErrConflict, "该邮箱已注册", err))
+			return
+		}
+		_, err = r.svc.AdminPool.Exec(req.Context(), `
+			INSERT INTO principal_credentials (id, principal_id, tenant_id, credential_type, secret_hash)
+			VALUES ($1, $2, $3, 'password', $4)
+		`, domain.NewID(), pid, tenantID, hash)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		loginRes, err := r.svc.Auth.LoginPassword(req.Context(), email, in.Password, req.UserAgent(), req.RemoteAddr)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     "xingyu_session",
+			Value:    loginRes.SessionToken,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   86400 * 7,
+		})
+		domain.WriteJSON(w, http.StatusCreated, loginRes)
+	})
+
+	r.mux.HandleFunc("POST /api/v1/auth/forgot-password", func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			Email string `json:"email"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&in)
+		email := strings.ToLower(strings.TrimSpace(in.Email))
+		var pid, tenantID uuid.UUID
+		err := r.svc.AdminPool.QueryRow(req.Context(), `
+			SELECT p.id, c.tenant_id FROM principals p JOIN principal_credentials c ON c.principal_id = p.id
+			WHERE LOWER(p.email) = $1 LIMIT 1
+		`, email).Scan(&pid, &tenantID)
+		if err != nil {
+			domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "sent", "message": "若该邮箱已注册，重置令牌已生成"})
+			return
+		}
+		rawTok := "rst_" + randomHexToken(18)
+		_, _ = r.svc.AdminPool.Exec(req.Context(), `
+			INSERT INTO password_reset_tokens (id, tenant_id, principal_id, token_hash, expires_at)
+			VALUES ($1, $2, $3, $4, NOW() + INTERVAL '2 hours')
+		`, domain.NewID(), tenantID, pid, security.SHA256Hex(rawTok))
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"status":      "sent",
+			"reset_token": rawTok,
+			"message":     "本地环境已直接返回重置令牌，请立即使用",
+		})
+	})
+
+	r.mux.HandleFunc("POST /api/v1/auth/reset-password", func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			Token       string `json:"token"`
+			NewPassword string `json:"new_password"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || len(in.NewPassword) < 8 {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
+			return
+		}
+		var pid uuid.UUID
+		err := r.svc.AdminPool.QueryRow(req.Context(), `
+			SELECT principal_id FROM password_reset_tokens
+			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+		`, security.SHA256Hex(strings.TrimSpace(in.Token))).Scan(&pid)
+		if err != nil {
+			domain.WriteError(w, "", domain.WrapError(http.StatusBadRequest, domain.ErrBadRequest, "重置令牌无效或已过期", err))
+			return
+		}
+		hash, err := security.HashPassword(in.NewPassword)
+		if err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
+		_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE principal_credentials SET secret_hash = $2 WHERE principal_id = $1 AND credential_type = 'password'`, pid, hash)
+		_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE password_reset_tokens SET used_at = NOW() WHERE token_hash = $1`, security.SHA256Hex(strings.TrimSpace(in.Token)))
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "reset_ok"})
+	})
+
+	// ============================================================
+	// 8. Site Pages (/about etc.), Views, Stats, AI Config, Diagnostics
+	// ============================================================
+	r.mux.HandleFunc("GET /public/v1/pages/{slug}", func(w http.ResponseWriter, req *http.Request) {
+		slug := strings.TrimSpace(req.PathValue("slug"))
+		var title, subtitle, content string
+		var updatedAt time.Time
+		err := r.svc.AdminPool.QueryRow(req.Context(), `
+			SELECT title, subtitle, content_markdown, updated_at FROM site_pages WHERE slug = $1 ORDER BY updated_at DESC LIMIT 1
+		`, slug).Scan(&title, &subtitle, &content, &updatedAt)
+		if err != nil {
+			if slug == "about" {
+				domain.WriteJSON(w, http.StatusOK, map[string]any{
+					"slug":             "about",
+					"title":            "关于星屿",
+					"subtitle":         "在喧嚣之外，留一座思考的岛。",
+					"content_markdown": "星屿是一座面向个人创作者与团队的知识出版与协作空间。你可以自由地沉淀私有研究、组织多层知识空间、与团队共创，并通过 MCP 与 OAuth 2.1 将知识安全地连接到你信赖的 AI 工具。",
+				})
+				return
+			}
+			domain.WriteError(w, "", domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "page not found", err))
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"slug":             slug,
+			"title":            title,
+			"subtitle":         subtitle,
+			"content_markdown": content,
+			"updated_at":       updatedAt,
+		})
+	})
+
+	r.mux.HandleFunc("PUT /api/v1/pages/{slug}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		slug := strings.TrimSpace(req.PathValue("slug"))
+		var in struct {
+			Title           string `json:"title"`
+			Subtitle        string `json:"subtitle"`
+			ContentMarkdown string `json:"content_markdown"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `
+				INSERT INTO site_pages (id, tenant_id, slug, title, subtitle, content_markdown, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, NOW())
+				ON CONFLICT (tenant_id, slug) DO UPDATE SET title = EXCLUDED.title, subtitle = EXCLUDED.subtitle, content_markdown = EXCLUDED.content_markdown, updated_at = NOW()
+			`, domain.NewID(), pc.TenantID, slug, in.Title, in.Subtitle, in.ContentMarkdown)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "saved", "slug": slug})
+	}))
+
+	r.mux.HandleFunc("POST /public/v1/views/{slug}", func(w http.ResponseWriter, req *http.Request) {
+		slug := strings.TrimSpace(req.PathValue("slug"))
+		var tenantID uuid.UUID
+		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
+			domain.WriteJSON(w, http.StatusOK, map[string]any{"view_count": 0})
+			return
+		}
+		var count int64
+		_ = r.svc.AdminPool.QueryRow(req.Context(), `
+			INSERT INTO post_views (id, tenant_id, slug, view_count, updated_at)
+			VALUES ($1, $2, $3, 1, NOW())
+			ON CONFLICT (tenant_id, slug) DO UPDATE SET view_count = post_views.view_count + 1, updated_at = NOW()
+			RETURNING view_count
+		`, domain.NewID(), tenantID, slug).Scan(&count)
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"slug": slug, "view_count": count})
+	})
+
+	r.mux.HandleFunc("GET /api/v1/stats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var spaceCnt, docCnt, pubCnt, blobCnt, orgCnt int
+		var totalViews int64
+		_ = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM spaces`).Scan(&spaceCnt)
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL`).Scan(&docCnt)
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM publications WHERE status = 'published'`).Scan(&pubCnt)
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCnt)
+			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM organizations`).Scan(&orgCnt)
+			_ = tx.QueryRow(req.Context(), `SELECT COALESCE(SUM(view_count), 0) FROM post_views`).Scan(&totalViews)
+			return nil
+		})
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"spaces":       spaceCnt,
+			"documents":    docCnt,
+			"publications": pubCnt,
+			"blobs":        blobCnt,
+			"organizations": orgCnt,
+			"total_views":  totalViews,
+		})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/admin/ask-config", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var provider, baseURL, model, masked string
+		var quota int
+		var enabled bool
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			return tx.QueryRow(req.Context(), `
+				SELECT provider, base_url, model, api_key_masked, daily_quota, enabled
+				FROM ai_runtime_configs LIMIT 1
+			`).Scan(&provider, &baseURL, &model, &masked, &quota, &enabled)
+		})
+		if err != nil {
+			domain.WriteJSON(w, http.StatusOK, map[string]any{
+				"provider":       "openrouter",
+				"base_url":       "https://openrouter.ai/api/v1",
+				"model":          "google/gemini-2.5-flash",
+				"api_key_masked": "",
+				"daily_quota":    200,
+				"enabled":        true,
+			})
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"provider":       provider,
+			"base_url":       baseURL,
+			"model":          model,
+			"api_key_masked": masked,
+			"daily_quota":    quota,
+			"enabled":        enabled,
+		})
+	}))
+
+	r.mux.HandleFunc("PUT /api/v1/admin/ask-config", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			Provider   string `json:"provider"`
+			BaseURL    string `json:"base_url"`
+			Model      string `json:"model"`
+			APIKey     string `json:"api_key"`
+			DailyQuota int    `json:"daily_quota"`
+			Enabled    bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		masked := ""
+		if len(in.APIKey) >= 8 {
+			masked = in.APIKey[:4] + "••••" + in.APIKey[len(in.APIKey)-4:]
+		} else if in.APIKey != "" {
+			masked = "••••••"
+		}
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(req.Context(), `
+				INSERT INTO ai_runtime_configs (id, tenant_id, provider, base_url, model, api_key_masked, api_key_raw, daily_quota, enabled, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+				ON CONFLICT (tenant_id) DO UPDATE SET
+					provider = EXCLUDED.provider,
+					base_url = EXCLUDED.base_url,
+					model = EXCLUDED.model,
+					api_key_masked = CASE WHEN EXCLUDED.api_key_masked <> '' THEN EXCLUDED.api_key_masked ELSE ai_runtime_configs.api_key_masked END,
+					api_key_raw = CASE WHEN EXCLUDED.api_key_raw <> '' THEN EXCLUDED.api_key_raw ELSE ai_runtime_configs.api_key_raw END,
+					daily_quota = EXCLUDED.daily_quota,
+					enabled = EXCLUDED.enabled,
+					updated_at = NOW()
+			`, domain.NewID(), pc.TenantID, in.Provider, in.BaseURL, in.Model, masked, in.APIKey, in.DailyQuota, in.Enabled)
+			return err
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "saved", "api_key_masked": masked})
+	}))
+
+	r.mux.HandleFunc("GET /api/v1/admin/diagnostics", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var rlsTables int
+		var pgVersion string
+		_ = r.svc.AdminPool.QueryRow(req.Context(), `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relforcerowsecurity = true`).Scan(&rlsTables)
+		_ = r.svc.AdminPool.QueryRow(req.Context(), `SHOW server_version`).Scan(&pgVersion)
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"healthy":           true,
+			"postgres_version":  pgVersion,
+			"rls_forced_tables": rlsTables,
+			"xcdp_components":   r.svc.Catalog.Count(),
+			"mcp_protocol":      "2026-07-28",
+			"checked_at":        time.Now().UTC(),
+		})
+	}))
+}

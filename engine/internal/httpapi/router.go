@@ -99,6 +99,7 @@ func NewRouter(svc Services) *Router {
 	}
 	r.registerRoutes()
 	r.registerExtendedRoutes()
+	r.registerParityRoutes()
 	return r
 }
 
@@ -248,7 +249,9 @@ func (r *Router) registerRoutes() {
 		if r.svc.Commerce != nil {
 			_ = r.svc.Commerce.RecordUsage(req.Context(), pc.TenantID, &pc.ActorID, "mcp_calls", "mcp.request", 1, "call", nil)
 		}
+		mcpStart := time.Now()
 		r.svc.MCP.HandleHTTP(w, req, pc)
+		r.recordMCPActivity(req.Context(), pc, req.Method, "mcp.rpc", http.StatusOK, int(time.Since(mcpStart).Milliseconds()))
 	})
 
 	// ============================================================
