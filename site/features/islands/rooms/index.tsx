@@ -208,6 +208,7 @@ export default function Rooms(props: StudioProps) {
   const [customRoom, setCustomRoom] = useState("");
   const [stage, setStage] = useState<"lanes" | "timeline" | "decisions">("lanes");
   const [kindFilter, setKindFilter] = useState("all");
+  const [visibleCount, setVisibleCount] = useState(10);
   const [compose, setCompose] = useState<Compose>();
   const [readingAdr, setReadingAdr] = useState<AdrItem>();
   const dismissedIds = useRef<Set<string>>(new Set());
@@ -537,10 +538,10 @@ export default function Rooms(props: StudioProps) {
             </article>)}
         </div>}
 
-        {/* View B: Blackboard Timeline */}
+        {/* View B: Blackboard Timeline (paginated cleanly to 10 items at a time) */}
         {data && stage === "timeline" && <div className="rm-feed">
-          {!filteredMessages.length ? <p className="st-muted">{t("当前筛选下没有消息。", "No messages match this filter.")}</p> :
-            filteredMessages.map(msg => {
+          {!filteredMessages.length ? <p className="st-muted">{t("当前筛选下没有消息。", "No messages match this filter.")}</p> : <>
+            {filteredMessages.slice(0, visibleCount).map(msg => {
               const parsed = parseRelayBody(msg.body);
               const { heading, preview } = summarizeMarkdown(parsed.cleanBody);
               const isOpenQ = msg.kind === "question" && msg.status === "open";
@@ -567,54 +568,62 @@ export default function Rooms(props: StudioProps) {
                 </div>
               </article>;
             })}
+            {filteredMessages.length > visibleCount && <div style={{ paddingTop: 14, textAlign: "center" }}>
+              <button type="button" className="st-btn" onClick={() => setVisibleCount(n => n + 15)}>
+                {t(`加载更多（剩余 ${filteredMessages.length - visibleCount} 条）`, `Load more (${filteredMessages.length - visibleCount} left)`)}
+              </button>
+            </div>}
+          </>}
         </div>}
 
-        {/* View C: ADR Decisions & Knowledge Flywheel */}
-        {data && stage === "decisions" && <div className="st-stack">
-          {data.pending_decisions.length > 0 && <>
-            <h3 className="st-title" style={{ fontSize: 16 }}>{t("待拍板事项", "Pending decisions")}</h3>
-            {data.pending_decisions.map(q => <div className="rm-decision-card" key={q.id}>
-              <div className="rm-between">
-                <div className="rm-tags">
-                  <span className="rm-tag rm-tag-warn">{t("待拍板", "Pending")}</span>
-                  <strong>#{q.room}{q.session ? " / " + q.session : ""}</strong>
-                  <span className="st-muted">@{q.from_agent}</span>
+        {/* View C: ADR Decisions & Knowledge Flywheel (unified clean editorial list) */}
+        {data && stage === "decisions" && <div className="rm-feed">
+          {data.pending_decisions.map(q => {
+            const { heading, preview } = summarizeMarkdown(q.body);
+            return <article className="rm-clean-item rm-lane-clean-warn" key={q.id} role="button" tabIndex={0}
+              onClick={() => setReadingAdr({ ...q, pending: true })}
+              onKeyDown={e => { if (e.key === "Enter") setReadingAdr({ ...q, pending: true }); }}>
+              <AgentBadge name={q.from_agent} />
+              <div className="rm-clean-content">
+                <div className="rm-between">
+                  <div className="rm-tags" style={{ gap: 7 }}>
+                    <span className="rm-tag rm-tag-warn">{t("待拍板", "Pending")}</span>
+                    <strong style={{ fontSize: 13.5 }}>@{q.from_agent}</strong>
+                    <span className="rm-meta-quiet">· #{q.room}{q.session ? " / " + q.session : ""}</span>
+                  </div>
+                  <time className="rm-meta-quiet">{time(q.at, lang)}</time>
                 </div>
-                <small className="st-muted">{time(q.at, lang)}</small>
+                {heading && <div className="rm-row-title">{heading}</div>}
+                <p className="rm-clamp-2">{preview}</p>
               </div>
-              <CardBody text={q.body} />
-              <div className="st-row">
-                <button type="button" className="st-btn" onClick={() => setReadingAdr({ ...q, pending: true })}>
-                  <Icon name="eye" size={14} />{t("阅读全文", "Read")}
-                </button>
-                <button type="button" className="st-btn st-primary" disabled={!data.can_post}
-                  onClick={() => setCompose({ kind: "decision", question: q, room: q.room })}>
-                  {t("拍板回复", "Decide")}
-                </button>
-              </div>
-            </div>)}
-          </>}
-          <h3 className="st-title" style={{ fontSize: 16 }}>{t("已拍板 ADR 决策", "Decided ADRs")}</h3>
-          {!data.recent_decisions.length ? <p className="st-muted">{t("暂无历史决策记录。", "No recent ADR decisions.")}</p> :
-            data.recent_decisions.map(dec => <div className="rm-rail-card" key={dec.id}>
-              <div className="rm-between">
-                <div className="rm-tags">
-                  <span className="rm-tag rm-tag-ok">ADR</span>
-                  <strong>#{dec.room}{dec.session ? " / " + dec.session : ""}</strong>
-                  {dec.git_commit && <span className="rm-code">git:{dec.git_commit.slice(0, 7)}</span>}
+            </article>;
+          })}
+          {!data.recent_decisions.length && !data.pending_decisions.length ? <p className="st-muted">{t("暂无 ADR 决策记录。", "No ADR decisions yet.")}</p> :
+            data.recent_decisions.map(dec => {
+              const { heading, preview } = summarizeMarkdown(dec.body);
+              return <article className="rm-clean-item" key={dec.id} role="button" tabIndex={0}
+                onClick={() => setReadingAdr(dec)}
+                onKeyDown={e => { if (e.key === "Enter") setReadingAdr(dec); }}>
+                <AgentBadge name={dec.from_agent} />
+                <div className="rm-clean-content">
+                  <div className="rm-between">
+                    <div className="rm-tags" style={{ gap: 7 }}>
+                      <span className="rm-tag rm-tag-ok">ADR</span>
+                      <strong style={{ fontSize: 13.5 }}>#{dec.room}{dec.session ? " / " + dec.session : ""}</strong>
+                      {dec.git_commit && <span className="rm-meta-quiet">· git:{dec.git_commit.slice(0, 7)}</span>}
+                    </div>
+                    <div className="st-row" style={{ gap: 10 }}>
+                      <button type="button" className="rm-link-btn" onClick={e => { e.stopPropagation(); void saveDecisionToMemory(dec.room, dec.body); }}>
+                        {t("沉淀记忆", "Remember")}
+                      </button>
+                      <time className="rm-meta-quiet">{time(dec.at, lang)}</time>
+                    </div>
+                  </div>
+                  {heading && <div className="rm-row-title">{heading}</div>}
+                  <p className="rm-clamp-2">{preview}</p>
                 </div>
-                <small className="st-muted">{time(dec.at, lang)}</small>
-              </div>
-              <CardBody text={dec.body} />
-              <div className="st-row">
-                <button type="button" className="st-btn" onClick={() => setReadingAdr(dec)}>
-                  <Icon name="eye" size={14} />{t("阅读详情", "Read ADR")}
-                </button>
-                <button type="button" className="st-btn" onClick={() => void saveDecisionToMemory(dec.room, dec.body)}>
-                  <Icon name="stars" size={14} />{t("一键沉淀到主权记忆", "Distill to Memory")}
-                </button>
-              </div>
-            </div>)}
+              </article>;
+            })}
         </div>}
       </section>
 
@@ -687,8 +696,8 @@ export default function Rooms(props: StudioProps) {
                   </button>
                   <a className="rm-link-btn" href={studioUrl("editor", demo, { doc: doc.document_id })} data-route-transition="none">{t("更新", "Edit")}</a>
                 </div>
-                <div className="rm-meta-quiet" style={{ overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
-                  {doc.changed_files.join(", ")}
+                <div className="rm-meta-quiet">
+                  {doc.changed_files.length} {t("个关联源码已变更", "linked files changed")}
                 </div>
               </div>)}
           </div>
