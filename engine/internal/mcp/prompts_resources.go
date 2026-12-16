@@ -164,6 +164,11 @@ XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi
   - If >=2 PCs are online for that room, ASK the user which target_node to run on (blind racing is blocked).
   - If the chosen PC has older Git code than another online PC, XINGYU will pause and ask you to confirm with the user (confirm_stale=true).
 - Pass compact=true to room_read when a room grows long to fold old messages into a single checkpoint summary.
+
+### 6. Self-Growing Knowledge Flywheel (Work -> Knowledge)
+- Multi-agent War Room sessions naturally accumulate real architectural decisions, debugging trails, and verified fixes.
+- When a session reaches a milestone or checkpoint, proactively distill durable conclusions into the knowledge base using document_patch (update existing doc) or document_create (new doc), save reusable team/personal preferences via memory_remember, and link related docs via relation_create.
+- Next time any AI starts a task, context_pack automatically recalls those distilled docs and memories — the knowledge base grows itself from real work without manual wiki maintenance.
 `
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {
