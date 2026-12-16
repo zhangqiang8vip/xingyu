@@ -181,33 +181,35 @@ flowchart LR
 - **公开只读端点（免登录）**：`https://<your-domain>/mcp/public`
 - 首次接入后，AI 客户端会自动读取 `initialize.instructions` 或按需读取 `xingyu://guide/product-manual` 掌握完整工作流。
 
-### 2. 启动本地多 Agent Relay（把本机原生 CLI 接入作战室）
+### 2. 一键初始化并启动本地多 Agent Relay（统一入口 `xingyu.py`）
 
 ```powershell
-python engine/scripts/xingyu_relay.py `
-  --url https://<your-domain>/mcp `
-  --pat <YOUR_XINGYU_PAT> `
-  --node-id 家里台式机 `
-  --map xingyu=D:\ai\xingyu `
-  --agents claude,codex,agy,gemini,grok `
-  --worktree --enforce-lease-hook
+# 首次初始化（交互式配置 PAT、电脑名称、项目映射，并自动探测本机已登录 CLI）
+python engine/scripts/xingyu.py init
+
+# 日常一键启动（自动读取 ~/.xingyu/config.json，动态只接入已登录的 CLI）
+python engine/scripts/xingyu.py up
+
+# 随时查看本机 CLI 状态 + 云端作战室概览（在线电脑、待拍板问题、活跃锁、漂移文档）
+python engine/scripts/xingyu.py status
 ```
 
-### 3. 发现与复用已有本地对话窗口（统一命名）
+### 3. 既有会话复用、项目 Brief 与跨模型评审合流
 
 ```powershell
 # 扫描当前项目下已有的本地 CLI 会话（Claude / Codex / Antigravity）
-python engine/scripts/xingyu_sessions.py list --dir D:\ai\xingyu
+python engine/scripts/xingyu.py sessions list
 
 # 指定已有 session_id 加入作战室并统一改名为 [XY:xingyu/auth] OAuth2.1 回调加固
-python engine/scripts/xingyu_sessions.py attach `
-  --room xingyu --session auth --agent claude `
-  --id <NATIVE_SESSION_ID> --title "OAuth2.1 回调加固"
+python engine/scripts/xingyu.py sessions attach --session auth --agent claude --id <SESSION_ID> --title "OAuth2.1 回调加固"
 
-# 按主题关键词自动匹配已有窗口并加入改名
-python engine/scripts/xingyu_sessions.py auto-attach `
-  --room xingyu --session homepage --agent codex `
-  --dir D:\ai\xingyu --query "首页 视觉" --title "首页视觉升级"
+# 预览/刷新本项目精简上下文 Brief（<= 1600 字符）
+python engine/scripts/xingyu.py brief --force
+
+# 查看 Worktree 分支 → 跨模型交叉评审 → 安全 squash-merge 并清理
+python engine/scripts/xingyu.py worktrees
+python engine/scripts/xingyu.py review <branch> --test-cmd "go test ./..." --post
+python engine/scripts/xingyu.py merge <branch> --prune
 ```
 
 ### 4. 本地开发与验证
