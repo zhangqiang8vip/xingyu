@@ -49,7 +49,7 @@ func (o *OAuthService) ProtectedResourceMetadata() map[string]any {
 		"resource":                 o.publicBase + "/mcp",
 		"authorization_servers":    []string{o.publicBase},
 		"bearer_methods_supported": []string{"header"},
-		"scopes_supported":         []string{"knowledge:read", "knowledge:write", "knowledge:propose", "publication:publish", "memory:read", "memory:write", "admin"},
+		"scopes_supported":         []string{"xingyu.read", "xingyu.draft", "xingyu.publish", "knowledge:read", "knowledge:write", "knowledge:propose", "publication:publish", "memory:read", "memory:write", "admin"},
 	}
 }
 
@@ -62,7 +62,9 @@ func (o *OAuthService) AuthorizationServerMetadata() map[string]any {
 		"revocation_endpoint":                   o.publicBase + "/oauth/revoke",
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post", "client_secret_basic"},
 		"code_challenge_methods_supported":      []string{"S256"},
+		"scopes_supported":                      []string{"xingyu.read", "xingyu.draft", "xingyu.publish", "knowledge:read", "knowledge:write", "knowledge:propose", "publication:publish", "memory:read", "memory:write", "admin"},
 		"client_id_metadata_document_supported": true,
 	}
 	if o.dcrCompat {
@@ -177,7 +179,7 @@ func (o *OAuthService) ExchangeAuthCode(ctx context.Context, code, codeVerifier,
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO oauth_grants (id, tenant_id, principal_id, delegation_id, client_id, client_reg_mode, grant_type, token_family_id, token_hash, audience, scopes, tool_profiles, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'access_token', $7, $8, $9, $10, $11, NOW() + INTERVAL '15 minutes')
+		VALUES ($1, $2, $3, $4, $5, $6, 'access_token', $7, $8, $9, $10, $11, NOW() + INTERVAL '2 hours')
 	`, domain.NewID(), tenantID, principalID, delegationID, clientID, regMode, familyID, security.SHA256Hex(accessPlain), audience, scopes, profiles)
 	if err != nil {
 		return nil, err
@@ -195,7 +197,7 @@ func (o *OAuthService) ExchangeAuthCode(ctx context.Context, code, codeVerifier,
 	return &TokenResponse{
 		AccessToken:  accessPlain,
 		TokenType:    "Bearer",
-		ExpiresIn:    900,
+		ExpiresIn:    7200,
 		RefreshToken: refreshPlain,
 		Scope:        strings.Join(scopes, " "),
 	}, nil
@@ -216,8 +218,11 @@ func (o *OAuthService) RotateRefreshToken(ctx context.Context, refreshToken, cli
 		FROM oauth_grants
 		WHERE grant_type = 'refresh_token' AND token_hash = $1
 	`, rtHash).Scan(&id, &tenantID, &principalID, &delegationID, &regMode, &familyID, &storedClient, &audience, &scopes, &profiles, &usedAt, &revokedAt, &expiresAt)
-	if err != nil || storedClient != clientID {
+	if err != nil || (clientID != "" && storedClient != clientID) {
 		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "invalid refresh token", nil)
+	}
+	if clientID == "" {
+		clientID = storedClient
 	}
 	if usedAt != nil || revokedAt != nil {
 		// Replay detected -> revoke entire token family!
@@ -241,7 +246,7 @@ func (o *OAuthService) RotateRefreshToken(ctx context.Context, refreshToken, cli
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO oauth_grants (id, tenant_id, principal_id, delegation_id, client_id, client_reg_mode, grant_type, token_family_id, token_hash, audience, scopes, tool_profiles, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'access_token', $7, $8, $9, $10, $11, NOW() + INTERVAL '15 minutes')
+		VALUES ($1, $2, $3, $4, $5, $6, 'access_token', $7, $8, $9, $10, $11, NOW() + INTERVAL '2 hours')
 	`, domain.NewID(), tenantID, principalID, delegationID, clientID, regMode, familyID, security.SHA256Hex(accessPlain), audience, scopes, profiles)
 	if err != nil {
 		return nil, err
@@ -259,7 +264,7 @@ func (o *OAuthService) RotateRefreshToken(ctx context.Context, refreshToken, cli
 	return &TokenResponse{
 		AccessToken:  accessPlain,
 		TokenType:    "Bearer",
-		ExpiresIn:    900,
+		ExpiresIn:    7200,
 		RefreshToken: newRefreshPlain,
 		Scope:        strings.Join(scopes, " "),
 	}, nil

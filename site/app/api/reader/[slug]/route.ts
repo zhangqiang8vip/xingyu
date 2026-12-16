@@ -10,6 +10,7 @@ import { isAdminRequest, unauthorized } from "@/server/auth/admin-auth";
 import { parseAdminReaderContext } from "@/domain/reader/admin-reader-context";
 import { withPublicReadSession } from "@/db/read-session";
 import { ensureDatabase } from "@/db/bootstrap";
+import { isGoEngineEnabled } from "@/db/go-engine";
 
 export async function GET(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -25,6 +26,18 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
       getNextAdminPost(post.updatedAt,post.id,readerContext),
     ]);
     return Response.json({post,previousPost,nextPost},{headers:{"Cache-Control":"no-store"}});
+  }
+  if (isGoEngineEnabled()) {
+    const post = await resolvePublicPost(slug);
+    if (!post) return Response.json({ error: "文章不存在" }, { status: 404 });
+    const [previousPost, nextPost] = await Promise.all([
+      getPreviousPublishedPost(post.publishedAt, post.id),
+      getNextPublishedPost(post.publishedAt, post.id),
+    ]);
+    return Response.json(
+      { post, previousPost, nextPost },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
   await ensureDatabase();
   return withPublicReadSession(async (session) => {

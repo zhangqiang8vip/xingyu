@@ -11,7 +11,8 @@ function applyTheme(mode: ThemeMode) {
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
 }
 
-export default function ThemeToggle() {
+/** 为不同导航样式提供相同的主题偏好、跨窗口更新和系统主题监听。 */
+export function useThemeMode() {
   const getSnapshot = useCallback((): ThemeMode => {
     const saved = localStorage.getItem("xingyu-theme-mode");
     const legacy = localStorage.getItem("xingyu-theme");
@@ -29,7 +30,7 @@ export default function ThemeToggle() {
     window.addEventListener("xingyu:theme-change", sync);
     return () => { media.removeEventListener("change", sync); window.removeEventListener("storage", sync); window.removeEventListener("xingyu:theme-change", sync); };
   }, [getSnapshot]);
-  const mode = useSyncExternalStore(subscribe, getSnapshot, () => "system");
+  const mode = useSyncExternalStore<ThemeMode>(subscribe, getSnapshot, () => "system");
 
   const choose = (next: ThemeMode) => {
     applyTheme(next);
@@ -38,6 +39,11 @@ export default function ThemeToggle() {
     window.dispatchEvent(new CustomEvent("xingyu:theme-change", { detail:next }));
   };
 
+  return { mode, choose };
+}
+
+export default function ThemeToggle() {
+  const { mode, choose } = useThemeMode();
   const options: Array<{ value: ThemeMode; icon: string; label: string }> = [
     { value: "system", icon: "◐", label: "跟随系统" },
     { value: "light", icon: "☀", label: "明亮模式" },

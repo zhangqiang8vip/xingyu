@@ -116,7 +116,11 @@ func (r *Router) registerParityRoutes() {
 		if in.CodeChallenge == "" {
 			in.CodeChallenge = security.SHA256Hex(randomHexToken(16))
 		}
-		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, in.ClientID, "dcr_compat", in.RedirectURI, in.CodeChallenge, r.svc.PublicBaseURL+"/mcp", in.Scopes, []string{"reader", "writer"}, nil)
+		profiles := pc.ToolProfiles
+		if len(profiles) == 0 {
+			profiles = []string{"reader", "writer", "publisher", "admin"}
+		}
+		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, in.ClientID, "dcr_compat", in.RedirectURI, in.CodeChallenge, r.svc.PublicBaseURL+"/mcp", in.Scopes, profiles, nil)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -145,17 +149,28 @@ func (r *Router) registerParityRoutes() {
 		})
 	}))
 
-	r.mux.HandleFunc("POST /oauth/revoke", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, req *http.Request) {
 		var in struct {
 			ClientID string `json:"client_id"`
+			Token    string `json:"token"`
 		}
-		_ = json.NewDecoder(req.Body).Decode(&in)
-		if in.ClientID != "" {
+		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
+		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			_ = req.ParseForm()
+			in.ClientID = req.FormValue("client_id")
+			in.Token = req.FormValue("token")
+		} else {
+			_ = json.NewDecoder(req.Body).Decode(&in)
+		}
+		if in.Token != "" {
+			hash := security.SHA256Hex(in.Token)
+			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_grants SET revoked_at = NOW() WHERE token_hash = $1`, hash)
+		} else if pc, err := r.authenticate(req); err == nil && in.ClientID != "" {
 			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_clients SET revoked_at = NOW() WHERE tenant_id = $1 AND client_id = $2`, pc.TenantID, in.ClientID)
 			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_grants SET revoked_at = NOW() WHERE tenant_id = $1 AND client_id = $2`, pc.TenantID, in.ClientID)
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
-	}))
+	})
 
 	r.mux.HandleFunc("GET /api/v1/oauth/clients", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		type clientRow struct {

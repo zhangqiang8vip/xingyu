@@ -7,6 +7,16 @@ import { isAdminRequest, unauthorized } from "@/server/auth/admin-auth";
 import { identityFromRequest } from "@/server/auth/identity-session";
 import { apiJson, readJson } from "@/server/workspace-http";
 import { createSpace, getSpaceRootStats, listSpaceChildren, searchSpaces, SpaceWriteError } from "@/db/spaces";
+import { goEngineBaseUrl, goListSpaceDocuments, goListSpaces, isGoEngineEnabled } from "@/db/go-engine";
+
+function hashSpaceId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 900000) + 1000;
+}
 
 type PersonalSpaceRow = {
   id:number; parentId:number|null; name:string; slug:string; sortOrder:number;
@@ -73,6 +83,39 @@ async function personalTree(workspaceId:number,userId:number) {
 
 export async function GET(request:Request){
   if(await isAdminRequest(request)){
+    if (isGoEngineEnabled()) {
+      const cookie = request.headers.get("cookie") || "";
+      const url = new URL(request.url);
+      const query = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const rawSpaces = await goListSpaces(cookie);
+      const shaped = await Promise.all(
+        rawSpaces.map(async (sp, idx) => {
+          const docs = await goListSpaceDocuments(sp.id, cookie);
+          return {
+            id: hashSpaceId(sp.id),
+            goId: sp.id,
+            parentId: sp.parent_id ? hashSpaceId(sp.parent_id) : null,
+            name: sp.name,
+            slug: sp.id,
+            sortOrder: idx,
+            childCount: rawSpaces.filter((c) => c.parent_id === sp.id).length,
+            articleCount: docs.length,
+            totalArticleCount: docs.length,
+            latestActivityAt: docs[0]?.updated_at || sp.created_at || new Date().toISOString(),
+            path: [{ id: hashSpaceId(sp.id), name: sp.name }],
+          };
+        }),
+      );
+      const filtered = query ? shaped.filter((s) => s.name.toLowerCase().includes(query)) : shaped;
+      return Response.json({
+        spaces: filtered,
+        meta: {
+          rootCount: shaped.filter((s) => s.parentId === null).length,
+          spaceCount: shaped.length,
+          articleCount: shaped.reduce((sum, s) => sum + s.articleCount, 0),
+        },
+      });
+    }
     const url=new URL(request.url);
     const query=url.searchParams.get("q")?.trim()??"";
     if(query){
@@ -144,6 +187,37 @@ export async function GET(request:Request){
 
 export async function POST(request:Request){
   if(await isAdminRequest(request)){
+    if (isGoEngineEnabled()) {
+      const cookie = request.headers.get("cookie") || "";
+      const payload = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const res = await fetch(`${goEngineBaseUrl()}/api/v1/spaces`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) },
+        body: JSON.stringify({
+          name: String(payload.name ?? "新空间"),
+          visibility: "private",
+        }),
+      });
+      if (!res.ok) return Response.json({ error: "空间创建失败" }, { status: res.status });
+      const created = (await res.json()) as { id: string; name: string; created_at?: string };
+      return Response.json(
+        {
+          space: {
+            id: hashSpaceId(created.id),
+            goId: created.id,
+            parentId: null,
+            name: created.name,
+            slug: created.id,
+            sortOrder: 0,
+            childCount: 0,
+            articleCount: 0,
+            totalArticleCount: 0,
+            latestActivityAt: created.created_at || new Date().toISOString(),
+          },
+        },
+        { status: 201 },
+      );
+    }
     try{
       const payload=await request.json() as Record<string,unknown>;
       const space=await createSpace({

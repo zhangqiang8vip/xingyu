@@ -1,0 +1,8 @@
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata
+COPY xingyu-engine /usr/local/bin/xingyu-engine
+COPY xingyu-migrate /usr/local/bin/xingyu-migrate
+RUN chmod +x /usr/local/bin/xingyu-engine /usr/local/bin/xingyu-migrate
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/xingyu-engine"]
+CMD ["serve"]

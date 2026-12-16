@@ -1,0 +1,72 @@
+package mcp
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/doc"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/space"
+)
+
+func TestPureV2ToolsAndCompactProjections(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		ToolProfiles: []string{"reader", "writer", "publisher", "admin"},
+	}
+
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
+	if len(tools) != 40 {
+		t.Fatalf("expected 40 pure v2 tools, got %d", len(tools))
+	}
+	fakeKey := "sk-proj-" + "test1234567890abcdefghij123456"
+	redacted, findings := SanitizeMarkdown("key=" + fakeKey + " ip=192.168.1.42 dsn=postgres://u:secret@db:5432/x")
+	if len(findings) != 3 || strings.Contains(redacted, "sk-proj-") || strings.Contains(redacted, "192.168.1.42") || strings.Contains(redacted, "secret@") {
+		t.Fatalf("SanitizeMarkdown failed: findings=%+v redacted=%q", findings, redacted)
+	}
+	tok, chars := packBudgetChars(100)
+	if tok != 400 || chars != 1200 {
+		t.Fatalf("expected clamped budget (400, 1200), got (%d, %d)", tok, chars)
+	}
+	tok2, chars2 := packBudgetChars(99999)
+	if tok2 != 8000 || chars2 != 24000 {
+		t.Fatalf("expected max budget (8000, 24000), got (%d, %d)", tok2, chars2)
+	}
+	pr := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "prompts/list"})
+	prompts := pr.Result.(map[string]any)["prompts"].([]PromptDef)
+	if len(prompts) != 4 {
+		t.Fatalf("expected 4 built-in prompts, got %d", len(prompts))
+	}
+	pg := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("3"), Method: "prompts/get", Params: []byte(`{"name":"weekly_audit"}`)})
+	if pg.Error != nil {
+		t.Fatalf("prompts/get failed: %+v", pg.Error)
+	}
+	for _, td := range tools {
+		if strings.Contains(td.Name, ".") {
+			t.Fatalf("tool %q must not contain dots", td.Name)
+		}
+		props, _ := td.InputSchema["properties"].(map[string]any)
+		for k, v := range props {
+			m, _ := v.(map[string]any)
+			if m["type"] == "array" {
+				if _, ok := m["items"]; !ok {
+					t.Fatalf("tool %q array prop %q missing items", td.Name, k)
+				}
+			}
+		}
+	}
+
+	cs := compactSpaces([]space.Space{{ID: uuid.New(), TenantID: uuid.New(), Name: "研发", Slug: "eng"}})
+	if _, hasTenant := cs[0]["tenant_id"]; hasTenant {
+		t.Fatal("compactSpaces should omit tenant_id")
+	}
+
+	d := &doc.Document{ID: uuid.New(), Title: "T", ContentMarkdown: "# A\nline2\n## B\nline4"}
+	out := compactDocOutline(d)
+	if out["total_lines"].(int) != 4 || !strings.Contains(out["hint"].(string), "document_patch") {
+		t.Fatalf("unexpected outline: %+v", out)
+	}
+}

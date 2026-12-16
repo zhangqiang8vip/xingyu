@@ -6,6 +6,7 @@ import { ensurePersonalWorkspace } from "@/db/workspace-access";
 import { verifyLocalAdminPassword } from "./admin-auth";
 import { ensureDatabase } from "@/db/bootstrap";
 import { derivePasswordKey, deriveScryptPasswordKey } from "./password-kdf";
+import { goEngineBaseUrl, goGetAuthMe, isGoEngineEnabled } from "@/db/go-engine";
 
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const ADMIN_EMAIL = "zhangqiang8vip@gmail.com";
@@ -146,11 +147,37 @@ export async function signInWithEmail(
 }
 
 export async function currentIdentity() {
+  if (isGoEngineEnabled()) {
+    const store = await cookies();
+    const goToken = store.get("xingyu_session")?.value;
+    if (!goToken) return null;
+    const me = await goGetAuthMe(`xingyu_session=${goToken}`);
+    if (!me) return null;
+    return {
+      userId: 1,
+      displayName: me.display_name || "星屿管理员",
+      email: me.email || "admin@xingyu.local",
+      status: "active" as const,
+      emailVerified: true,
+      sessionId: 1,
+    };
+  }
   return identityBySession((await cookies()).get(IDENTITY_COOKIE)?.value);
 }
 
 export async function logoutIdentity() {
   const store = await cookies();
+  if (isGoEngineEnabled()) {
+    const goToken = store.get("xingyu_session")?.value;
+    if (goToken) {
+      await fetch(`${goEngineBaseUrl()}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: `xingyu_session=${goToken}` },
+      }).catch(() => {});
+    }
+    store.set("xingyu_session", "", { httpOnly: true, sameSite: "lax", path: "/", maxAge: 0 });
+    return;
+  }
   const token = store.get(IDENTITY_COOKIE)?.value;
   if (token) await env.DB.prepare("UPDATE user_sessions SET revoked_at=? WHERE session_hash=?").bind(Math.floor(Date.now() / 1000), await sessionDigest(token)).run();
   store.set(IDENTITY_COOKIE, "", { httpOnly: true, secure: adminRuntimeEnv().APP_ENV !== "development", sameSite: "lax", path: "/", maxAge: 0 });
@@ -159,6 +186,7 @@ export async function logoutIdentity() {
 export async function isOwnerIdentity() {
   const user = await currentIdentity();
   if (!user) return false;
+  if (isGoEngineEnabled()) return true;
   const row = await env.DB.prepare("SELECT 1 AS yes FROM site_memberships WHERE user_id=? AND role='owner'").bind(user.userId).first();
   return !!row;
 }

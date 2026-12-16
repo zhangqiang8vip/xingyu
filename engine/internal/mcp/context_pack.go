@@ -1,0 +1,193 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/memory"
+	"github.com/xingyu/engine/internal/rag"
+)
+
+// packBudgetChars converts a token budget into an approximate rune budget (mixed CN/EN ~2.5-3 runes/token).
+func packBudgetChars(tokenBudget int) (int, int) {
+	if tokenBudget <= 0 {
+		tokenBudget = 2000
+	}
+	if tokenBudget < 400 {
+		tokenBudget = 400
+	}
+	if tokenBudget > 8000 {
+		tokenBudget = 8000
+	}
+	return tokenBudget, tokenBudget * 3
+}
+
+func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalContext, query string, spaceIDs []uuid.UUID, tokenBudget int, includeMemories, includeRelations bool) (map[string]any, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "query is required", nil)
+	}
+	budgetTok, budgetChars := packBudgetChars(tokenBudget)
+	usedChars := 0
+	truncated := false
+
+	// 1. Recall relevant long-term memories (up to 25% of budget)
+	packedMemories := make([]map[string]any, 0)
+	if includeMemories && s.memSvc != nil {
+		memLimitChars := budgetChars / 4
+		if mems, err := s.memSvc.Recall(ctx, pc, memory.RecallInput{Query: q, Limit: 6}); err == nil {
+			for _, m := range mems {
+				b, _ := json.Marshal(m.Content)
+				summary := truncateRunes(string(b), 220)
+				cost := len([]rune(m.CanonicalKey)) + len([]rune(summary)) + 40
+				if usedChars+cost > memLimitChars {
+					truncated = true
+					break
+				}
+				usedChars += cost
+				packedMemories = append(packedMemories, map[string]any{
+					"key":       m.CanonicalKey,
+					"scope":     m.ScopeType,
+					"epistemic": m.EpistemicStatus,
+					"content":   summary,
+				})
+			}
+		}
+	}
+
+	// 2. Hybrid BM25 + pgvector RRF search
+	packedChunks := make([]map[string]any, 0)
+	strategy := ""
+	seenChunk := make(map[string]bool)
+	topDocIDs := make([]uuid.UUID, 0, 3)
+	seenDoc := make(map[uuid.UUID]bool)
+
+	if s.ragSvc != nil {
+		res, err := s.ragSvc.Search(ctx, pc, rag.SearchRequest{
+			Query:    q,
+			SpaceIDs: spaceIDs,
+			TopK:     10,
+		})
+		if err != nil {
+			return nil, err
+		}
+		strategy = string(res.StrategyUsed)
+		chunkBudget := budgetChars - 400 // reserve small room for relations
+		if chunkBudget < 600 {
+			chunkBudget = budgetChars
+		}
+		for _, h := range res.Hits {
+			key := fmt.Sprintf("%s:%d:%d", h.DocumentID, h.StartLine, h.EndLine)
+			if seenChunk[key] {
+				continue
+			}
+			seenChunk[key] = true
+			if !seenDoc[h.DocumentID] && len(topDocIDs) < 3 {
+				seenDoc[h.DocumentID] = true
+				topDocIDs = append(topDocIDs, h.DocumentID)
+			}
+			remaining := chunkBudget - usedChars
+			if remaining < 120 {
+				truncated = true
+				break
+			}
+			snip := strings.TrimSpace(h.Snippet)
+			if len([]rune(snip)) > remaining-80 {
+				snip = truncateRunes(snip, remaining-80)
+				truncated = true
+			}
+			usedChars += len([]rune(snip)) + len([]rune(h.Title)) + 60
+			packedChunks = append(packedChunks, map[string]any{
+				"document_id": h.DocumentID,
+				"title":       h.Title,
+				"path":        h.ASTPath,
+				"lines":       fmt.Sprintf("%d-%d", h.StartLine, h.EndLine),
+				"score":       h.Score,
+				"source":      h.Source,
+				"snippet":     snip,
+			})
+		}
+	}
+
+	// 3. Citation Graph relations for top matched documents
+	packedRels := make([]map[string]any, 0)
+	if includeRelations && s.docSvc != nil {
+		for _, did := range topDocIDs {
+			rels, err := s.docSvc.ListRelations(ctx, pc, did)
+			if err != nil {
+				continue
+			}
+			for _, rel := range rels {
+				if len(packedRels) >= 8 {
+					break
+				}
+				packedRels = append(packedRels, map[string]any{
+					"source_document_id": rel.SourceDocumentID,
+					"target_uri":         rel.TargetURI,
+					"relation_type":      rel.RelationType,
+				})
+			}
+		}
+	}
+
+	estTok := usedChars / 3
+	if estTok < 1 && (len(packedChunks) > 0 || len(packedMemories) > 0) {
+		estTok = 1
+	}
+
+	return map[string]any{
+		"query":            q,
+		"strategy":         strategy,
+		"token_budget":     budgetTok,
+		"estimated_tokens": estTok,
+		"truncated":        truncated,
+		"memories":         packedMemories,
+		"chunks":           packedChunks,
+		"relations":        packedRels,
+		"hint":             "Context packed in 1 call (hybrid search + memories + citation graph). Use document_get(mode='section') for more lines or document_patch to edit.",
+	}, nil
+}
+
+func (s *Server) buildKnowledgeHealth(ctx context.Context, pc *domain.PrincipalContext, limit int) (map[string]any, error) {
+	if limit <= 0 || limit > 30 {
+		limit = 10
+	}
+	proposals, _ := s.docSvc.ListOpenProposals(ctx, pc, limit)
+	conflicts, _ := s.docSvc.ListOpenConflicts(ctx, pc, limit)
+
+	var stale any = []any{}
+	staleCount := 0
+	if s.collabSvc != nil {
+		if st, err := s.collabSvc.ListStaleDocuments(ctx, pc); err == nil {
+			stale = st
+			staleCount = len(st)
+		}
+	}
+
+	var misses any = []any{}
+	missCount := 0
+	if s.ragSvc != nil {
+		if ms, err := s.ragSvc.ListSearchMisses(ctx, pc, limit); err == nil {
+			misses = ms
+			missCount = len(ms)
+		}
+	}
+
+	return map[string]any{
+		"summary": map[string]int{
+			"open_proposals":  len(proposals),
+			"open_conflicts":  len(conflicts),
+			"stale_documents": staleCount,
+			"search_misses":   missCount,
+		},
+		"open_proposals":  proposals,
+		"open_conflicts":  conflicts,
+		"stale_documents": stale,
+		"search_misses":   misses,
+	}, nil
+}

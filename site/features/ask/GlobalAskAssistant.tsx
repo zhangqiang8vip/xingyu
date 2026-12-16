@@ -10,6 +10,12 @@ const AskChat = lazy(() => import("./AskChat"));
 /** Mounted once in the root layout, so page navigation does not create AI memory or duplicate launchers. */
 export default function GlobalAskAssistant() {
   const pathname = usePathname();
+  // 全局问答只认识主站，不能在其他作者的博客中冒充当前站点。
+  if (/^\/(blog|saas|studio)(\/|$)/.test(pathname)) return null;
+  return <SiteAssistant pathname={pathname} />;
+}
+
+function SiteAssistant({ pathname }: { pathname: string }) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);

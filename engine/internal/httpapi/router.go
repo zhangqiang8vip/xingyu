@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -198,6 +199,9 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, req *http.Request) {
 		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.AuthorizationServerMetadata())
 	})
+	r.mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.AuthorizationServerMetadata())
+	})
 	r.mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, req *http.Request) {
 		var in struct {
 			GrantType    string `json:"grant_type"`
@@ -207,9 +211,28 @@ func (r *Router) registerRoutes() {
 			ClientID     string `json:"client_id"`
 			RefreshToken string `json:"refresh_token"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
-			return
+		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
+		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			if err := req.ParseForm(); err != nil {
+				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid form body", nil))
+				return
+			}
+			in.GrantType = req.FormValue("grant_type")
+			in.Code = req.FormValue("code")
+			in.CodeVerifier = req.FormValue("code_verifier")
+			in.RedirectURI = req.FormValue("redirect_uri")
+			in.ClientID = req.FormValue("client_id")
+			in.RefreshToken = req.FormValue("refresh_token")
+		} else {
+			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+				return
+			}
+		}
+		if in.ClientID == "" {
+			if u, _, ok := req.BasicAuth(); ok && u != "" {
+				in.ClientID = u
+			}
 		}
 		var (
 			tok *auth.TokenResponse
@@ -233,11 +256,21 @@ func (r *Router) registerRoutes() {
 	// ============================================================
 	// MCP 2026-07-28 Stateless Streamable HTTP endpoint
 	// ============================================================
+	r.mux.HandleFunc("/mcp/public", func(w http.ResponseWriter, req *http.Request) {
+		r.metrics.MCPRequestsTotal.Add(1)
+		if !r.pubLimiter.Allow(req.RemoteAddr) {
+			w.Header().Set("Retry-After", "60")
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "rate limit exceeded", nil))
+			return
+		}
+		r.svc.MCP.HandlePublicHTTP(w, req, "xingyu")
+	})
+
 	r.mux.HandleFunc("/mcp", func(w http.ResponseWriter, req *http.Request) {
 		r.metrics.MCPRequestsTotal.Add(1)
 		pc, err := r.authenticate(req)
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="/.well-known/oauth-protected-resource/mcp"`)
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, strings.TrimRight(r.svc.PublicBaseURL, "/")))
 			domain.WriteError(w, "", err)
 			return
 		}
@@ -259,6 +292,27 @@ func (r *Router) registerRoutes() {
 	// ============================================================
 	r.mux.HandleFunc("GET /api/v1/me", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		domain.WriteJSON(w, http.StatusOK, pc)
+	}))
+	r.mux.HandleFunc("POST /api/v1/rooms/heartbeat", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			NodeID       string         `json:"node_id"`
+			Rooms        []string       `json:"rooms"`
+			RoomsMeta    map[string]any `json:"rooms_meta"`
+			Agents       []string       `json:"agents"`
+			WorktreeMode bool           `json:"worktree_mode"`
+			SafeMode     bool           `json:"safe_mode"`
+			Status       string         `json:"status"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		res, err := r.svc.MCP.RelayHeartbeat(req.Context(), pc, in.NodeID, in.Rooms, in.Agents, in.RoomsMeta, in.WorktreeMode, in.SafeMode, in.Status)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
 	}))
 	r.mux.HandleFunc("GET /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
@@ -320,6 +374,29 @@ func (r *Router) registerRoutes() {
 		}
 		in.DocumentID = id
 		res, err := r.svc.Doc.Update(req.Context(), pc, in)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		status := http.StatusOK
+		if res.Status == "conflict" {
+			status = http.StatusConflict
+		}
+		domain.WriteJSON(w, status, res)
+	}))
+	r.mux.HandleFunc("POST /api/v1/documents/{id}/patch", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		var in doc.PatchInput
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		in.DocumentID = id
+		res, err := r.svc.Doc.Patch(req.Context(), pc, in)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
