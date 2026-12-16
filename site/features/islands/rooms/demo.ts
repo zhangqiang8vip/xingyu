@@ -102,8 +102,14 @@ export function demoRoomSnapshot(lang: Language, room: string): Snapshot {
         safe_mode: true,
         worktree_mode: true,
         rooms_meta: {
-          xingyu: { branch: "feat/studio-3087", head_sha: "6a3167d", dirty_files: 3, head_ts: Math.floor(now / 1000) },
-          "docs-site": { branch: "main", head_sha: "bb91d0b", dirty_files: 0, head_ts: Math.floor(now / 1000) },
+          xingyu: {
+            branch: "feat/studio-3087", head_sha: "6a3167d", dirty_files: 3, head_ts: Math.floor(now / 1000),
+            sessions: [
+              { agent: "claude", id: "sess-claude-01", title: "[XY:xingyu/studio-3087] Studio 作战室前端落地", xy_tagged: true, updated_at: ago(5) },
+              { agent: "codex", id: "sess-codex-02", title: "[XY:xingyu/adr-idempotency] 多租户幂等键评审", xy_tagged: true, updated_at: ago(11) },
+            ],
+          },
+          "docs-site": { branch: "main", head_sha: "bb91d0b", dirty_files: 0, head_ts: Math.floor(now / 1000), sessions: [] },
         },
       },
       {

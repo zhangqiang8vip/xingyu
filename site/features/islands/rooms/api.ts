@@ -2,10 +2,20 @@ import { useEffect, useState } from "react";
 import { request, type StudioProps } from "../studio-kit";
 
 export type Translate = StudioProps["locale"]["t"];
+export type LocalSession = {
+  agent: string;
+  id: string;
+  title: string;
+  xy_tagged?: boolean;
+  updated_at?: string;
+};
 export type Relay = {
   node_id: string; agents: string[]; rooms: string[]; last_seen_at: string;
   safe_mode: boolean; worktree_mode: boolean;
-  rooms_meta?: Record<string, { branch?: string; head_sha?: string; dirty_files?: number; head_ts?: number }>;
+  rooms_meta?: Record<string, {
+    branch?: string; head_sha?: string; dirty_files?: number; head_ts?: number;
+    sessions?: LocalSession[];
+  }>;
 };
 export type Question = { id: string; room: string; from_agent: string; body: string; at: string; session?: string };
 export type Message = Question & {
@@ -91,7 +101,7 @@ export type Post = {
   kind: "dispatch" | "status" | "question" | "decision" | "handoff" | "review";
   room: string; body: string; session?: string; session_title?: string; target_node?: string;
   to_agent?: string; reply_to_id?: string; confirm_stale?: boolean;
-  model?: string; auto_attach?: boolean; rejected_alternatives?: string[];
+  native_session_id?: string; model?: string; auto_attach?: boolean; rejected_alternatives?: string[];
 };
 type Receipt = { message_id: string; warning?: string };
 type McpResponse = { error?: { message: string }; result?: { content: { text: string }[] } };

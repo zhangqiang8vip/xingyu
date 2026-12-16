@@ -16,14 +16,6 @@ type Props = {
   sent: (room: string, post: Post, warning?: string) => void; offline: boolean; demo?: boolean;
 };
 
-const MODEL_PRESETS: Record<string, string[]> = {
-  claude: ["claude-opus-4-6", "claude-sonnet-4-6"],
-  codex: ["gpt-5.3-codex", "o4-mini"],
-  gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
-  antigravity: ["gemini-4-neon", "gemini-4-pro"],
-  cursor: ["claude-sonnet-4-6", "gpt-5.3-codex"],
-};
-
 export default function Composer({ compose, data, t, close, sent, offline, demo }: Props) {
   const { question } = compose;
   const dispatch = compose.kind === "dispatch";
@@ -31,16 +23,17 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
   const [kind, setKind] = useState(compose.kind);
   const [node, setNode] = useState(compose.target_node || "");
   const [agent, setAgent] = useState(compose.to_agent || "");
+  const [nativeSessionId, setNativeSessionId] = useState("");
   const [session, setSession] = useState(question?.session || compose.session || "");
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
   const [autoAttach, setAutoAttach] = useState(true);
   const [rejected, setRejected] = useState("");
   const [body, setBody] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [confirmStale, setConfirmStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [stale, setStale] = useState(false);
-  const [review, setReview] = useState(false);
   const modal = useRef<HTMLDialogElement>(null);
   const lock = useRef(false);
 
@@ -50,43 +43,39 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
     return () => el.close();
   }, []);
 
-  // Dynamically extract existing sessions, session_titles, and models from live War Room messages
-  const knownSessions = useMemo(() => {
-    const map = new Map<string, { session: string; title?: string; model?: string }>();
-    for (const m of data.messages) {
-      if (room.trim() && m.room !== room.trim()) continue;
-      if (!m.session) continue;
-      const prev = map.get(m.session);
-      map.set(m.session, {
-        session: m.session,
-        title: prev?.title || m.session_title,
-        model: prev?.model || m.model,
-      });
-    }
-    return [...map.values()];
-  }, [data.messages, room]);
-
-  const modelChoices = useMemo(() => {
-    const seen = data.messages.map(m => m.model).filter((x): x is string => Boolean(x));
-    const preset = MODEL_PRESETS[agent.toLowerCase()] ?? [];
-    return [...new Set([...preset, ...seen])];
-  }, [data.messages, agent]);
-
   const choices = data.online_relays.filter(n => n.rooms.includes(room.trim()) && n.agents.length);
-  const selected = choices.find(n => n.node_id === node);
+  const selected = choices.find(n => n.node_id === node) ?? (choices.length === 1 ? choices[0] : undefined);
+  const activeNode = selected?.node_id ?? node;
   const info = selected?.rooms_meta?.[room.trim()];
   const maxHeadTs = Math.max(0, ...choices.map(n => n.rooms_meta?.[room.trim()]?.head_ts ?? 0));
   const isNodeStale = !!(info?.head_ts && maxHeadTs > info.head_ts + 60);
+
+  // REAL local CLI sessions reported live by xingyu_relay.py heartbeat
+  const liveNativeSessions = useMemo(() => {
+    const list = info?.sessions ?? [];
+    if (!agent) return list;
+    return list.filter(s => s.agent.toLowerCase() === agent.toLowerCase());
+  }, [info?.sessions, agent]);
+
+  // Real models only from actual room history (never hardcoded fake presets)
+  const observedModels = useMemo(() => {
+    return [...new Set(data.messages.map(m => m.model).filter((x): x is string => Boolean(x)))];
+  }, [data.messages]);
+
   const closed = question && !data.pending_decisions.some(q => q.id === question.id);
   const disabled = busy || offline || closed || !room.trim() || !body.trim() ||
-    (dispatch && !selected?.agents.includes(agent)) || !data.can_post;
-  const heading = dispatch ? t("向原生 Agent 派发任务", "Dispatch to native Agent")
-    : question ? t("拍板回复决策", "Record ADR decision")
-    : t("发布黑板消息", "Post to War Room");
+    (dispatch && (!activeNode || !selected?.agents.includes(agent))) || !data.can_post;
+
+  const heading = dispatch ? t("派发任务", "Dispatch Task")
+    : question ? t("拍板决策", "Record Decision")
+    : t("发布黑板动态", "Post Update");
 
   async function submit() {
     if (disabled || lock.current) return;
-    if (!review) { setReview(true); return; }
+    if (dispatch && isNodeStale && !confirmStale) {
+      setConfirmStale(true);
+      return;
+    }
     lock.current = true;
     setBusy(true);
     setError("");
@@ -98,12 +87,13 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
         body: body.trim(),
         session: session.trim() || undefined,
         ...(dispatch ? {
-          target_node: node,
+          target_node: activeNode,
           to_agent: agent,
+          native_session_id: nativeSessionId || undefined,
           session_title: title.trim() || undefined,
           model: model.trim() || undefined,
           auto_attach: autoAttach,
-          confirm_stale: stale || isNodeStale,
+          confirm_stale: confirmStale || isNodeStale,
         } : {}),
         ...(question ? { reply_to_id: question.id, to_agent: question.from_agent } : {}),
         ...(kind === "decision" && rejectedList.length ? { rejected_alternatives: rejectedList } : {}),
@@ -112,7 +102,7 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
       sent(post.room, post, result.warning);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      setStale(dispatch && message.includes("stale_node_confirmation_required"));
+      if (dispatch && message.includes("stale_node_confirmation_required")) setConfirmStale(true);
       setError(message);
     } finally {
       lock.current = false;
@@ -121,124 +111,168 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
   }
 
   function cancel() {
-    if (!busy && (!body.trim() || window.confirm(t("放弃这条未发送的消息？", "Discard this unsent message?")))) close();
+    if (!busy) close();
   }
 
-  return <dialog className="rm-dialog" ref={modal} aria-label={heading} onCancel={event => { event.preventDefault(); cancel(); }}>
-    <form className="st-stack" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <div className="rm-between rm-dialog-head">
+  return <dialog className="rm-drawer" ref={modal} aria-label={heading}
+    onCancel={e => { e.preventDefault(); cancel(); }}
+    onClick={e => { if (e.target === e.currentTarget) cancel(); }}>
+    <form className="rm-drawer-shell" onSubmit={e => { e.preventDefault(); void submit(); }}
+      onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void submit(); } }}>
+
+      <header className="rm-drawer-head">
         <div>
-          <h2 className="st-title">{heading}</h2>
-          <p className="st-muted" style={{ fontSize: 12 }}>
-            {dispatch ? t("原子认领 · 隔离 Git Worktree · PreToolUse 文件硬锁", "Atomic claim · Isolated git worktree · PreToolUse lease guard")
-              : t("实时同步至作战室黑板与在线节点", "Synced to War Room blackboard & online relays")}
-          </p>
+          <h2>{heading}</h2>
+          <p>{room ? `#${room}` : t("选择项目房间", "Select room")}{activeNode ? ` · ${activeNode}` : ""}{agent ? ` · @${agent}` : ""}</p>
         </div>
-        <button className="is-icon" type="button" disabled={busy} onClick={cancel} aria-label={t("关闭", "Close")}><Icon name="close" /></button>
-      </div>
-      {question && <blockquote>{question.body}</blockquote>}
-      {review ? <>
-        <div className="rm-card">
-          <strong>#{room} {session && " / " + session}</strong>
-          {dispatch && <p className="st-muted">{node} · @{agent}{model ? " · " + model : ""} · {info?.branch || "—"} {info?.head_sha?.slice(0, 7)} {title}</p>}
-          {dispatch && isNodeStale && <p role="alert">{t("注意：该电脑的 Git HEAD 落后于其他在线节点，确认将继续以 confirm_stale 派单。", "Warning: this computer's Git HEAD lags behind another online node.")}</p>}
-        </div>
-        <blockquote>{body}</blockquote>
-      </> : <>
-        {!question && !dispatch && <label>{t("消息类型", "Type")}
-          <select className="st-field" value={kind} onChange={e => setKind(e.target.value as Post["kind"])}>
-            <option value="status">{t("进展 (status)", "Update (status)")}</option>
-            <option value="decision">{t("架构决策 (decision)", "Decision (ADR)")}</option>
-            <option value="question">{t("待决策问题 (question)", "Question")}</option>
-            <option value="handoff">{t("交接 (handoff)", "Handoff")}</option>
-            <option value="review">{t("评审意见 (review)", "Review")}</option>
-          </select>
-        </label>}
-        <label>{t("项目房间", "Project room")}
-          <input required className="st-field" value={room} disabled={!!question} placeholder={t("选择或输入任意房间名", "Choose or type any room")} list="rm-projects"
-            onChange={e => { setRoom(e.target.value); setNode(""); setAgent(""); }} />
-          <datalist id="rm-projects">{data.rooms.map(r => <option key={r} value={r} />)}</datalist>
-        </label>
-        {dispatch && <>
-          <div className="rm-pair">
-            <label>{t("目标电脑 (Relay)", "Target computer")}
-              <select className="st-field" required value={node} onChange={e => { setNode(e.target.value); setAgent(""); }}>
-                <option value="">{t("选择在线设备", "Choose computer")}</option>
-                {choices.map(n => <option key={n.node_id} value={n.node_id}>{n.node_id}</option>)}
-              </select>
-            </label>
-            <label>{t("原生 Agent", "Native Agent")}
-              <select className="st-field" required disabled={!selected} value={agent} onChange={e => setAgent(e.target.value)}>
-                <option value="">{t("选择 Agent", "Choose agent")}</option>
-                {selected?.agents.map(a => <option key={a} value={a}>@{a}</option>)}
-              </select>
-            </label>
-          </div>
-          {!choices.length && <p className="st-muted">{t("此房间暂无在线 Relay 节点。请在本机运行 xingyu relay up。", "No online relay nodes for this room.")}</p>}
-          {info && <div className="rm-tags">
-            <span className="rm-code">{info.branch}</span>
-            {info.head_sha && <span className="rm-code">{info.head_sha.slice(0, 7)}</span>}
-            <span className="rm-tag">{info.dirty_files ?? 0} {t("处变更", "dirty")}</span>
-            {isNodeStale && <span className="rm-tag rm-tag-warn">{t("代码滞后", "Stale HEAD")}</span>}
-          </div>}
-          <div className="rm-pair">
-            <label>{t("窗口主题 (session_title)", "Window title")}
-              <input className="st-field" value={title} onChange={e => setTitle(e.target.value)}
-                list="rm-titles" placeholder={t("可手填或下方点选已有会话自动带出", "Type or pick an existing session")} />
-              <datalist id="rm-titles">{knownSessions.filter(s => s.title).map(s => <option key={s.session} value={s.title} />)}</datalist>
-            </label>
-            <label>{t("指定模型（可选）", "Model override (optional)")}
-              <input className="st-field" value={model} onChange={e => setModel(e.target.value)}
-                list="rm-models" placeholder={t("默认跟随本地 CLI 配置", "Default CLI model")} />
-              <datalist id="rm-models">{modelChoices.map(m => <option key={m} value={m} />)}</datalist>
-            </label>
-          </div>
-          {modelChoices.length > 0 && <div className="rm-tags">
-            <small className="st-muted">{t("快捷模型：", "Models:")}</small>
-            {modelChoices.slice(0, 4).map(m => <button key={m} type="button" className="rm-pill"
-              aria-pressed={model === m} onClick={() => setModel(model === m ? "" : m)}>{m}</button>)}
-          </div>}
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 400, cursor: "pointer" }}>
-            <input type="checkbox" checked={autoAttach} onChange={e => setAutoAttach(e.target.checked)} />
-            {t("优先复用该电脑上已有的同名会话窗口 (auto_attach)", "Reuse existing local CLI session if present (auto_attach)")}
-          </label>
-        </>}
-        <label>{t("会话泳道 (session)", "Session lane")}
-          <input className="st-field" value={session} onChange={e => setSession(e.target.value)}
-            list="rm-sessions" placeholder="default / auth-refactor" />
-          <datalist id="rm-sessions">{knownSessions.map(s => <option key={s.session} value={s.session} />)}</datalist>
-        </label>
-        {knownSessions.length > 0 && <div className="rm-tags">
-          <small className="st-muted">{t("复用已有会话：", "Existing sessions:")}</small>
-          {knownSessions.slice(0, 4).map(s => <button key={s.session} type="button" className="rm-pill"
-            aria-pressed={session === s.session}
-            onClick={() => {
-              setSession(s.session);
-              if (s.title) setTitle(s.title);
-              if (s.model && !model) setModel(s.model);
-            }}>
-            {s.session}{s.title ? " · " + s.title : ""}
-          </button>)}
-        </div>}
-        <label>{dispatch ? t("任务指令", "Instructions") : t("正文内容", "Message")}
-          <textarea className="st-field" value={body} onChange={e => setBody(e.target.value)} required rows={4} />
-        </label>
-        {kind === "decision" && <label>{t("已否决的备选方案（可选，每行一条，用于 ADR 因果链）", "Rejected alternatives (optional, one per line)")}
-          <textarea className="st-field" value={rejected} onChange={e => setRejected(e.target.value)} rows={2} />
-        </label>}
-      </>}
-      {closed && <p role="alert">{t("问题已处理或不在当前列表，请刷新后再试。", "This question is no longer open.")}</p>}
-      {offline && <p role="alert">{t("连接中断，恢复后可继续。", "Connection lost.")}</p>}
-      {error && <p role="alert">{error}</p>}
-      <div className="rm-footer">
-        {review && <button type="button" disabled={busy} className="st-btn" onClick={() => { setReview(false); setStale(false); setError(""); }}>{t("返回修改", "Edit")}</button>}
-        <button type="submit" className="st-btn st-primary" disabled={disabled}>
-          {busy ? t("提交中…", "Sending…") : !review ? t("核对内容", "Review")
-            : stale ? t("确认使用较旧节点派单", "Confirm stale node")
-            : dispatch ? t("确认派单", "Confirm dispatch")
-            : t("确认发送", "Confirm send")}
+        <button className="is-icon" type="button" disabled={busy} onClick={cancel} aria-label={t("关闭", "Close")}>
+          <Icon name="close" size={19} />
         </button>
+      </header>
+
+      <div className="rm-drawer-body">
+        {question && <blockquote className="rm-drawer-quote">{question.body}</blockquote>}
+
+        {/* Room selector pills */}
+        {!question && <div className="rm-drawer-sec">
+          <span className="rm-drawer-label">{t("项目房间", "Room")}</span>
+          <div className="rm-seg-row">
+            {data.rooms.map(r => <button key={r} type="button" className="rm-seg"
+              aria-pressed={room === r} onClick={() => { setRoom(r); setNode(""); setAgent(""); setNativeSessionId(""); }}>
+              #{r}
+            </button>)}
+          </div>
+        </div>}
+
+        {/* Kind selector for general posts */}
+        {!question && !dispatch && <div className="rm-drawer-sec">
+          <span className="rm-drawer-label">{t("类型", "Kind")}</span>
+          <div className="rm-seg-row">
+            {([
+              ["decision", t("ADR 决策", "ADR")],
+              ["status", t("进展", "Update")],
+              ["question", t("待拍板", "Question")],
+              ["handoff", t("交接", "Handoff")],
+              ["review", t("评审", "Review")],
+            ] as const).map(([k, lbl]) => <button key={k} type="button" className="rm-seg"
+              aria-pressed={kind === k} onClick={() => setKind(k)}>{lbl}</button>)}
+          </div>
+        </div>}
+
+        {/* Dispatch target computer & native agent pills (zero ugly select dropdowns!) */}
+        {dispatch && <>
+          <div className="rm-drawer-sec">
+            <span className="rm-drawer-label">{t("目标电脑 (Relay)", "Workstation")}</span>
+            {!choices.length ? <p className="st-muted" style={{ fontSize: 13 }}>{t("该房间暂无在线 Relay 节点。", "No online relays for this room.")}</p> :
+              <div className="rm-seg-row">
+                {choices.map(n => {
+                  const m = n.rooms_meta?.[room.trim()];
+                  const stale = !!(m?.head_ts && maxHeadTs > m.head_ts + 60);
+                  return <button key={n.node_id} type="button" className="rm-seg"
+                    aria-pressed={activeNode === n.node_id}
+                    onClick={() => { setNode(n.node_id); setAgent(""); setNativeSessionId(""); setConfirmStale(false); }}>
+                    <span className="rm-sonar" data-live="true" />
+                    {n.node_id}
+                    {m?.branch && <small>{m.branch}</small>}
+                    {stale && <small style={{ color: "#d88822" }}>{t("滞后", "stale")}</small>}
+                  </button>;
+                })}
+              </div>}
+          </div>
+
+          {selected && <div className="rm-drawer-sec">
+            <span className="rm-drawer-label">{t("原生 CLI Agent", "Native Agent")}</span>
+            <div className="rm-seg-row">
+              {selected.agents.map(a => <button key={a} type="button" className="rm-seg"
+                aria-pressed={agent === a}
+                onClick={() => { setAgent(a); setNativeSessionId(""); }}>
+                @{a}
+              </button>)}
+            </div>
+          </div>}
+
+          {/* REAL local CLI windows reported by Relay heartbeat */}
+          {selected && agent && <div className="rm-drawer-sec">
+            <span className="rm-drawer-label">
+              {t("本机已有原生窗口（来自 Relay 心跳）", "Live local CLI windows (from Relay)")}
+            </span>
+            <div className="rm-win-list">
+              <button type="button" className="rm-win-item" aria-pressed={!nativeSessionId}
+                onClick={() => { setNativeSessionId(""); setTitle(""); }}>
+                <strong>+ {t("新建独立会话窗口", "Start fresh session")}</strong>
+                <small>{t("在隔离 Git Worktree 中启动新窗口", "Launches in isolated git worktree")}</small>
+              </button>
+              {liveNativeSessions.map(s => <button key={s.id} type="button" className="rm-win-item"
+                aria-pressed={nativeSessionId === s.id}
+                onClick={() => { setNativeSessionId(s.id); setTitle(s.title); }}>
+                <strong>{s.title || s.id}</strong>
+                <small>@{s.agent} · {s.id.slice(0, 14)}</small>
+              </button>)}
+            </div>
+          </div>}
+        </>}
+
+        {/* Main Instructions / Message Body */}
+        <div className="rm-drawer-sec">
+          <span className="rm-drawer-label">{dispatch ? t("任务指令", "Instructions") : t("内容", "Message")}</span>
+          <textarea className="rm-drawer-textarea" required rows={5} value={body} onChange={e => setBody(e.target.value)}
+            placeholder={dispatch ? t("清晰描述需要该 Agent 完成的目标与验收标准…", "Describe the goal and acceptance criteria…")
+              : t("写下你的决策、进展或评审意见…", "Write your decision, update, or review…")} />
+        </div>
+
+        {/* Clean collapsible Advanced options (no clutter unless needed) */}
+        <button type="button" className="rm-adv-toggle" onClick={() => setShowAdvanced(!showAdvanced)}>
+          <span>{t("高级选项（会话名 / 窗口标题 / 模型覆盖）", "Advanced (session / title / model)")}</span>
+          <Icon name="down" size={14} />
+        </button>
+
+        {showAdvanced && <div className="rm-adv-box">
+          <label>
+            <span>{t("会话泳道 (session)", "Session lane")}</span>
+            <input className="st-field" value={session} onChange={e => setSession(e.target.value)} placeholder="default" />
+          </label>
+          {dispatch && <>
+            <label>
+              <span>{t("自定义窗口主题 (session_title)", "Custom window title")}</span>
+              <input className="st-field" value={title} onChange={e => setTitle(e.target.value)} placeholder={t("留空由 Relay 自动按会话命名", "Auto-named by Relay if empty")} />
+            </label>
+            <label>
+              <span>{t("模型覆盖（留空用本机 CLI 默认）", "Model override (optional)")}</span>
+              <input className="st-field" value={model} onChange={e => setModel(e.target.value)}
+                list="rm-real-models" placeholder={t("仅在需要覆盖默认模型时填写", "Leave blank for CLI default")} />
+              <datalist id="rm-real-models">{observedModels.map(m => <option key={m} value={m} />)}</datalist>
+            </label>
+            <label className="rm-check">
+              <input type="checkbox" checked={autoAttach} onChange={e => setAutoAttach(e.target.checked)} />
+              <span>{t("同名会话存在时自动复用 (auto_attach)", "Auto-attach matching session")}</span>
+            </label>
+          </>}
+          {kind === "decision" && <label>
+            <span>{t("已否决备选方案（每行一条）", "Rejected alternatives (one per line)")}</span>
+            <textarea className="st-field" rows={2} value={rejected} onChange={e => setRejected(e.target.value)} />
+          </label>}
+        </div>}
+
+        {confirmStale && <p className="rm-warn-strip" role="alert">
+          {t("该电脑的 Git HEAD 落后于其他在线节点。再次点击下方按钮确认强制派单。", "This workstation's Git HEAD lags behind another online node. Click again to confirm dispatch.")}
+        </p>}
+        {closed && <p role="alert">{t("该问题已闭环，请刷新列表。", "This question is already resolved.")}</p>}
+        {offline && <p role="alert">{t("网络已断开。", "You are offline.")}</p>}
+        {error && <p role="alert">{error}</p>}
       </div>
+
+      <footer className="rm-drawer-foot">
+        <span className="st-muted" style={{ fontSize: 12 }}>Ctrl + Enter</span>
+        <div className="st-row">
+          <button type="button" className="st-btn" disabled={busy} onClick={cancel}>{t("取消", "Cancel")}</button>
+          <button type="submit" className="st-btn st-primary" disabled={disabled}>
+            {busy ? t("发送中…", "Sending…")
+              : confirmStale ? t("确认落后节点派单", "Confirm stale dispatch")
+              : dispatch ? t("立即派单", "Dispatch")
+              : t("确认提交", "Submit")}
+          </button>
+        </div>
+      </footer>
     </form>
   </dialog>;
 }
