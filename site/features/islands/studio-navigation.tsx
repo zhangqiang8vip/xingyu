@@ -50,7 +50,7 @@ function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
     </summary>
     <div className="is-menu">
       <a href={studioUrl("settings", demo)} data-route-transition="none"><Icon name="tune"/>{t("账号设置", "Account")}</a>
-      <a href="/saas" data-route-transition="none"><Icon name="compass"/>{t("返回星屿", "Back to Xingyu")}</a>
+      <a href="/" data-route-transition="none"><Icon name="compass"/>{t("返回星屿", "Back to Xingyu")}</a>
       <button onClick={leave} disabled={busy}><Icon name="logout"/>{demo ? t("退出体验", "Leave demo") : t("退出登录", "Sign out")}</button>
       {failed && <p role="alert">{t("退出失败，请重试。", "Sign out failed. Retry.")}</p>}
     </div>
