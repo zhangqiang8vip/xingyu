@@ -320,22 +320,63 @@ def ensure_worktree(repo_dir: Path, room: str, session_name: str, agent: str) ->
     return wt_dir, branch
 
 
+def ensure_claude_lease_hook(work_dir: Path) -> None:
+    """Install Claude Code PreToolUse hard lease guard into <work_dir>/.claude/settings.local.json."""
+    guard_script = Path(__file__).resolve().parent / "xingyu_lease_guard.py"
+    if not guard_script.exists():
+        return
+    claude_dir = work_dir / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = claude_dir / "settings.local.json"
+    cfg: dict = {}
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+    cmd_str = f'"{sys.executable}" "{guard_script}"'
+    hooks = cfg.setdefault("hooks", {})
+    pre = hooks.setdefault("PreToolUse", [])
+    already = any(
+        isinstance(entry, dict)
+        and any(isinstance(h, dict) and "xingyu_lease_guard.py" in str(h.get("command", "")) for h in entry.get("hooks", []))
+        for entry in pre
+    )
+    if not already:
+        pre.append({
+            "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+            "hooks": [{"type": "command", "command": cmd_str}],
+        })
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def invoke_native_agent(
+    url: str,
+    pat: str,
     agent: str,
     room: str,
     session_name: str,
     model: str,
     prompt: str,
     cwd: Path,
+    repo_root: Path,
     timeout_sec: int,
     safe: bool,
+    enforce_lease_hook: bool,
 ) -> dict:
     skey = f"{room}:{session_name}:{agent}"
     prev_sid = get_saved_session(skey)
     cmd = build_official_cli_cmd(agent, prompt, prev_sid, model, timeout_sec, safe)
+    if enforce_lease_hook and agent == "claude":
+        ensure_claude_lease_hook(cwd)
     env = os.environ.copy()
     env["NO_COLOR"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["XINGYU_MCP_URL"] = url
+    env["XINGYU_PAT"] = pat
+    env["XINGYU_ROOM"] = room
+    env["XINGYU_AGENT"] = agent
+    env["XINGYU_REPO_ROOT"] = str(repo_root)
     started = time.time()
     try:
         proc = subprocess.run(
@@ -384,6 +425,7 @@ def execute_dispatch(
     msg: dict,
     use_worktree: bool,
     safe: bool,
+    enforce_lease_hook: bool,
     timeout_sec: int,
 ) -> None:
     mid = msg["id"]
@@ -398,7 +440,7 @@ def execute_dispatch(
         flush=True,
     )
 
-    result = invoke_native_agent(agent, room, session_name, model, task_body, work_dir, timeout_sec, safe)
+    result = invoke_native_agent(url, pat, agent, room, session_name, model, task_body, work_dir, repo_dir, timeout_sec, safe, enforce_lease_hook)
 
     log_dir = repo_dir / ".xingyu-relay-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -459,6 +501,7 @@ def main() -> int:
     p.add_argument("--agents", default="claude,codex,agy,grok,gemini", help="Comma-separated native CLI handles")
     p.add_argument("--default-model", action="append", default=[], help="Optional default model per agent, e.g. --default-model claude=sonnet")
     p.add_argument("--worktree", action="store_true", help="Isolate each (room, session, agent) in its own git worktree & branch")
+    p.add_argument("--enforce-lease-hook", action="store_true", help="Install hard PreToolUse lease guard hook (.claude/settings.local.json) to prevent file collisions")
     p.add_argument("--safe", action="store_true", help="Use read-only/sandbox/plan CLI flags")
     p.add_argument("--workers", type=int, default=3, help="Max concurrent native CLI workers")
     p.add_argument("--interval", type=float, default=3.0, help="Polling interval in seconds")
@@ -517,7 +560,9 @@ def main() -> int:
                                     execute_dispatch,
                                     args.url, args.pat, room, repo_dir,
                                     agent, default_models.get(agent, ""),
-                                    msg, args.worktree, args.safe, args.timeout,
+                                    msg, args.worktree, args.safe,
+                                    args.enforce_lease_hook or (not args.worktree),
+                                    args.timeout,
                                 ))
                         except Exception as exc:
                             print(f"[xingyu-relay] poll error ({room}/@{agent}): {exc}", file=sys.stderr, flush=True)

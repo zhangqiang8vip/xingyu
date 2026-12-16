@@ -25,3 +25,5 @@ engine/deploy/.env.prod
 # Local machine agent rule files
 AGENTS.md
 GEMINI.md
+.claude/settings.local.json
+engine/scripts/__pycache__/
