@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../icons";
+import { AgentIcon } from "./agent-icons";
 import { postMessage, type Post, type Question, type Snapshot, type Translate } from "./api";
 
 export type Compose = {
@@ -186,7 +187,7 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
               {selected.agents.map(a => <button key={a} type="button" className="rm-seg"
                 aria-pressed={agent === a}
                 onClick={() => { setAgent(a); setNativeSessionId(""); }}>
-                @{a}
+                <AgentIcon name={a} size={15} />@{a}
               </button>)}
             </div>
           </div>}

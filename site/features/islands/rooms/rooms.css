@@ -725,3 +725,13 @@ html[data-theme=dark] .rm-decision-banner { color: #ffd798; }
   flex-direction: column;
   gap: 10px;
 }
+
+.rm-brand-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid var(--rule);
+  display: grid;
+  place-items: center;
+  flex: none;
+}

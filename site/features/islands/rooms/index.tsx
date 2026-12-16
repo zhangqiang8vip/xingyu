@@ -5,6 +5,7 @@ import { distillDecisionToMemory, leaseResource, postMessage, time, useRoom, typ
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
 import Topology from "./topology";
+import { AgentBadge, AgentIcon } from "./agent-icons";
 import "./rooms.css";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -153,22 +154,6 @@ function LiveRooms({ room, onData }: {
   const state = useRoom(room);
   useEffect(() => { onData(state); }, [state.data, state.failure, state.live, state.rooms, state.refresh, onData]);
   return null;
-}
-
-const AGENT_PALETTE: Record<string, string> = {
-  claude: "#d97757",
-  codex: "#10a37f",
-  gemini: "#3b82f6",
-  antigravity: "#6366f1",
-  cursor: "#0ea5e9",
-  human: "#1268db",
-};
-
-function AgentAvatar({ name }: { name: string }) {
-  const key = name.toLowerCase();
-  const color = AGENT_PALETTE[key] || "#495a6e";
-  const label = key === "human" ? "H" : name.slice(0, 1).toUpperCase();
-  return <span className="rm-avatar" style={{ ["--agent-color" as string]: color }} title={"@" + name}>{label}</span>;
 }
 
 function ttlMins(expiresAt: string) {
@@ -417,31 +402,7 @@ export default function Rooms(props: StudioProps) {
     </div>}
     {failure && <p role="alert">{failure}</p>}
 
-    {/* 2. Key Operational Counters */}
-    <div className="rm-metrics">
-      <div className="rm-metric">
-        <small>{t("在线 Relay 电脑", "Online Relays")}</small>
-        <strong>{data?.online_relays.length ?? "—"}</strong>
-        <span>{t("点击下方 Agent 直接定向派单", "Click an agent below to dispatch")}</span>
-      </div>
-      <div className="rm-metric">
-        <small>{t("活跃会话泳道", "Session Lanes")}</small>
-        <strong>{data ? lanes.length : "—"}</strong>
-        <span>[XY:room/session]</span>
-      </div>
-      <div className="rm-metric">
-        <small>{t("待拍板决策", "Need Decision")}</small>
-        <strong>{data?.pending_decisions.length ?? "—"}</strong>
-        <span>{t("阻塞中的 [NEED_DECISION]", "Blocked awaiting sign-off")}</span>
-      </div>
-      <div className="rm-metric">
-        <small>{t("硬锁租约 / 漂移文档", "Leases / Drifted")}</small>
-        <strong>{data ? `${data.active_leases.length} / ${issueCount}` : "—"}</strong>
-        <span>PreToolUse + Knowledge Health</span>
-      </div>
-    </div>
-
-    {/* 3. Live Animated Multi-Machine Relay Topology Canvas */}
+    {/* 2. Live Animated Multi-Machine Relay Topology Canvas */}
     {data && <Topology
       data={data}
       room={room}
@@ -496,7 +457,7 @@ export default function Rooms(props: StudioProps) {
                 </button>
               </div>
               <div className="rm-tags">
-                {[...lane.agents].map(a => <span className="rm-tag" key={a}>@{a}</span>)}
+                {[...lane.agents].map(a => <span className="rm-tag" key={a}><AgentIcon name={a} size={13} />@{a}</span>)}
                 <span className="st-muted">{lane.messages.length} {t("条记录", "events")}</span>
               </div>
               <div className="rm-stepper" aria-label={t("会话执行进度", "Session pipeline")}>
@@ -537,7 +498,7 @@ export default function Rooms(props: StudioProps) {
         {data && stage === "timeline" && <div className="rm-timeline">
           {!filteredMessages.length ? <p className="st-muted">{t("当前筛选下没有消息。", "No messages match this filter.")}</p> :
             filteredMessages.map(msg => <article className="rm-rail-item" key={msg.id}>
-              <AgentAvatar name={msg.from_agent} />
+              <AgentBadge name={msg.from_agent} />
               <div className="rm-rail-card">
                 <div className="rm-between">
                   <div className="rm-tags">
@@ -620,25 +581,24 @@ export default function Rooms(props: StudioProps) {
 
       {/* Right Guardrail Column */}
       <div className="st-stack">
-        {/* Pending Decisions */}
-        <section className="st-panel st-stack">
+        {/* Pending Decisions (only shown when non-empty to keep layout clean) */}
+        {!!data?.pending_decisions.length && <section className="st-panel st-stack">
           <div className="rm-between">
             <h2 className="st-title">{t("待拍板决策", "Pending Decisions")}</h2>
-            {!!data?.pending_decisions.length && <span className="rm-tag rm-tag-warn">{data.pending_decisions.length}</span>}
+            <span className="rm-tag rm-tag-warn">{data.pending_decisions.length}</span>
           </div>
-          {!data?.pending_decisions.length ? <p className="st-muted">{t("所有阻塞问题均已闭环。", "All blocking questions resolved.")}</p> :
-            data.pending_decisions.map(q => <div className="rm-decision-card" key={q.id}>
-              <div className="rm-between">
-                <div className="rm-tags"><AgentAvatar name={q.from_agent} /><strong>@{q.from_agent}</strong><span className="rm-tag">#{q.room}</span></div>
-                <small className="st-muted">{time(q.at, lang)}</small>
-              </div>
-              <p className="rm-clamp">{q.body}</p>
-              <button type="button" className="st-btn st-primary" disabled={!data.can_post}
-                onClick={() => setReadingAdr({ ...q, pending: true })}>
-                {t("展开方案并拍板", "Read & unblock")}
-              </button>
-            </div>)}
-        </section>
+          {data.pending_decisions.map(q => <div className="rm-decision-card" key={q.id}>
+            <div className="rm-between">
+              <div className="rm-tags"><AgentBadge name={q.from_agent} /><strong>@{q.from_agent}</strong><span className="rm-tag">#{q.room}</span></div>
+              <small className="st-muted">{time(q.at, lang)}</small>
+            </div>
+            <p className="rm-clamp">{q.body}</p>
+            <button type="button" className="st-btn st-primary" disabled={!data.can_post}
+              onClick={() => setReadingAdr({ ...q, pending: true })}>
+              {t("展开方案并拍板", "Read & unblock")}
+            </button>
+          </div>)}
+        </section>}
 
         {/* Interactive File Lease Hard Lock Guard */}
         <section className="st-panel st-stack">
@@ -661,7 +621,7 @@ export default function Rooms(props: StudioProps) {
             data.active_leases.map(lease => <div className="rm-lease-card" key={lease.resource_key + lease.holder_agent}>
               <div className="rm-between">
                 <span className="rm-code" style={{ maxWidth: "68%", overflow: "hidden", textOverflow: "ellipsis" }}>{lease.resource_key}</span>
-                <div className="rm-tags"><AgentAvatar name={lease.holder_agent} /><small>@{lease.holder_agent}</small></div>
+                <div className="rm-tags"><AgentBadge name={lease.holder_agent} /><small>@{lease.holder_agent}</small></div>
               </div>
               {lease.note && <p className="st-muted" style={{ fontSize: 13 }}>{lease.note}</p>}
               <div className="rm-ttl-track" aria-hidden="true">

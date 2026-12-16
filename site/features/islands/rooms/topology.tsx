@@ -1,4 +1,5 @@
-import type { Relay, Snapshot, Translate } from "./api";
+import type { Snapshot, Translate } from "./api";
+import { AgentIcon, brandOf } from "./agent-icons";
 
 type Props = {
   data: Snapshot;
@@ -145,10 +146,10 @@ export default function Topology({ data, room, maxHeadByRoom, live, t, onDispatc
             <div className="rm-tags">
               {node.agents.map(a => <button key={a} type="button" className="rm-sat-btn"
                 disabled={!data.can_post}
-                style={{ ["--agent-color" as string]: AGENT_COLORS[a.toLowerCase()] || "var(--sea)" }}
+                style={{ ["--agent-color" as string]: brandOf(a).color }}
                 onClick={() => onDispatchAgent(node.node_id, a, metaRoom)}
                 title={t(`点击立即向 ${node.node_id} 的 @${a} 派单`, `Click to dispatch to @${a} on ${node.node_id}`)}>
-                <i />@{a}
+                <AgentIcon name={a} size={14} />@{a}
               </button>)}
             </div>
           </div>;
