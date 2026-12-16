@@ -18,6 +18,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
   - pipeline  : Run a bounded multi-round impl -> review -> fix -> merge pipeline with 4 anti-loop hard guards
+  - parallel  : Launch declarative multi-agent parallel streams from a JSON spec (with file-overlap check, merge & curate)
   - promote   : Promote a vetted Tier-2 entry (e.g. ADR-20261216-01) into Tier-1 canonical project docs
   - doctor    : Diagnose environment, cloud PAT, and multi-CLI MCP readiness (pass --fix to auto-configure)
 """
@@ -679,6 +680,32 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_parallel(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    node_id = cfg.get("node_id", "")
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    res = xy_orch.run_parallel_workstreams(
+        url=url,
+        pat=pat,
+        room=room,
+        repo_dir=repo_dir,
+        spec=spec,
+        base_ref=args.base,
+        test_cmd=args.test_cmd,
+        auto_merge=args.auto_merge,
+        auto_curate=args.auto_curate,
+        curator_agent=args.curator,
+        node_id=node_id,
+        default_models=cfg.get("default_models") or {},
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_config()
     if args.url:
@@ -897,6 +924,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_pl.add_argument("--url", default="")
     p_pl.add_argument("--pat", default="")
     p_pl.set_defaults(func=cmd_pipeline)
+
+    p_pa = sub.add_parser("parallel", help="Launch declarative multi-agent parallel workstreams from a JSON spec")
+    p_pa.add_argument("--dir", default=".")
+    p_pa.add_argument("--room", default="")
+    p_pa.add_argument("--spec", required=True, help="Path to JSON spec with `contract` and `streams[]`")
+    p_pa.add_argument("--base", default="main")
+    p_pa.add_argument("--test-cmd", default="", help="Unified integration test command after merging all streams")
+    p_pa.add_argument("--auto-merge", action="store_true", help="Squash-merge all succeeded streams into base")
+    p_pa.add_argument("--auto-curate", action="store_true", help="Dispatch isolated session=curator after merge & tests pass")
+    p_pa.add_argument("--curator", default="codex")
+    p_pa.add_argument("--url", default="")
+    p_pa.add_argument("--pat", default="")
+    p_pa.set_defaults(func=cmd_parallel)
 
     p_dr = sub.add_parser("doctor", help="Diagnose environment, cloud PAT, and multi-CLI MCP readiness")
     p_dr.add_argument("--fix", action="store_true", help="Safely auto-configure missing Codex/Grok XINGYU MCP entries (with .bak backup)")

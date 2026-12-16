@@ -369,3 +369,167 @@ def run_bounded_pipeline(
                 out["curator_dispatch_error"] = str(exc)
 
     return out
+
+
+def detect_file_ownership_overlaps(streams: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Static pre-flight collision check: ensure parallel streams do not claim overlapping file paths."""
+    owner_map: dict[str, str] = {}
+    overlaps: list[dict[str, Any]] = []
+    for st in streams:
+        sname = str(st.get("name") or st.get("session") or st.get("agent") or "stream")
+        for f in st.get("files") or []:
+            norm = str(f).strip().replace("\\", "/").lstrip("./").lower()
+            if not norm:
+                continue
+            if norm in owner_map and owner_map[norm] != sname:
+                overlaps.append({"file": norm, "streams": [owner_map[norm], sname]})
+            else:
+                owner_map[norm] = sname
+    return overlaps
+
+
+def run_parallel_workstreams(
+    *,
+    url: str,
+    pat: str,
+    room: str,
+    repo_dir: Path,
+    spec: dict[str, Any],
+    base_ref: str = "main",
+    test_cmd: str = "",
+    auto_merge: bool = False,
+    auto_curate: bool = False,
+    curator_agent: str = "codex",
+    node_id: str = "",
+    default_models: dict[str, str] | None = None,
+    timeout_sec: int = 240,
+    # Injectable hooks for deterministic unit testing
+    invoke_stream_fn: Callable[[dict[str, Any], Path, str], dict[str, Any]] | None = None,
+    merge_fn: Callable[..., dict[str, Any]] = xy_mg.squash_merge_branch,
+    post_fn: Callable[[str, str, str, dict[str, Any]], dict[str, Any]] = xy_kb.mcp_call,
+    test_runner_fn: Callable[[str, Path], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """
+    Declarative multi-agent parallel orchestrator (`xingyu.py parallel`):
+      1. Static pre-flight check rejects overlapping `files[]` ownership across streams.
+      2. Posts shared `contract` as a War Room `decision` (if configured).
+      3. Launches all streams concurrently in isolated git worktrees.
+      4. Optionally squash-merges all succeeded branches into `base_ref`, runs unified `test_cmd`,
+         and dispatches an isolated `session="curator"` rollup.
+    """
+    import concurrent.futures
+
+    streams = spec.get("streams") or []
+    if not isinstance(streams, list) or not streams:
+        return {"ok": False, "error": "spec must contain a non-empty `streams` array"}
+
+    overlaps = detect_file_ownership_overlaps(streams)
+    if overlaps:
+        return {
+            "ok": False,
+            "error": "overlapping file ownership detected across parallel streams; split files or run sequentially",
+            "overlaps": overlaps,
+        }
+
+    run_id = f"par-{uuid.uuid4().hex[:8]}"
+    contract = str(spec.get("contract") or "").strip()
+    if contract and url and pat:
+        try:
+            post_fn(url, pat, "room_post", {
+                "room": room,
+                "from_agent": "orchestrator",
+                "kind": "decision",
+                "body": f"[Parallel Contract | {run_id}]\n{contract[:1400]}",
+            })
+        except Exception:
+            pass
+
+    models_map = default_models or {}
+
+    def _run_one(st: dict[str, Any]) -> dict[str, Any]:
+        agent = str(st.get("agent") or "").strip().lower()
+        session = str(st.get("session") or st.get("name") or agent or "stream").strip()
+        model = str(st.get("model") or models_map.get(agent) or "").strip()
+        task = str(st.get("task") or "").strip()
+        files = [str(f) for f in (st.get("files") or [])]
+        work_dir, branch = xy_relay.ensure_worktree(repo_dir, room, session, agent)
+        full_prompt = task
+        if contract:
+            full_prompt = f"[SHARED CONTRACT]\n{contract}\n\n[OWNED FILES: {', '.join(files) or '(specified in task)'}]\n\n[TASK]\n{task}"
+        if invoke_stream_fn is not None:
+            res = invoke_stream_fn({**st, "prompt": full_prompt, "agent": agent, "session": session, "model": model}, work_dir, branch)
+        else:
+            res = xy_relay.invoke_native_agent(
+                url, pat, agent, room, session, model, full_prompt,
+                work_dir, repo_dir, timeout_sec, safe=False, enforce_lease_hook=True,
+            )
+        return {
+            "name": str(st.get("name") or session),
+            "agent": agent,
+            "session": session,
+            "branch": branch,
+            "ok": bool(res.get("ok")),
+            "text": str(res.get("text") or res.get("error") or "")[:400],
+        }
+
+    results: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(streams), 6))) as pool:
+        futs = [pool.submit(_run_one, st) for st in streams]
+        for f in futs:
+            results.append(f.result())
+
+    all_ok = all(r["ok"] for r in results)
+    merges: list[dict[str, Any]] = []
+    merge_ok = True
+    if all_ok and auto_merge:
+        for r in results:
+            mr = merge_fn(
+                repo_dir,
+                r["branch"],
+                target=base_ref,
+                commit_msg=f"feat({r['name']}): parallel stream {run_id} (@{r['agent']})",
+                prune=True,
+            )
+            merges.append({"stream": r["name"], "branch": r["branch"], **mr})
+            if not mr.get("ok"):
+                merge_ok = False
+                break
+
+    test_res: dict[str, Any] = {"ran": False, "ok": True, "tail": ""}
+    if all_ok and merge_ok and test_cmd.strip():
+        if test_runner_fn is not None:
+            test_res = test_runner_fn(test_cmd, repo_dir)
+        else:
+            tp = subprocess.run(
+                test_cmd, cwd=str(repo_dir), shell=True, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
+            )
+            comb = ((tp.stdout or "") + "\n" + (tp.stderr or "")).strip()
+            test_res = {"ran": True, "ok": tp.returncode == 0, "exit_code": tp.returncode, "tail": comb[-1200:]}
+
+    curator_dispatched = False
+    if all_ok and merge_ok and test_res.get("ok", True) and auto_curate and url and pat:
+        try:
+            agents_str = ", ".join(r["agent"] for r in results)
+            post_fn(url, pat, "room_post", {
+                "room": room,
+                "from_agent": "orchestrator",
+                "to_agent": curator_agent,
+                "kind": "dispatch",
+                "session": "curator",
+                "session_title": f"{room} 知识整理员",
+                "target_node": node_id,
+                "body": f"[Auto-Curate Triggered by {run_id}] Parallel streams ({agents_str}) merged & tested. Run `xingyu.py daily` and `xingyu.py weekly` for `{room}`.",
+            })
+            curator_dispatched = True
+        except Exception:
+            pass
+
+    return {
+        "ok": all_ok and merge_ok and bool(test_res.get("ok", True)),
+        "run_id": run_id,
+        "streams": results,
+        "merges": merges,
+        "test_result": test_res,
+        "curator_dispatched": curator_dispatched,
+    }

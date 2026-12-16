@@ -145,6 +145,52 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
             self.assertTrue(res.get("curator_dispatched"))
             self.assertEqual(posted[0]["session"], "curator")
 
+    def test_parallel_rejects_overlapping_file_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _init_temp_repo(td)
+            spec = {
+                "contract": "shared types",
+                "streams": [
+                    {"name": "engine", "agent": "codex", "files": ["src/core.ts"], "task": "write core"},
+                    {"name": "web", "agent": "grok", "files": ["src/core.ts", "src/web.ts"], "task": "write web"},
+                ],
+            }
+            res = xy_orch.run_parallel_workstreams(
+                url="http://x/mcp", pat="pat", room="demo", repo_dir=repo, spec=spec
+            )
+            self.assertFalse(res["ok"])
+            self.assertIn("overlapping file ownership", res["error"])
+            self.assertEqual(res["overlaps"][0]["file"], "src/core.ts")
+
+    def test_parallel_runs_streams_merges_tests_and_curates(self) -> None:
+        posted: list[dict] = []
+        merged: list[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            repo = _init_temp_repo(td)
+            spec = {
+                "contract": "types.ts is frozen",
+                "streams": [
+                    {"name": "engine", "agent": "codex", "files": ["src/engine.ts"], "task": "build engine"},
+                    {"name": "web", "agent": "grok", "files": ["src/web.ts"], "task": "build web"},
+                    {"name": "qa", "agent": "agy", "files": ["test/all.test.ts"], "task": "build qa"},
+                ],
+            }
+            res = xy_orch.run_parallel_workstreams(
+                url="http://x/mcp", pat="pat", room="demo", repo_dir=repo, spec=spec,
+                test_cmd="bun test", auto_merge=True, auto_curate=True, curator_agent="codex", node_id="公司电脑",
+                invoke_stream_fn=lambda st, wd, br: {"ok": True, "text": f"{st['name']} committed"},
+                merge_fn=lambda repo_dir, br, **kw: merged.append(br) or {"ok": True, "commit_sha": "abc"},
+                post_fn=lambda u, p, t, args: posted.append(args) or {"ok": True},
+                test_runner_fn=lambda cmd, rd: {"ran": True, "ok": True, "tail": "all 6 pass"},
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["streams"]), 3)
+            self.assertEqual(len(merged), 3)
+            self.assertTrue(res["curator_dispatched"])
+            # posted[0] is contract decision, posted[1] is curator dispatch
+            self.assertEqual(posted[0]["kind"], "decision")
+            self.assertEqual(posted[1]["session"], "curator")
+
 
 _COUNTER = 0
 
