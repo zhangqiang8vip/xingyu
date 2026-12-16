@@ -89,7 +89,7 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
     const fetched: Message[] = [];
     for (const rName of targetRooms) {
       try {
-        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 30 });
+        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 30, full: true });
         for (const m of res.messages ?? []) {
           const meta = (m.metadata && typeof m.metadata === "object" ? m.metadata : {}) as Record<string, unknown>;
           fetched.push({

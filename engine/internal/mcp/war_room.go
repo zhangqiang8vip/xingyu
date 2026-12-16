@@ -308,6 +308,8 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		ClaimFor        string `json:"claim_for"`        // optional: atomically claim open dispatch/handoff via FOR UPDATE SKIP LOCKED
 		NodeID          string `json:"node_id"`          // machine identifier when claiming (prevents duplicate execution across multiple PCs)
 		Compact         bool   `json:"compact"`          // optional: fold older messages into a single checkpoint summary
+		Full            bool   `json:"full"`             // optional: return untruncated bodies & all rooms_meta
+		MaxBodyChars    int    `json:"max_body_chars"`   // optional: per-message rune cap when full=false (default 480)
 		IncludeArchived bool   `json:"include_archived"` // optional: include compacted/archived messages
 		Limit           int    `json:"limit"`
 	}
@@ -315,7 +317,13 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	room := normalizeRoom(in.Room)
 	sessionFilter := strings.TrimSpace(in.Session)
 	if in.Limit <= 0 || in.Limit > 50 {
-		in.Limit = 20
+		in.Limit = 15
+	}
+	maxBody := in.MaxBodyChars
+	if maxBody <= 0 {
+		maxBody = 480
+	} else if maxBody > 4000 {
+		maxBody = 4000
 	}
 	forAgent := strings.TrimSpace(strings.TrimPrefix(in.ForAgent, "@"))
 	kindFilter := strings.ToLower(strings.TrimSpace(in.Kind))
@@ -429,13 +437,22 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &metaBytes, &ts) == nil {
 				var metaMap map[string]any
 				_ = json.Unmarshal(metaBytes, &metaMap)
+				bodyOut := body
+				bodyTruncated := false
+				if !in.Full && len([]rune(body)) > maxBody {
+					bodyOut = truncateRunes(body, maxBody)
+					bodyTruncated = true
+				}
 				item := map[string]any{
 					"id":         id,
 					"from_agent": fromA,
 					"kind":       kind,
 					"status":     status,
-					"body":       body,
+					"body":       bodyOut,
 					"at":         ts.Format(time.RFC3339),
+				}
+				if bodyTruncated {
+					item["truncated"] = true
 				}
 				if toA != "" {
 					item["to_agent"] = toA
@@ -511,10 +528,18 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				if nrows.Scan(&nid, &rms, &ags, &metaBytes, &wt, &sf, &seen) == nil {
 					var rmeta map[string]any
 					_ = json.Unmarshal(metaBytes, &rmeta)
+					scopedMeta := rmeta
+					if !in.Full && len(rmeta) > 0 {
+						if cur, ok := rmeta[room]; ok {
+							scopedMeta = map[string]any{room: cur}
+						} else {
+							scopedMeta = map[string]any{}
+						}
+					}
 					onlineRelays = append(onlineRelays, map[string]any{
 						"node_id":       nid,
 						"rooms":         rms,
-						"rooms_meta":    rmeta,
+						"rooms_meta":    scopedMeta,
 						"agents":        ags,
 						"worktree_mode": wt,
 						"safe_mode":     sf,

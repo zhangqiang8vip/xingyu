@@ -23,19 +23,13 @@ from pathlib import Path
 
 UA = "XingyuContextSync/2.6"
 CONTEXT_FILENAME = ".xingyu-context.md"
-DEFAULT_MAX_CHARS = 1600
+DEFAULT_MAX_CHARS = 1000
 DEFAULT_TTL_SEC = 900  # 15 minutes
 
 NON_INTERACTIVE_DIRECTIVE = (
-    "[XINGYU WAR ROOM — NON-INTERACTIVE EXECUTION]\n"
-    "- You are running headlessly. Do NOT pause to ask routine questions or wait for Y/N input.\n"
-    "- For minor technical choices, pick the safest pragmatic option, state it briefly, and execute.\n"
-    "- ONLY if an irreversible/destructive or ambiguous business choice blocks progress, stop and output:\n"
-    "  [NEED_DECISION]\n"
-    "  Question: <1 sentence>\n"
-    "  Options:\n"
-    "  1. <recommended option> (Recommended)\n"
-    "  2. <alternative>\n"
+    "[XINGYU HEADLESS] Execute pragmatically without routine Y/N prompts. "
+    "Only if truly blocked by a destructive/ambiguous choice, stop and output:\n"
+    "[NEED_DECISION]\nQuestion: <1 sentence>\nOptions:\n1. <best> (Recommended)\n2. <alt>"
 )
 
 
@@ -109,63 +103,59 @@ def sync_project_brief(
     sections: list[str] = [f"# Project Brief: {room}"]
 
     # 1. Local project overview (fast, zero network cost)
-    overview = _extract_local_overview(repo_dir, max_chars=380)
+    overview = _extract_local_overview(repo_dir, max_chars=260)
     if overview:
         sections.append(f"## Overview\n{overview}")
 
-    # 2. Project-scoped memories (rules & pitfalls) from XINGYU
+    # 2. Single-call context_pack (memories + project docs + recent ADR decisions)
     if url and pat:
         try:
-            mem_res = _mcp_call(url, pat, "memory_recall", {"query": room, "limit": 6})
-            mems = mem_res.get("memories") or mem_res.get("items") or []
+            cp_args: dict = {
+                "query": f"{room} 架构 规范 踩坑 决策",
+                "token_budget": 350,
+                "include_memories": True,
+                "include_relations": False,
+            }
+            if space_id.strip():
+                cp_args["space_id"] = space_id.strip()
+            cp = _mcp_call(url, pat, "context_pack", cp_args)
+
+            mems = cp.get("memories") or []
             mem_lines: list[str] = []
-            for m in mems[:5]:
+            for m in mems[:4]:
                 key = str(m.get("canonical_key") or m.get("key") or "").strip()
                 content = m.get("content")
                 if isinstance(content, dict):
                     val = content.get("summary") or content.get("rule") or content.get("value") or json.dumps(content, ensure_ascii=False)
                 else:
                     val = str(content or "")
-                line = f"- {key}: {str(val).strip()[:120]}" if key else f"- {str(val).strip()[:130]}"
+                line = f"- {key}: {str(val).strip()[:100]}" if key else f"- {str(val).strip()[:110]}"
                 if line.strip("-: "):
                     mem_lines.append(line)
             if mem_lines:
-                sections.append("## Project Rules & Pitfalls\n" + "\n".join(mem_lines))
-        except Exception:
-            pass
+                sections.append("## Rules\n" + "\n".join(mem_lines))
 
-        # 3. Tight context_pack (project docs + recent ADR decisions, strictly scoped by space_id when bound)
-        try:
-            cp_args: dict = {
-                "query": f"{room} 架构 规范 踩坑 决策",
-                "token_budget": 450,
-                "include_memories": False,
-                "include_relations": False,
-            }
-            if space_id.strip():
-                cp_args["space_id"] = space_id.strip()
-            cp = _mcp_call(url, pat, "context_pack", cp_args)
             chunks = cp.get("chunks") or cp.get("hits") or []
             doc_lines: list[str] = []
             room_token = room.strip().lower()
-            for ch in chunks[:3]:
+            for ch in chunks[:2]:
                 title = str(ch.get("title") or "").strip()
-                snip = re.sub(r"\s+", " ", str(ch.get("snippet") or ch.get("content") or "")).strip()[:150]
+                snip = re.sub(r"\s+", " ", str(ch.get("snippet") or ch.get("content") or "")).strip()[:130]
                 # 未绑定 space_id 时防止新项目串台召回完全不相关的其他项目文档
                 if not space_id.strip() and room_token and room_token not in title.lower() and room_token not in snip.lower():
                     continue
                 if snip:
                     doc_lines.append(f"- [{title}] {snip}" if title else f"- {snip}")
             if doc_lines:
-                sections.append("## Key Project Context\n" + "\n".join(doc_lines))
+                sections.append("## Context\n" + "\n".join(doc_lines))
 
             decisions = cp.get("recent_decisions") or []
             if decisions:
                 dec_lines = [
-                    f"- ({d.get('at', '')[:10]}) {re.sub(r'\\s+', ' ', str(d.get('body', ''))).strip()[:130]}"
-                    for d in decisions[:3]
+                    f"- ({d.get('at', '')[:10]}) {re.sub(r'\\s+', ' ', str(d.get('body', ''))).strip()[:110]}"
+                    for d in decisions[:2]
                 ]
-                sections.append("## Recent ADR Decisions\n" + "\n".join(dec_lines))
+                sections.append("## ADRs\n" + "\n".join(dec_lines))
         except Exception:
             pass
 
@@ -186,11 +176,14 @@ def build_dispatched_prompt(
     is_new_session: bool,
     project_brief: str = "",
 ) -> str:
-    """Wrap a War Room dispatch prompt with autonomy rules and (only on turn 1) the compact project brief."""
+    """Wrap a War Room dispatch prompt: inject autonomy rules & compact brief ONLY on turn 1."""
+    clean_task = task_body.strip()
+    if not is_new_session:
+        return clean_task
     parts: list[str] = [NON_INTERACTIVE_DIRECTIVE]
-    if is_new_session and project_brief.strip():
+    if project_brief.strip():
         parts.append(project_brief.strip())
-    parts.append(f"[TASK]\n{task_body.strip()}")
+    parts.append(f"[TASK]\n{clean_task}")
     return "\n\n".join(parts)
 
 

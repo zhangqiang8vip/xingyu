@@ -131,59 +131,32 @@ func (s *Server) getPrompt(id json.RawMessage, name string, args map[string]stri
 	}
 }
 
-const productManualMarkdown = `# XINGYU (星屿) — AI-Native Sovereign Knowledge OS & Multi-Agent War Room
+const productManualMarkdown = `# XINGYU Playbook (Compact)
 
-XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi-agent collaboration hub (Go + PostgreSQL 18 BM25/pgvector + FORCE RLS + OAuth 2.1).
+## 1. Read & Edit (Token-First)
+- **Context**: Use ` + "`context_pack(query, token_budget)`" + ` (hybrid BM25+vector + memories + relations + ADR decisions).
+- **Read**: ` + "`document_get`" + ` defaults to ` + "`outline`" + `; fetch specific ranges with ` + "`mode=\"section\"`" + `.
+- **Edit**: Always use ` + "`document_patch`" + ` (` + "`replace_text/replace_lines/replace_section/insert_after_heading/append`" + `); reserve ` + "`document_update`" + ` for full rewrites.
+- **Clip**: ` + "`document_ingest_url(space_id, url)`" + `.
 
-## Core Workflows (Read Once, Apply Everywhere)
+## 2. Truth, Health & Publishing
+- Check conflicts before major decisions: ` + "`knowledge_check_contradictions(statement)`" + `.
+- Audit proposals, conflicts, stale/drifted docs & search misses: ` + "`knowledge_health`" + `.
+- Preview before publishing (` + "`publication_preview`" + `); pass ` + "`auto_redact=true`" + ` to ` + "`publication_publish`" + ` to sanitize secrets/private IPs.
 
-### 1. Token-Saving Reading & Context Compilation
-- Broad / complex questions: Call context_pack(query, token_budget) ONCE — it combines hybrid BM25+pgvector chunks, long-term memories, and citation graph links within your token budget.
-- Targeted reading: document_get defaults to outline (headings + line numbers + backlinks + semantic related_docs). Then call mode="section" with start_line..end_line. Only use mode="full" when truly needed.
-- Browsing: Use space_list, document_list, or read MCP resources xingyu://spaces/tree and xingyu://memories/confirmed.
+## 3. Multi-Agent War Room & Relay
+- Call ` + "`room_read(room)`" + ` first to inspect ` + "`online_relays`" + ` (available ` + "`agents`" + `, Git freshness, existing ` + "`sessions`" + `) and ` + "`active_leases`" + `.
+- **Never** dispatch to an agent missing from ` + "`online_relays[].agents`" + `.
+- If >=2 PCs are online for the room, ask the user which ` + "`target_node`" + ` to run on. Stale-Git PCs require ` + "`confirm_stale=true`" + `.
+- Reuse existing local CLI sessions via ` + "`native_session_id`" + ` or ` + "`auto_attach=true`" + `; pass ` + "`session_title`" + ` for unified ` + "`[XY:<room>/<session>] <title>`" + ` naming.
+- When a CLI posts ` + "`kind=\"question\"`" + ` (` + "`[NEED_DECISION]`" + `), show options to the user and reply with ` + "`room_post(kind=\"dispatch\", reply_to_id=<id>, session=<same>, to_agent=<same>)`" + `.
+- Pass ` + "`compact=true`" + ` to ` + "`room_read`" + ` to fold old chatter.
 
-### 2. Incremental Editing (Never Rewrite Full Docs)
-- Always use document_patch with atomic ops[]: replace_text, replace_lines, replace_section, insert_after_heading, or append (append needs zero prior reading).
-- Only use document_update for complete full-document replacement.
-- Clip external articles directly into a space via document_ingest_url.
-
-### 3. Truth Guard & Safe Publishing
-- Before writing major architectural decisions or rules, call knowledge_check_contradictions(statement) to catch conflicts against existing docs/memories.
-- Before publishing publicly, call publication_preview — XINGYU automatically scans for API keys, private keys, DB passwords, and internal IPs. Pass auto_redact=true to publication_publish to sanitize automatically.
-- Published public articles are also exposed read-only without login at /mcp/public (public_list, public_search, public_get).
-
-### 4. Team Governance & Health
-- Invite collaborators with space_invite (viewer/editor/admin), inspect ACLs with space_members.
-- Use document_propose + proposal_list + proposal_review for PR-style review, and conflict_list + conflict_resolve for 3-way merge conflicts.
-- Run knowledge_health for a 1-call audit of open proposals, conflicts, stale docs, and search misses.
-
-### 5. Multi-Agent War Room & Multi-PC Relay
-- Any agent (ChatGPT, Claude, Codex, Cursor, Gemini, Grok) can coordinate in a shared project room via room_read, room_post, and room_lease.
-- Always call room_read(room) first to see online_relays (which named PCs are online, each PC's Git branch/commit time/dirty files, AND existing local CLI sessions under rooms_meta.<room>.sessions) and active_leases.
-- Existing Session Reuse & Unified Naming (avoid opening duplicate blank windows and fix chaotic AI titles):
-  - Inspect online_relays[].rooms_meta.<room>.sessions to see existing local CLI conversations (id, agent, title, xy_tagged).
-  - Pass native_session_id="<id>" in room_post(kind="dispatch", session="<slug>", session_title="<clear topic>") to attach an existing conversation directly, OR pass auto_attach=true to auto-match a relevant existing conversation.
-  - On join (or first turn), the relay automatically renames the session to the unified format [XY:<room>/<session>] <clear topic> in both ~/.xingyu/relay-sessions.json and the CLI's native store (Claude --name/custom-title, Codex session_index.jsonl, Antigravity ConversationService), so future runs auto-recognize it immediately.
-- When dispatching a local CLI task (kind="dispatch", to_agent="claude"|"codex"|"agy"|"gemini"|"grok"):
-  - If >=2 PCs are online for that room, ASK the user which target_node to run on (blind racing is blocked).
-  - If the chosen PC has older Git code than another online PC, XINGYU will pause and ask you to confirm with the user (confirm_stale=true).
-- Pass compact=true to room_read when a room grows long to fold old messages into a single checkpoint summary.
-
-### 6. Self-Growing Knowledge Flywheel, Drift Radar & ADR Decision Lineage
-- Multi-agent War Room sessions naturally accumulate real architectural decisions, debugging trails, and verified fixes.
-- Record major technical choices with room_post(kind="decision", git_commit="<sha>", rejected_alternatives=["..."], body="..."). Future context_pack calls automatically return recent_decisions so new models inherit past rationale and avoid repeating rejected dead-ends.
-- Run knowledge_health to inspect drifted_docs (docs referencing code paths modified in recent Git commits reported by online relays) alongside open proposals, conflicts, and stale docs.
-- When a session reaches a milestone or checkpoint, distill durable conclusions into the knowledge base using document_patch or document_create, save project-scoped rules/pitfalls via memory_remember, and link related docs via relation_create.
-- Local Relay v2.6 dynamically probes which CLIs are actually installed & signed in (--agents auto) and only advertises those in online_relays[].agents — never dispatch to an agent not listed there.
-- Human-in-the-Loop Decision Loop: when a CLI encounters a true blocking choice, it outputs [NEED_DECISION] and Relay posts kind="question". Present the numbered options to the user; once the user decides, call room_post(room, session=<same>, to_agent=<same>, kind="dispatch", reply_to_id=<question_id>, body="<user decision>") — XINGYU automatically closes the question and resumes the exact same local CLI session.
-
-### 7. Two-Tier Knowledge Spaces & Scheduled Curation Model Guide
-- Hard Two-Tier Isolation:
-  - Tier 1 (Project Main Space): authoritative architecture docs, confirmed rules, and curated guides. NEVER dump raw AI work logs directly into Tier 1.
-  - Tier 2 (War Room Auto-Log Subspace): agents write per-agent raw notes (raw-YYYY-MM-DD-<agent>, YAML frontmatter with vectorize=false and BM25 strong anchors) -> single curator consolidates into daily-YYYY-MM-DD (with O(1) derived relation links) -> deterministic weekly-YYYY-Www -> completed monthly-YYYY-MM.
-- Choosing a Curator Model (when running via your client's built-in scheduled task or xingyu.py curate):
-  - NEVER hardcode or recommend specific model names (models evolve rapidly).
-  - Always ask and let the user choose which CLI/model they want to use for scheduled curation, or use the zero-LLM deterministic command xingyu.py daily for pure raw -> daily consolidation.
+## 4. Knowledge Flywheel & Two-Tier Isolation
+- Record major choices with ` + "`room_post(kind=\"decision\", git_commit, rejected_alternatives)`" + `.
+- **Tier 1 (Main Space)**: authoritative docs & confirmed rules only. Never dump raw logs here.
+- **Tier 2 (Auto-Log Subspace)**: ` + "`raw-YYYY-MM-DD-<agent>`" + ` -> ` + "`daily`" + ` -> ` + "`weekly`" + ` -> ` + "`monthly`" + `.
+- Never hardcode model names for scheduled curation; let the user pick or use deterministic ` + "`xingyu.py daily`" + `.
 `
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {

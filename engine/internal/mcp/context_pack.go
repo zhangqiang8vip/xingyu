@@ -18,7 +18,7 @@ import (
 // packBudgetChars converts a token budget into an approximate rune budget (mixed CN/EN ~2.5-3 runes/token).
 func packBudgetChars(tokenBudget int) (int, int) {
 	if tokenBudget <= 0 {
-		tokenBudget = 2000
+		tokenBudget = 1200
 	}
 	if tokenBudget < 400 {
 		tokenBudget = 400
@@ -195,7 +195,7 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 		"chunks":           packedChunks,
 		"relations":        packedRels,
 		"recent_decisions": recentDecisions,
-		"hint":             "Context packed in 1 call (hybrid search + memories + citation graph + ADR decision lineage). Use document_get(mode='section') for more lines or document_patch to edit.",
+		"hint":             "Use document_get(section) or document_patch.",
 	}, nil
 }
 
