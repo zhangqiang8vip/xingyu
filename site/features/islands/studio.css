@@ -225,3 +225,19 @@ html[data-theme=dark] .st-banner { background: linear-gradient(90deg, #122741 4%
 .st-doc-row { display: flex; align-items: center; gap: 10px; }
 .st-doc-row + .st-doc-row { border-top: 1px solid var(--rule); }
 .st-doc-row > .st-doc-link { flex: 1; min-width: 0; border-top: 0; }
+
+@media (max-width: 640px) {
+  .cmd-dialog { width: calc(100vw - 20px); margin-top: 12px; border-radius: 16px; }
+  .cmd-foot > span { display: none; }
+  .cmd-reader {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .cmd-reader-head { padding: 14px 16px; }
+  .cmd-reader-body { padding: 18px 16px max(32px, env(safe-area-inset-bottom)); }
+  .st-doc-row > button { flex: none; }
+}

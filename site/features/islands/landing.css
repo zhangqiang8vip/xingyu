@@ -113,3 +113,8 @@
   .is-caption h3 { font-size: 15px; }
   .is-caption small { margin-left: 5px; padding-inline: 4px; }
 }
+
+.is-actions { flex-wrap: wrap; }
+@media (max-width: 1040px) and (min-width: 761px) {
+  .is-profiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
