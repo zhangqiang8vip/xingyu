@@ -79,6 +79,15 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
         }
       } catch { /* ignore individual room fallback errors */ }
     }
+    // Merge overview decisions as fallback messages if room_read returned nothing
+    if (!fetched.length) {
+      for (const q of overview.pending_decisions ?? []) {
+        fetched.push({ ...q, kind: "question", status: "open" });
+      }
+      for (const d of overview.recent_decisions ?? []) {
+        fetched.push({ ...d, kind: "decision", status: "closed" });
+      }
+    }
     fetched.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     activity = { rooms: [...discoveredRooms], messages: fetched, can_post: true };
   }
@@ -98,8 +107,8 @@ export function useRoom(room: string) {
     const controller = new AbortController();
     let timer = 0;
     let loading = false;
-    async function load() {
-      if (document.hidden || loading) return;
+    async function load(force = false) {
+      if ((!force && document.hidden) || loading) return;
       loading = true;
       window.clearTimeout(timer);
       try {
@@ -109,21 +118,22 @@ export function useRoom(room: string) {
         if (!controller.signal.aborted) setFailure({ room, reason: err instanceof Error ? err.message : String(err) });
       } finally {
         loading = false;
-        if (!controller.signal.aborted) timer = window.setTimeout(load, 20000);
+        if (!controller.signal.aborted) timer = window.setTimeout(() => void load(false), 20000);
       }
     }
-    void load();
-    document.addEventListener("visibilitychange", load);
+    void load(true);
+    const onVisible = () => { if (!document.hidden) void load(false); };
+    document.addEventListener("visibilitychange", onVisible);
 
     const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
     es.onopen = () => setLive(true);
-    es.onmessage = () => { void load(); };
+    es.onmessage = () => { void load(false); };
     es.onerror = () => setLive(false);
 
     return () => {
       controller.abort();
       window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", load);
+      document.removeEventListener("visibilitychange", onVisible);
       es.close();
     };
   }, [room, tick]);
