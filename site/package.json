@@ -37,6 +37,8 @@
     "predev:production": "node scripts/stage-account-styles.mjs"
   },
   "dependencies": {
+    "@dicebear/collection": "^9.4.3",
+    "@dicebear/core": "^9.4.3",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@noble/hashes": "2.4.0",
     "agents": "^0.18.0",
