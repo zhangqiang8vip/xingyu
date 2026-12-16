@@ -10,16 +10,13 @@ import { ArticleReader, CopyLink } from "./reader";
 import "./blog.css";
 
 function BlogPicker({ locale, primaryHandle }: { locale: Locale; primaryHandle: string }) {
-  const { t, lang } = locale;
+  const { t } = locale;
   return <details data-dismiss-outside="" className="is-pop is-picker">
     <summary aria-label={t("探索博客", "Explore blogs")}><Icon name="compass" size={18} /><span>{t("探索博客", "Explore blogs")}</span><Icon name="down" size={14} /></summary>
     <div className="is-menu">
       <a href={"/blog/" + encodeURIComponent(primaryHandle)} data-route-transition="none">
         <img src="/images/islands/coast-avatar.webp" alt="" />@{primaryHandle}
       </a>
-      {exampleBlogs(lang).map(blog => <a key={blog.handle} href={blogUrl(blog)} data-route-transition="none">
-        <Portrait profile={blog} />{blog.title}<small>{t("示例", "Sample")}</small>
-      </a>)}
       <a href="/#blogs" data-route-transition="none">{t("查找更多博客", "Find more blogs")}<Icon name="arrow" size={16} /></a>
       <a href="/studio" data-route-transition="none">{t("进入工作台", "Open studio")}<Icon name="pen" size={16} /></a>
     </div>

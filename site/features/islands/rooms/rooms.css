@@ -739,3 +739,160 @@ html[data-theme=dark] .rm-decision-banner { color: #ffd798; }
 html[data-theme="dark"] .rm-svg-mono {
   filter: invert(1) brightness(1.1);
 }
+
+/* Ultra-Refined Minimalist Architectural Topology */
+.rm-arch {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  padding: 18px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.rm-arch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rm-arch-room {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--faint);
+}
+.rm-arch-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+.rm-arch-summary i { font-style: normal; opacity: .45; }
+.rm-arch-warn { color: #b56c10; font-weight: 600; }
+html[data-theme="dark"] .rm-arch-warn { color: #ffd798; }
+.rm-arch-empty {
+  padding: 26px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--faint);
+  font-size: 13.5px;
+}
+.rm-arch-empty code {
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  color: var(--tone);
+  font-size: 13px;
+}
+.rm-arch-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 168px minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+}
+.rm-arch-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.rm-arch-node {
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color .2s ease, background .2s ease, transform .2s ease;
+}
+.rm-arch-node:hover {
+  background: var(--paper);
+  border-color: color-mix(in srgb, var(--sea) 36%, var(--rule));
+  transform: translateY(-1px);
+}
+.rm-arch-name { font-size: 14px; font-weight: 640; color: var(--tone); letter-spacing: -.01em; }
+.rm-arch-state { font-size: 11.5px; font-weight: 560; color: #139976; }
+.rm-arch-state[data-fresh="false"] { color: #b56c10; }
+html[data-theme="dark"] .rm-arch-state[data-fresh="false"] { color: #ffd798; }
+.rm-arch-git {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.rm-arch-git i { font-style: normal; opacity: .45; }
+.rm-arch-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rm-arch-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--tone);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease;
+}
+.rm-arch-agent:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--agent-color, var(--sea)) 55%, var(--rule));
+  box-shadow: 0 4px 12px rgba(10, 28, 52, 0.06);
+}
+.rm-arch-center {
+  position: relative;
+  height: 112px;
+  display: grid;
+  place-items: center;
+}
+.rm-arch-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.rm-arch-hub {
+  position: relative;
+  z-index: 1;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--sea) 28%, var(--rule));
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--sea) 6%, transparent), 0 8px 24px rgba(10, 28, 52, 0.06);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--sea);
+}
+.rm-arch-hub span {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  color: var(--faint);
+  max-width: 58px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .rm-arch-grid { grid-template-columns: 1fr; gap: 12px; }
+  .rm-arch-center { height: 76px; }
+  .rm-arch-lines { display: none; }
+}
