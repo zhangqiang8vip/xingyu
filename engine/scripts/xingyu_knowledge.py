@@ -438,7 +438,8 @@ def sync_weekly_summary(
     merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
     seen: set[str] = set()
     for day_str, did in daily_matches:
-        body = str((call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}).get("content") or "")
+        d_full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
+        body = str(d_full.get("content_markdown") or d_full.get("content") or "")
         sec_map = _extract_section_bullets(body)
         for sec, items in sec_map.items():
             for it in items:
@@ -560,7 +561,8 @@ def sync_monthly_summary(
     merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
     seen: set[str] = set()
     for day_str, did in daily_matches:
-        body = str((call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}).get("content") or "")
+        d_full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
+        body = str(d_full.get("content_markdown") or d_full.get("content") or "")
         sec_map = _extract_section_bullets(body)
         for sec, items in sec_map.items():
             for it in items:
