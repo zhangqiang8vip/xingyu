@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-XINGYU Active CLI Relay Daemon v2 (xingyu_relay.py)
+XINGYU Active CLI Relay Daemon v2.4 (xingyu_relay.py)
 
-Connects cloud XINGYU MCP War Rooms (https://zhangwansen.click/mcp) with your local
-official native AI CLIs (agy, claude, codex, gemini, grok) via D:\\dev\\tools\\src\\agent-dispatch\\dispatch.py:
+Bridges cloud XINGYU MCP War Rooms (https://zhangwansen.click/mcp) with your local
+official native AI CLIs (agy, claude, codex, gemini, grok):
 
 Features:
-  1. Logical Project Registry (--projects JSON or --map room=path): cloud never sees local paths.
-  2. Git Worktree Parallel Isolation (--worktree): each agent runs in its own isolated git worktree
-     and branch (agent/<room>/<agent>) so claude, codex, gemini, agy, grok never overwrite each other.
-  3. Native Session Continuity: reuses official CLI session/resume IDs per (room, agent) via dispatch.py --table.
-  4. Compact War Room Cards + Local Full Logs: writes full transcripts to .xingyu-relay-logs/ and posts
-     compact summaries back to XINGYU War Room to prevent context bloat.
+  1. Explicit Computer Naming (--node-id 家里台式机 / 公司笔记本, persisted in ~/.xingyu/relay-node.json)
+     + Live Git Freshness Heartbeat (branch, head_sha, head_ts, dirty_files) for anti-confusion checks.
+  2. Logical Project Registry (--projects JSON or --map room=path): cloud never sees local paths.
+  3. Multi-Session Isolation: supports unlimited concurrent sessions per project via msg.session;
+     each (room, session, agent) gets its own native CLI session_id (in ~/.xingyu/relay-sessions.json)
+     and its own isolated git worktree & branch (agent/<room>/<session>/<agent>).
+  4. Per-Dispatch Official CLI Model Selection: honors msg.model (or --default-model agent=model)
+     using each CLI's verified official --model flag.
+  5. Compact War Room Cards + Local Full Logs (.xingyu-relay-logs/).
 
 Example:
   python engine/scripts/xingyu_relay.py ^
     --pat <XINGYU_PAT> ^
+    --node-id 家里台式机 ^
     --map xingyu=D:\\ai\\xingyu ^
     --agents claude,codex,agy,grok,gemini ^
     --worktree --safe
@@ -28,17 +32,45 @@ import concurrent.futures
 import json
 import os
 import re
-import socket
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 DEFAULT_MCP_URL = "https://zhangwansen.click/mcp"
-DEFAULT_DISPATCH = Path(r"D:\dev\tools\src\agent-dispatch\dispatch.py")
 NODE_CONFIG_PATH = Path.home() / ".xingyu" / "relay-node.json"
-UA = "XingyuRelay/2.3"
+SESSIONS_PATH = Path.home() / ".xingyu" / "relay-sessions.json"
+NODE_INSTALL_ROOT = Path(r"D:\dev\mise\data\installs\node")
+UA = "XingyuRelay/2.4"
+
+_SESSION_LOCK = threading.Lock()
+
+OFFICIAL_AGENTS = {
+    "agy": [r"D:\dev\tools\bin\agy.exe"],
+    "claude": [r"D:\dev\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"],
+    "codex": ["node", r"D:\dev\npm\node_modules\@openai\codex\bin\codex.js"],
+    "grok": ["node", r"D:\dev\npm\node_modules\@xai-official\grok\bin\grok"],
+    "gemini": ["node", r"D:\dev\npm\node_modules\@google\gemini-cli\bundle\gemini.js"],
+}
+
+
+def resolve_node_exe() -> str:
+    found = sorted(NODE_INSTALL_ROOT.glob("*/node.exe")) if NODE_INSTALL_ROOT.exists() else []
+    return str(found[-1]) if found else (shutil.which("node") or "node")
+
+
+def resolve_agent_argv0(agent: str) -> list[str]:
+    argv = list(OFFICIAL_AGENTS.get(agent, [agent]))
+    if argv[0] == "node":
+        argv[0] = resolve_node_exe()
+    elif not Path(argv[0]).exists():
+        found = shutil.which(agent)
+        if found:
+            argv[0] = found
+    return argv
 
 
 def resolve_node_id(explicit: str) -> str:
@@ -64,8 +96,130 @@ def resolve_node_id(explicit: str) -> str:
     raise SystemExit("Error: 必须先给这台电脑命名（传入 --node-id，例如 --node-id 家里台式机 或 --node-id 公司笔记本）")
 
 
+def get_saved_session(session_key: str) -> str | None:
+    with _SESSION_LOCK:
+        if not SESSIONS_PATH.exists():
+            return None
+        try:
+            data = json.loads(SESSIONS_PATH.read_text(encoding="utf-8"))
+            return data.get(session_key) or None
+        except Exception:
+            return None
+
+
+def save_session(session_key: str, native_session_id: str | None) -> None:
+    if not native_session_id:
+        return
+    with _SESSION_LOCK:
+        SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        data: dict[str, str] = {}
+        if SESSIONS_PATH.exists():
+            try:
+                data = json.loads(SESSIONS_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        data[session_key] = native_session_id
+        SESSIONS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def build_official_cli_cmd(
+    agent: str,
+    prompt: str,
+    native_session: str | None,
+    model: str,
+    timeout: int,
+    safe: bool,
+) -> list[str]:
+    base = resolve_agent_argv0(agent)
+    m = model.strip()
+    if agent == "agy":
+        cmd = [*base]
+        if native_session:
+            cmd += ["--conversation", native_session]
+        if m:
+            cmd += ["--model", m]
+        cmd += ["--print", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s"]
+        if safe:
+            cmd.append("--sandbox")
+        return cmd
+    if agent == "claude":
+        cmd = [*base, "-p", prompt, "--output-format", "json"]
+        if m:
+            cmd += ["--model", m]
+        if native_session:
+            cmd += ["--resume", native_session]
+        if safe:
+            cmd += ["--tools", ""]
+        return cmd
+    if agent == "codex":
+        tail = ["--json", "--skip-git-repo-check", "--color", "never"]
+        if m:
+            tail += ["--model", m]
+        if safe:
+            tail += ["--sandbox", "read-only"]
+        if native_session:
+            return [*base, "exec", *tail, "resume", native_session, prompt]
+        return [*base, "exec", *tail, prompt]
+    if agent == "grok":
+        cmd = [*base]
+        if m:
+            cmd += ["--model", m]
+        if native_session:
+            cmd += ["--resume", native_session]
+        cmd += ["--single", prompt, "--output-format", "json"]
+        return cmd
+    if agent == "gemini":
+        cmd = [*base, "-p", prompt, "--output-format", "json", "--skip-trust"]
+        if m:
+            cmd += ["--model", m]
+        if native_session:
+            cmd += ["--resume", native_session]
+        return cmd
+    raise ValueError(f"unsupported agent: {agent}")
+
+
+def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
+    text = ""
+    session_id = None
+    objects = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                objects.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    if not objects:
+        s, e = stdout.find("{"), stdout.rfind("}")
+        if s >= 0 and e > s:
+            try:
+                objects.append(json.loads(stdout[s : e + 1]))
+            except json.JSONDecodeError:
+                pass
+    for obj in objects:
+        session_id = (
+            obj.get("conversation_id")
+            or obj.get("session_id")
+            or obj.get("sessionId")
+            or obj.get("thread_id")
+            or (obj.get("thread") or {}).get("id")
+            or session_id
+        )
+        for key in ("result", "response", "text", "message", "final_message"):
+            v = obj.get(key)
+            if isinstance(v, str) and v.strip():
+                text = v
+        item = obj.get("item")
+        if isinstance(item, dict) and item.get("type") == "agent_message":
+            inner = item.get("text") or item.get("content")
+            if isinstance(inner, str) and inner.strip():
+                text = inner
+    if not text:
+        text = stdout.strip()
+    return text, session_id
+
+
 def collect_rooms_meta(projects: dict[str, Path]) -> dict[str, dict]:
-    """Collect live Git freshness (branch, head_sha, head_ts, dirty_files) for each mounted project."""
     meta: dict[str, dict] = {}
     for room, repo_dir in projects.items():
         info: dict[str, object] = {"branch": "", "head_sha": "", "head_ts": 0, "dirty_files": 0}
@@ -116,11 +270,7 @@ def send_heartbeat(
     req = urllib.request.Request(
         hb_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {pat}",
-            "Content-Type": "application/json",
-            "User-Agent": UA,
-        },
+        headers={"Authorization": f"Bearer {pat}", "Content-Type": "application/json", "User-Agent": UA},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -137,11 +287,7 @@ def mcp_call(url: str, pat: str, tool_name: str, arguments: dict) -> dict:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {pat}",
-            "Content-Type": "application/json",
-            "User-Agent": UA,
-        },
+        headers={"Authorization": f"Bearer {pat}", "Content-Type": "application/json", "User-Agent": UA},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -155,92 +301,86 @@ def sanitize_slug(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]+", "-", s).strip("-").lower() or "default"
 
 
-def ensure_worktree(repo_dir: Path, room: str, agent: str) -> tuple[Path, str]:
-    """Create or reuse an isolated git worktree for (room, agent) so parallel agents never collide."""
+def ensure_worktree(repo_dir: Path, room: str, session_name: str, agent: str) -> tuple[Path, str]:
+    """Create or reuse an isolated git worktree per (room, session, agent) for multi-session concurrency."""
     if not (repo_dir / ".git").exists():
         return repo_dir, "(non-git)"
     wt_root = repo_dir / ".xingyu-worktrees"
     wt_root.mkdir(parents=True, exist_ok=True)
-    wt_dir = wt_root / f"{sanitize_slug(room)}-{sanitize_slug(agent)}"
-    branch = f"agent/{sanitize_slug(room)}/{sanitize_slug(agent)}"
+    r_s, s_s, a_s = sanitize_slug(room), sanitize_slug(session_name), sanitize_slug(agent)
+    wt_dir = wt_root / f"{r_s}-{s_s}-{a_s}"
+    branch = f"agent/{r_s}/{s_s}/{a_s}"
     if wt_dir.exists():
         return wt_dir, branch
-    # Try creating new branch worktree; if branch already exists, attach it
-    res = subprocess.run(
-        ["git", "worktree", "add", "-b", branch, str(wt_dir), "HEAD"],
-        cwd=str(repo_dir),
-        capture_output=True,
-        text=True,
-    )
+    res = subprocess.run(["git", "worktree", "add", "-b", branch, str(wt_dir), "HEAD"], cwd=str(repo_dir), capture_output=True, text=True)
     if res.returncode != 0:
-        res2 = subprocess.run(
-            ["git", "worktree", "add", str(wt_dir), branch],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-        )
+        res2 = subprocess.run(["git", "worktree", "add", str(wt_dir), branch], cwd=str(repo_dir), capture_output=True, text=True)
         if res2.returncode != 0:
             return repo_dir, f"(worktree-fallback: {res2.stderr.strip()[:80]})"
     return wt_dir, branch
 
 
 def invoke_native_agent(
-    dispatch_py: Path,
     agent: str,
     room: str,
+    session_name: str,
+    model: str,
     prompt: str,
     cwd: Path,
     timeout_sec: int,
     safe: bool,
 ) -> dict:
-    cmd = [
-        sys.executable,
-        str(dispatch_py),
-        "ask",
-        "--agent",
-        agent,
-        "--table",
-        f"xingyu-{sanitize_slug(room)}",
-        "--cwd",
-        str(cwd),
-        "--timeout",
-        str(timeout_sec),
-        "--prompt",
-        prompt,
-    ]
-    if safe:
-        cmd.append("--safe")
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_sec + 45,
-    )
-    stdout = (proc.stdout or "").strip()
-    for line in reversed(stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                return json.loads(line)
-            except json.JSONDecodeError:
-                pass
-    return {
-        "ok": proc.returncode == 0,
-        "agent": agent,
-        "exit_code": proc.returncode,
-        "text": stdout or (proc.stderr or "").strip(),
-    }
+    skey = f"{room}:{session_name}:{agent}"
+    prev_sid = get_saved_session(skey)
+    cmd = build_official_cli_cmd(agent, prompt, prev_sid, model, timeout_sec, safe)
+    env = os.environ.copy()
+    env["NO_COLOR"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    started = time.time()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 30,
+        )
+        text, new_sid = parse_cli_json_output(proc.stdout or "")
+        final_sid = new_sid or prev_sid
+        save_session(skey, final_sid)
+        return {
+            "ok": proc.returncode == 0 and bool(text),
+            "agent": agent,
+            "model": model or "(default)",
+            "session": session_name,
+            "session_id": final_sid,
+            "exit_code": proc.returncode,
+            "text": text,
+            "stderr_tail": (proc.stderr or "")[-1200:],
+            "elapsed_s": round(time.time() - started, 1),
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "agent": agent,
+            "model": model or "(default)",
+            "session": session_name,
+            "session_id": prev_sid,
+            "error": f"timeout after {timeout_sec + 30}s",
+            "elapsed_s": round(time.time() - started, 1),
+        }
 
 
 def execute_dispatch(
     url: str,
     pat: str,
-    dispatch_py: Path,
     room: str,
     repo_dir: Path,
     agent: str,
+    default_model: str,
     msg: dict,
     use_worktree: bool,
     safe: bool,
@@ -248,16 +388,21 @@ def execute_dispatch(
 ) -> None:
     mid = msg["id"]
     sender = msg.get("from_agent", "unknown")
+    session_name = (msg.get("session") or "default").strip() or "default"
+    model = (msg.get("model") or default_model or "").strip()
     task_body = msg.get("body", "")
-    work_dir, branch = (ensure_worktree(repo_dir, room, agent) if use_worktree else (repo_dir, "(shared-cwd)"))
-    print(f"[xingyu-relay] START room={room} {sender} -> @{agent} id={mid} cwd={work_dir} branch={branch}", flush=True)
+    work_dir, branch = (ensure_worktree(repo_dir, room, session_name, agent) if use_worktree else (repo_dir, "(shared-cwd)"))
+    print(
+        f"[xingyu-relay] START room={room} session={session_name} {sender} -> @{agent} "
+        f"model={model or 'default'} id={mid} branch={branch}",
+        flush=True,
+    )
 
-    result = invoke_native_agent(dispatch_py, agent, room, task_body, work_dir, timeout_sec, safe)
+    result = invoke_native_agent(agent, room, session_name, model, task_body, work_dir, timeout_sec, safe)
 
-    # Save full transcript locally to avoid bloating cloud War Room
     log_dir = repo_dir / ".xingyu-relay-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / f"{mid}_{agent}.json"
+    log_file = log_dir / f"{mid}_{sanitize_slug(session_name)}_{agent}.json"
     log_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     text = (result.get("text") or result.get("error") or "(empty)").strip()
@@ -265,18 +410,20 @@ def execute_dispatch(
         text = text[:1360] + f"\n...[truncated; full log: {log_file.name}]"
 
     card = (
-        f"[ok={result.get('ok')} | agent={agent} | branch={branch} | "
-        f"session={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}"
+        f"[ok={result.get('ok')} | agent={agent} | model={result.get('model')} | session={session_name} | "
+        f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}"
     )
     mcp_call(url, pat, "room_post", {
         "room": room,
+        "session": session_name,
+        "model": model,
         "from_agent": agent,
         "to_agent": sender,
         "kind": "result",
         "reply_to_id": mid,
         "body": card,
     })
-    print(f"[xingyu-relay] DONE  room={room} @{agent} id={mid} ok={result.get('ok')}", flush=True)
+    print(f"[xingyu-relay] DONE  room={room} session={session_name} @{agent} ok={result.get('ok')}", flush=True)
 
 
 def load_projects(projects_file: str | None, map_args: list[str]) -> dict[str, Path]:
@@ -293,17 +440,26 @@ def load_projects(projects_file: str | None, map_args: list[str]) -> dict[str, P
     return projects
 
 
+def load_default_models(model_args: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in model_args:
+        if "=" in item:
+            k, v = item.split("=", 1)
+            out[k.strip().lower()] = v.strip()
+    return out
+
+
 def main() -> int:
-    p = argparse.ArgumentParser(description="XINGYU Active CLI Relay v2 (Multi-Agent War Room <-> Native CLIs)")
+    p = argparse.ArgumentParser(description="XINGYU Active CLI Relay v2.4 (Multi-Session + Model Selection + Git Worktree)")
     p.add_argument("--url", default=os.environ.get("XINGYU_MCP_URL", DEFAULT_MCP_URL))
     p.add_argument("--pat", default=os.environ.get("XINGYU_PAT", ""))
-    p.add_argument("--node-id", default=os.environ.get("XINGYU_NODE_ID", ""), help="Explicit human-readable computer name (e.g. '家里台式机' / '公司笔记本'); saved in ~/.xingyu/relay-node.json")
+    p.add_argument("--node-id", default=os.environ.get("XINGYU_NODE_ID", ""), help="Explicit human-readable computer name (e.g. '家里台式机' / '公司笔记本')")
     p.add_argument("--projects", help="Path to JSON file mapping room_name -> local directory")
     p.add_argument("--map", action="append", default=[], help="Inline mapping room=path (repeatable)")
     p.add_argument("--agents", default="claude,codex,agy,grok,gemini", help="Comma-separated native CLI handles")
-    p.add_argument("--dispatch-py", default=str(DEFAULT_DISPATCH), help="Path to native agent dispatch.py")
-    p.add_argument("--worktree", action="store_true", help="Isolate each agent in its own git worktree & branch")
-    p.add_argument("--safe", action="store_true", help="Pass --safe (read-only/sandbox/plan) to native CLIs")
+    p.add_argument("--default-model", action="append", default=[], help="Optional default model per agent, e.g. --default-model claude=sonnet")
+    p.add_argument("--worktree", action="store_true", help="Isolate each (room, session, agent) in its own git worktree & branch")
+    p.add_argument("--safe", action="store_true", help="Use read-only/sandbox/plan CLI flags")
     p.add_argument("--workers", type=int, default=3, help="Max concurrent native CLI workers")
     p.add_argument("--interval", type=float, default=3.0, help="Polling interval in seconds")
     p.add_argument("--timeout", type=int, default=150, help="Per-task CLI timeout in seconds")
@@ -313,21 +469,18 @@ def main() -> int:
     if not args.pat:
         print("Error: --pat or XINGYU_PAT is required", file=sys.stderr)
         return 2
-    dispatch_py = Path(args.dispatch_py)
-    if not dispatch_py.exists():
-        print(f"Error: dispatch.py not found at {dispatch_py}", file=sys.stderr)
-        return 2
     projects = load_projects(args.projects, args.map)
     if not projects:
         print("Error: provide at least one --map room=path or --projects file", file=sys.stderr)
         return 2
 
     agents = [a.strip().lower() for a in args.agents.split(",") if a.strip()]
+    default_models = load_default_models(args.default_model)
     rooms = list(projects.keys())
     node_id = resolve_node_id(args.node_id)
     print(
-        f"[xingyu-relay v2.3] node={node_id} url={args.url} rooms={rooms} "
-        f"agents={agents} worktree={args.worktree} safe={args.safe}",
+        f"[xingyu-relay v2.4] node={node_id} url={args.url} rooms={rooms} "
+        f"agents={agents} default_models={default_models} worktree={args.worktree} safe={args.safe}",
         flush=True,
     )
 
@@ -362,8 +515,9 @@ def main() -> int:
                                     continue
                                 futures.append(pool.submit(
                                     execute_dispatch,
-                                    args.url, args.pat, dispatch_py, room, repo_dir,
-                                    agent, msg, args.worktree, args.safe, args.timeout,
+                                    args.url, args.pat, room, repo_dir,
+                                    agent, default_models.get(agent, ""),
+                                    msg, args.worktree, args.safe, args.timeout,
                                 ))
                         except Exception as exc:
                             print(f"[xingyu-relay] poll error ({room}/@{agent}): {exc}", file=sys.stderr, flush=True)

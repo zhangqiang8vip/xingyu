@@ -32,6 +32,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	var in struct {
 		Room         string         `json:"room"`
+		Session      string         `json:"session"`
+		Model        string         `json:"model"`
 		FromAgent    string         `json:"from_agent"`
 		ToAgent      string         `json:"to_agent"`
 		TargetNode   string         `json:"target_node"`
@@ -81,6 +83,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if strings.TrimSpace(in.ReplyToID) != "" {
 		meta["reply_to_id"] = strings.TrimSpace(in.ReplyToID)
+	}
+	if sess := strings.TrimSpace(in.Session); sess != "" {
+		meta["session"] = sess
+	}
+	if mdl := strings.TrimSpace(in.Model); mdl != "" {
+		meta["model"] = mdl
 	}
 	metaJSON, _ := json.Marshal(meta)
 
@@ -212,6 +220,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if targetNode != "" {
 		out["target_node"] = targetNode
 	}
+	if sess := strings.TrimSpace(in.Session); sess != "" {
+		out["session"] = sess
+	}
+	if mdl := strings.TrimSpace(in.Model); mdl != "" {
+		out["model"] = mdl
+	}
 	if kind == "dispatch" {
 		if matchingNodes == nil {
 			matchingNodes = []string{}
@@ -230,6 +244,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	var in struct {
 		Room            string `json:"room"`
+		Session         string `json:"session"`          // optional: filter messages to a specific session thread within the room
 		ForAgent        string `json:"for_agent"`
 		Kind            string `json:"kind"`
 		OnlyOpen        bool   `json:"only_open"`
@@ -241,6 +256,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	_ = json.Unmarshal(raw, &in)
 	room := normalizeRoom(in.Room)
+	sessionFilter := strings.TrimSpace(in.Session)
 	if in.Limit <= 0 || in.Limit > 50 {
 		in.Limit = 20
 	}
@@ -282,7 +298,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				SET status = 'claimed', claimed_by_node = $4, claimed_at = NOW(), updated_at = NOW()
 				FROM picked
 				WHERE m.id = picked.id
-				RETURNING m.id, m.from_agent, m.to_agent, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.created_at
+				RETURNING m.id, m.from_agent, m.to_agent, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.metadata, m.created_at
 			`, room, claimFor, kindFilter, nodeID, in.Limit)
 			if err != nil {
 				return err
@@ -292,8 +308,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				var id uuid.UUID
 				var fromA, toA, kind, status, body, claimedBy string
 				var docID *uuid.UUID
+				var metaBytes []byte
 				var ts time.Time
-				if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &ts) == nil {
+				if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &metaBytes, &ts) == nil {
+					var metaMap map[string]any
+					_ = json.Unmarshal(metaBytes, &metaMap)
 					item := map[string]any{
 						"id":              id,
 						"from_agent":      fromA,
@@ -303,6 +322,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 						"claimed_by_node": claimedBy,
 						"body":            body,
 						"at":              ts.Format(time.RFC3339),
+					}
+					if sess, ok := metaMap["session"].(string); ok && sess != "" {
+						item["session"] = sess
+					}
+					if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
+						item["model"] = mdl
 					}
 					if docID != nil {
 						item["document_id"] = docID
@@ -314,16 +339,17 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		}
 
 		rows, err := tx.Query(ctx, `
-			SELECT id, from_agent, to_agent, kind, status, document_id, body, claimed_by_node, target_node, created_at
+			SELECT id, from_agent, to_agent, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at
 			FROM agent_room_messages
 			WHERE room = $1
 			  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')
 			  AND ($3 = '' OR kind = $3)
 			  AND ($4 = FALSE OR status = 'open')
 			  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
+			  AND ($6 = '' OR COALESCE(metadata->>'session', '') = $6)
 			ORDER BY created_at DESC
-			LIMIT $6
-		`, room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, in.Limit)
+			LIMIT $7
+		`, room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter, in.Limit)
 		if err != nil {
 			return err
 		}
@@ -332,8 +358,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			var id uuid.UUID
 			var fromA, toA, kind, status, body, claimedBy, tgtNode string
 			var docID *uuid.UUID
+			var metaBytes []byte
 			var ts time.Time
-			if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &ts) == nil {
+			if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &metaBytes, &ts) == nil {
+				var metaMap map[string]any
+				_ = json.Unmarshal(metaBytes, &metaMap)
 				item := map[string]any{
 					"id":         id,
 					"from_agent": fromA,
@@ -350,6 +379,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				}
 				if claimedBy != "" {
 					item["claimed_by_node"] = claimedBy
+				}
+				if sess, ok := metaMap["session"].(string); ok && sess != "" {
+					item["session"] = sess
+				}
+				if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
+					item["model"] = mdl
 				}
 				if docID != nil {
 					item["document_id"] = docID
