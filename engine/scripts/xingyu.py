@@ -18,6 +18,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
   - pipeline  : Run a bounded multi-round impl -> review -> fix -> merge pipeline with 4 anti-loop hard guards
+  - doctor    : Diagnose environment, cloud PAT, and multi-CLI MCP readiness (pass --fix to auto-configure)
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import xingyu_context_sync as xy_ctx  # noqa: E402
+import xingyu_doctor as xy_doc  # noqa: E402
 import xingyu_knowledge as xy_kb  # noqa: E402
 import xingyu_merge_gate as xy_mg  # noqa: E402
 import xingyu_orchestrator as xy_orch  # noqa: E402
@@ -676,6 +678,17 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    if args.url:
+        cfg["url"] = args.url
+    if args.pat:
+        cfg["pat"] = args.pat
+    res = xy_doc.run_doctor(cfg=cfg, apply_fix=args.fix)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="xingyu",
@@ -849,6 +862,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_pl.add_argument("--url", default="")
     p_pl.add_argument("--pat", default="")
     p_pl.set_defaults(func=cmd_pipeline)
+
+    p_dr = sub.add_parser("doctor", help="Diagnose environment, cloud PAT, and multi-CLI MCP readiness")
+    p_dr.add_argument("--fix", action="store_true", help="Safely auto-configure missing Codex/Grok XINGYU MCP entries (with .bak backup)")
+    p_dr.add_argument("--url", default="")
+    p_dr.add_argument("--pat", default="")
+    p_dr.set_defaults(func=cmd_doctor)
 
     return p
 

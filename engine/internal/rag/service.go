@@ -27,6 +27,7 @@ const (
 type SearchRequest struct {
 	Query        string      `json:"query"`
 	SpaceIDs     []uuid.UUID `json:"space_ids,omitempty"`
+	Tier         string      `json:"tier,omitempty"` // optional: canonical | monthly | weekly | daily | raw
 	TopK         int         `json:"top_k,omitempty"`
 	ExpandParent bool        `json:"expand_parent,omitempty"`
 }
@@ -78,14 +79,14 @@ func NewService(appPool, workerPool *db.Pool, authSvc *auth.Service, catalog *co
 func (s *Service) IndexDocument(ctx context.Context, tenantID, docID uuid.UUID) error {
 	var workspaceID, spaceID, headVerID uuid.UUID
 	var headVer int
-	var title, md, lifecycle string
+	var slug, title, md, lifecycle string
 	var deletedAt *time.Time
 
 	err := s.workerPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT workspace_id, space_id, head_version, head_version_id, title, content_markdown, lifecycle_status, deleted_at
+			SELECT workspace_id, space_id, head_version, head_version_id, slug, title, content_markdown, lifecycle_status, deleted_at
 			FROM documents WHERE id = $1
-		`, docID).Scan(&workspaceID, &spaceID, &headVer, &headVerID, &title, &md, &lifecycle, &deletedAt)
+		`, docID).Scan(&workspaceID, &spaceID, &headVer, &headVerID, &slug, &title, &md, &lifecycle, &deletedAt)
 	})
 	if err != nil {
 		return err
@@ -111,10 +112,12 @@ func (s *Service) IndexDocument(ctx context.Context, tenantID, docID uuid.UUID) 
 	}
 
 	chunks := ChunkDocument(s.catalog, title, "", md)
+	policy := ParseFrontmatterPolicy(slug, md)
+	shouldEmbed := policy.Vectorize && s.embedder != nil && s.embedder.Enabled()
 
 	// Load existing content_sha256 -> embedding cache to avoid redundant Embedding API calls
 	existingVecs := make(map[string]string)
-	if s.embedder != nil && s.embedder.Enabled() {
+	if shouldEmbed {
 		_ = s.workerPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx, `
 				SELECT c.content_sha256, e.embedding::text
@@ -139,7 +142,7 @@ func (s *Service) IndexDocument(ctx context.Context, tenantID, docID uuid.UUID) 
 	// Batch-embed only chunks whose content_sha256 is not already cached
 	var toEmbedIdx []int
 	var toEmbedTexts []string
-	if s.embedder != nil && s.embedder.Enabled() {
+	if shouldEmbed {
 		for i, ch := range chunks {
 			if _, ok := existingVecs[ch.ContentSHA256]; !ok {
 				toEmbedIdx = append(toEmbedIdx, i)
@@ -180,7 +183,7 @@ func (s *Service) IndexDocument(ctx context.Context, tenantID, docID uuid.UUID) 
 				ch.SearchTokens, ch.TitleText, ch.ContentSHA256, AnalyzerVersion, DictionaryVersion); err != nil {
 				return err
 			}
-			if s.embedder != nil && s.embedder.Enabled() {
+			if shouldEmbed {
 				if vecLit, ok := existingVecs[ch.ContentSHA256]; ok {
 					if _, err := tx.Exec(ctx, `
 						INSERT INTO chunk_embeddings (id, tenant_id, chunk_id, embedding_space, model_id, dimension, embedding)
@@ -218,10 +221,11 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 	}
 
 	qTokens := TokenizeForSearch(q)
+	tierFilter := normalizeTierFilter(req.Tier)
 	var queryVecLit string
 	strategy := StrategyBM25Only
 
-	if s.embedder != nil && s.embedder.Enabled() {
+	if tierFilter != "raw" && s.embedder != nil && s.embedder.Enabled() {
 		if vecs, err := s.embedder.Embed(ctx, []string{q}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
 			queryVecLit = FormatVector(vecs[0])
 			strategy = StrategyExactFiltered
@@ -252,6 +256,14 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 					  AND c.space_id = ANY($2::uuid[])
 					  AND d.lifecycle_status = 'active'
 					  AND d.deleted_at IS NULL
+					  AND (
+					    $7 = ''
+					    OR ($7 = 'raw' AND d.slug LIKE 'raw-%')
+					    OR ($7 = 'daily' AND d.slug LIKE 'daily-%')
+					    OR ($7 = 'weekly' AND d.slug LIKE 'weekly-%')
+					    OR ($7 = 'monthly' AND d.slug LIKE 'monthly-%')
+					    OR ($7 = 'canonical' AND d.slug NOT LIKE 'raw-%' AND d.slug NOT LIKE 'daily-%' AND d.slug NOT LIKE 'weekly-%' AND d.slug NOT LIKE 'monthly-%')
+					  )
 				),
 				bm25_top AS (
 					SELECT chunk_id AS id, ROW_NUMBER() OVER (ORDER BY score DESC) AS r_bm25
@@ -275,7 +287,7 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 				JOIN authorized_chunks ac ON ac.id = f.chunk_id
 				ORDER BY f.score DESC
 				LIMIT $6
-			`, pc.TenantID, readableSpaces, qTokens, queryVecLit, s.embedder.SpaceID(), topK)
+			`, pc.TenantID, readableSpaces, qTokens, queryVecLit, s.embedder.SpaceID(), topK, tierFilter)
 			if err != nil {
 				return err
 			}
@@ -293,10 +305,21 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 
 		// BM25-only path (zero API key required, native ParadeDB BM25 scan via tenant-verified search_chunks_bm25)
 		rows, err := tx.Query(ctx, `
-			SELECT chunk_id, document_id, space_id, block_id, title, ast_path,
-			       start_line, end_line, raw_content, score
-			FROM search_chunks_bm25($1, $2, $3, $4)
-		`, pc.TenantID, readableSpaces, qTokens, topK)
+			SELECT b.chunk_id, b.document_id, b.space_id, b.block_id, b.title, b.ast_path,
+			       b.start_line, b.end_line, b.raw_content, b.score
+			FROM search_chunks_bm25($1, $2, $3, 40) b
+			JOIN documents d ON d.id = b.document_id
+			WHERE (
+			  $5 = ''
+			  OR ($5 = 'raw' AND d.slug LIKE 'raw-%')
+			  OR ($5 = 'daily' AND d.slug LIKE 'daily-%')
+			  OR ($5 = 'weekly' AND d.slug LIKE 'weekly-%')
+			  OR ($5 = 'monthly' AND d.slug LIKE 'monthly-%')
+			  OR ($5 = 'canonical' AND d.slug NOT LIKE 'raw-%' AND d.slug NOT LIKE 'daily-%' AND d.slug NOT LIKE 'weekly-%' AND d.slug NOT LIKE 'monthly-%')
+			)
+			ORDER BY b.score DESC
+			LIMIT $4
+		`, pc.TenantID, readableSpaces, qTokens, topK, tierFilter)
 		if err != nil {
 			return err
 		}

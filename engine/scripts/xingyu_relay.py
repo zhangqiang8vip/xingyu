@@ -88,6 +88,8 @@ def _detect_wsl_hermes() -> str | None:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=4,
             )
             if p.returncode == 0 and "OK" in (p.stdout or ""):
