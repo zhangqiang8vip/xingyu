@@ -38,12 +38,52 @@ export type Snapshot = Activity & Overview & { room: string; updated: Date };
 
 async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   const query = room ? "?room=" + encodeURIComponent(room) : "";
-  const [overview, activity] = await Promise.all([
-    request<Overview>("/api/v1/war-room/overview" + query, { signal }),
-    request<Activity>("/api/v1/war-room/activity" + query, { signal }),
-  ]);
-  const rooms = new Set([...activity.rooms, ...overview.online_relays.flatMap(node => node.rooms),
-    ...overview.active_leases.map(item => item.room)]);
+  const overview = await request<Overview>("/api/v1/war-room/overview" + query, { signal });
+  const discoveredRooms = new Set([
+    ...overview.online_relays.flatMap(node => node.rooms ?? []),
+    ...overview.active_leases.map(item => item.room),
+    ...overview.pending_decisions.map(item => item.room),
+    ...overview.recent_decisions.map(item => item.room),
+  ].filter(Boolean));
+
+  let activity: Activity;
+  try {
+    activity = await request<Activity>("/api/v1/war-room/activity" + query, { signal });
+  } catch {
+    // Graceful fallback when Go engine VPS has not yet rolled out /api/v1/war-room/activity:
+    // read live timeline messages via MCP room_read + merge overview decisions.
+    const targetRooms = room ? [room] : [...discoveredRooms].slice(0, 3);
+    const fetched: Message[] = [];
+    for (const rName of targetRooms) {
+      try {
+        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 30 });
+        for (const m of res.messages ?? []) {
+          const meta = (m.metadata && typeof m.metadata === "object" ? m.metadata : {}) as Record<string, unknown>;
+          fetched.push({
+            id: String(m.id ?? crypto.randomUUID()),
+            room: String(m.room ?? rName),
+            kind: String(m.kind ?? "status"),
+            status: String(m.status ?? "open"),
+            from_agent: String(m.from_agent ?? "agent"),
+            to_agent: m.to_agent ? String(m.to_agent) : undefined,
+            body: String(m.body ?? ""),
+            target_node: m.target_node ? String(m.target_node) : undefined,
+            claimed_by_node: m.claimed_by_node ? String(m.claimed_by_node) : undefined,
+            at: String(m.created_at ?? m.at ?? new Date().toISOString()),
+            session: meta.session ? String(meta.session) : undefined,
+            session_title: meta.session_title ? String(meta.session_title) : undefined,
+            model: meta.model ? String(meta.model) : undefined,
+            reply_to_id: meta.reply_to_id ? String(meta.reply_to_id) : undefined,
+            git_commit: meta.git_commit ? String(meta.git_commit) : undefined,
+          });
+        }
+      } catch { /* ignore individual room fallback errors */ }
+    }
+    fetched.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    activity = { rooms: [...discoveredRooms], messages: fetched, can_post: true };
+  }
+
+  const rooms = new Set([...(activity.rooms ?? []), ...discoveredRooms]);
   return { ...overview, ...activity, room, rooms: [...rooms], updated: new Date() };
 }
 
