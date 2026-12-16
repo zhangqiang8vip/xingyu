@@ -212,6 +212,9 @@ python engine/scripts/xingyu.py worktrees
 python engine/scripts/xingyu.py review <branch> --test-cmd "go test ./..." --post
 python engine/scripts/xingyu.py merge <branch> --prune
 
+# 有界多轮自动流水线（实现 → 跑测 → 异构评审 → 4 道防死循环硬熔断 → 可选自动合流与整理）
+python engine/scripts/xingyu.py pipeline --dir . --author <CLI> --task "..." --test-cmd "bun test" --max-rounds 3 --auto-merge --auto-curate
+
 # 两层知识飞轮：按人记 raw → 单整理员汇总 daily / curate → 周报 / 月报
 python engine/scripts/xingyu.py raw --agent claude --title "修复回调" --summary "..." --anchors "engine/internal/mcp/war_room.go"
 python engine/scripts/xingyu.py daily
@@ -224,7 +227,18 @@ python engine/scripts/xingyu.py monthly
 > - 直接复用你所用 AI 客户端自带的定时任务即可；如果只需把多个 Agent 的 `raw` 合并为 `daily`，`xingyu.py daily` 是零 LLM 消耗的确定性汇总。
 > - 涉及 LLM 整理（`curate` / 定时任务）时，**完全由用户自行选择所用模型**，不在文档或工具里写死/推荐具体模型型号。
 
-### 4. 本地开发与验证
+### 4. 实战边界：何时单兵，何时开作战室？
+
+多 Agent 并非银弹，按任务规模务实选型效果最好：
+
+- **适合单兵直出的场景**：小 Bug 修复、单文件改动、200 行以内一次性脚本——直接用单个客户端最快、最省 Token，无需额外编排开销。
+- **适合开启作战室的场景**：多模块协同、前后端齐头并进、高并发/高风险改动需要**黑盒盲测 + 异构交叉评审**、以及需要跨天/跨周沉淀知识档案的持续研发项目。
+- **并行不翻车的 3 条法则**：
+  1. **契约先行**：先锁定共享接口/类型契约（如 `types.ts`），再按文件/模块边界多路并行，合流几乎零冲突；
+  2. **分工独立上下文**：让不同会话各自保持干净上下文（实现 / 对抗测试 / 独立 `curator` 知识整理），避免单对话拉长后质量衰减；
+  3. **有界自动、异常找人**：多轮自动审查必须带轮次上限、停滞检测、复审仅查 P0/P1 阻断项与耗时闸门，触发熔断立刻 `[NEED_DECISION]` 交回人类拍板。
+
+### 5. 本地开发与验证
 
 ```powershell
 # Go v2 引擎单元测试
