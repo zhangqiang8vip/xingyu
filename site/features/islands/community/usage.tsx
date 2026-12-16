@@ -78,6 +78,13 @@ function Diagnostics(props: SectionProps) {
       <Line title={t("文档组件", "Document components")}>{data.xcdp_components}</Line>
       <Line title={t("MCP 协议", "MCP protocol")}>{data.mcp_protocol}</Line>
       <Line title={t("检查时间", "Checked")}>{new Date(data.checked_at).toLocaleString(lang === "zh" ? "zh-CN" : "en-US")}</Line>
+      <Line title={t("引擎探针与接口规范", "Probes & OpenAPI")}>
+        <div className="st-row">
+          <a className="cm-action" href="/api/engine/healthz" target="_blank" rel="noreferrer">/healthz</a>
+          <a className="cm-action" href="/api/engine/readyz" target="_blank" rel="noreferrer">/readyz</a>
+          <a className="cm-action" href="/api/engine/openapi.json" target="_blank" rel="noreferrer">/openapi.json</a>
+        </div>
+      </Line>
     </>}
   </section>;
 }

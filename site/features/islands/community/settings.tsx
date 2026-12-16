@@ -3,6 +3,7 @@ import { request, studioUrl } from "../studio-kit";
 import { Icon } from "../icons";
 import { Label, Line, roleNames, Tabs, useAction, useResource, type SectionProps } from "./shared";
 import { Usage } from "./usage";
+import { Enterprise } from "./enterprise";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 type Site = { id: string; title: string; subtitle: string; handle: string; status: string; custom_domain?: string };
@@ -11,7 +12,7 @@ type PublicPage = { title: string; subtitle: string; content_markdown: string };
 
 export function Settings(props: SectionProps) {
   const { t } = props.locale;
-  const [section, select] = useState<"account" | "pages" | "categories" | "usage">("account");
+  const [section, select] = useState<"account" | "pages" | "categories" | "enterprise" | "usage">("account");
   const dirtyRef = useRef(false);
   const abandonChanges = () => !dirtyRef.current || window.confirm(t("离开会丢失未保存的页面修改，继续吗？", "Leave and discard unsaved changes?"));
   function choose(next: typeof section) {
@@ -20,11 +21,12 @@ export function Settings(props: SectionProps) {
   return <>
     <Tabs value={section} choose={choose} items={{
       account: t("账户与博客", "Account"), pages: t("公共页面", "Pages"),
-      categories: t("分类", "Categories"), usage: t("用量与诊断", "Usage"),
+      categories: t("分类", "Categories"), enterprise: t("企业身份与协议", "SSO & Protocols"), usage: t("用量与诊断", "Usage"),
     }} />
     {section === "account" && <Account {...props} />}
     {section === "pages" && <Pages {...props} dirtyRef={dirtyRef} abandonChanges={abandonChanges} />}
     {section === "categories" && <Categories {...props} />}
+    {section === "enterprise" && <Enterprise {...props} />}
     {section === "usage" && <Usage {...props} />}
   </>;
 }

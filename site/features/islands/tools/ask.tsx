@@ -31,9 +31,64 @@ function sampleAnswer(question: string, locale: StudioProps["locale"], scope: st
     : t("在所选空间中没有匹配的片段。", "No matching excerpts in this scope.") };
 }
 
+type ArtifactItem = { id: string; slug: string; title: string; version: number; fallback_markdown: string };
+
+function ArtifactsPanel({ demo, locale: { t } }: StudioProps) {
+  const [items, setItems] = useState<ArtifactItem[]>(() => demo ? [
+    { id: "art-demo-1", slug: "architecture-map", title: t("星屿多 Agent 协作架构图", "Xingyu Multi-Agent Architecture"), version: 1, fallback_markdown: t("基于 MCP 黑板与 Worktree 租约的跨客户端协作拓扑。", "Cross-client topology backed by MCP blackboard & worktree leases.") },
+  ] : []);
+  const [slug, setSlug] = useState("");
+  const [title, setTitle] = useState("");
+  const [code, setCode] = useState("");
+  const [fallback, setFallback] = useState("");
+  const action = useAction();
+
+  function register() {
+    if (!slug.trim() || !title.trim() || action.busy) return;
+    void action.run(async () => {
+      if (demo) {
+        setItems(prev => [{ id: crypto.randomUUID(), slug: slug.trim(), title: title.trim(), version: 1, fallback_markdown: fallback.trim() || code.slice(0, 120) }, ...prev]);
+      } else {
+        const res = await request<{ artifact_id: string; version: number }>("/api/v1/artifacts", {
+          method: "POST",
+          body: JSON.stringify({
+            slug: slug.trim(),
+            title: title.trim(),
+            source_code: code,
+            semantic_manifest: { kind: "interactive" },
+            fallback_markdown: fallback.trim() || title.trim(),
+          }),
+        });
+        setItems(prev => [{ id: res.artifact_id, slug: slug.trim(), title: title.trim(), version: res.version || 1, fallback_markdown: fallback.trim() }, ...prev]);
+      }
+      setSlug(""); setTitle(""); setCode(""); setFallback("");
+      return t("产出物版本已注册。", "Artifact version registered.");
+    });
+  }
+
+  return <section className="st-panel st-stack">
+    <h2 className="st-title">{t("AI 产出物与可交互组件 (Artifacts)", "AI Artifacts")}</h2>
+    <p className="st-muted">{t("将 AI 生成的图表、代码或交互卡片注册为带版本号的产出物，并保留 Markdown 降级摘要供检索与博客嵌入。", "Version interactive AI outputs with a Markdown fallback summary for search and blog embeds.")}</p>
+    <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); register(); }}>
+      <div className="xt-pair">
+        <label>{t("标识 (slug)", "Slug")}<input className="st-field" required value={slug} onChange={e => setSlug(e.target.value)} placeholder="release-checklist-widget" /></label>
+        <label>{t("标题", "Title")}<input className="st-field" required value={title} onChange={e => setTitle(e.target.value)} placeholder={t("发布核对清单组件", "Release checklist widget")} /></label>
+      </div>
+      <label>{t("源码 / 内容", "Source code / content")}<textarea className="st-field" rows={3} value={code} onChange={e => setCode(e.target.value)} placeholder="<div>...</div>" /></label>
+      <label>{t("Markdown 降级摘要", "Fallback Markdown")}<input className="st-field" value={fallback} onChange={e => setFallback(e.target.value)} /></label>
+      <button type="submit" className="st-btn st-primary" disabled={action.busy}><Icon name="plus" size={16} />{t("注册产出物版本", "Register artifact")}</button>
+    </form>
+    {action.feedback}
+    {items.map(item => <div className="xt-line" key={item.id}>
+      <div><strong>{item.title}</strong><p>@{item.slug} · {item.fallback_markdown}</p></div>
+      <span className="xt-chip">v{item.version}</span>
+    </div>)}
+  </section>;
+}
+
 export function Ask({ demo, locale }: StudioProps) {
   const { t, lang } = locale;
-  const [tab, select] = useState<"chat" | "memories">("chat");
+  const [tab, select] = useState<"chat" | "memories" | "artifacts">("chat");
   const sessions = useList<Session>(demo, "chat/sessions", "sessions", []);
   const spaces = useSpaces(demo, lang);
   const options = spaces.items;
@@ -97,8 +152,9 @@ export function Ask({ demo, locale }: StudioProps) {
   }
 
   return <div className="st-stack">
-    <Tabs labels={{ chat: t("知识问答", "Ask your notes"), memories: t("记忆", "Memory") }} active={tab} select={select} disabled={action.busy} />
+    <Tabs labels={{ chat: t("知识问答", "Ask your notes"), memories: t("记忆", "Memory"), artifacts: t("产出物", "Artifacts") }} active={tab} select={select} disabled={action.busy} />
     {(tab === "memories" || demo) && <div hidden={tab !== "memories"}><Memories demo={demo} locale={locale} /></div>}
+    {tab === "artifacts" && <ArtifactsPanel demo={demo} locale={locale} user={{ id: "", name: "", email: "", role: "" }} view="ask" />}
     {tab === "chat" && <section className="st-panel xt-chat">
       <div className="xt-between">
         <select className="st-field" disabled={action.busy || sessions.loading} aria-label={t("会话记录", "Conversation history")}

@@ -219,6 +219,8 @@ function WebhooksPanel({ demo, locale: { t } }: StudioProps) {
   </section>;
 }
 
+type RegistryPkg = { id?: string; namespace?: string; slug?: string; title?: string; description?: string; semver?: string };
+
 function ComponentsCatalog({ demo, locale: { t } }: StudioProps) {
   const list = useList<CatalogItem>(demo, "catalog/components", "components", [
     { name: "callout", category: "editorial", description: t("提示与警示块（info / tip / warning）", "Callout block (info / tip / warning)") },
@@ -228,21 +230,83 @@ function ComponentsCatalog({ demo, locale: { t } }: StudioProps) {
     { name: "adr-card", category: "engineering", description: t("架构决策记录（ADR）状态卡片", "Architecture Decision Record status block") },
     { name: "embed-doc", category: "knowledge", description: t("跨空间文档实时引用嵌入", "Live cross-space document embed") },
   ]);
-  return <section className="st-panel st-stack">
-    <div className="xt-between">
-      <h2 className="st-title">{t("文档组件目录", "Document component catalog")}</h2>
-      <span className="xt-chip">{list.items.length} {t("个组件", "blocks")}</span>
-    </div>
-    <p className="st-muted">{t("引擎内置与注册表扩展的富文档块协议，可供编辑器与 AI Agent 统一生成和校验。", "Built-in and registry document blocks shared across the editor and MCP agents.")}</p>
-    <Status t={t} list={list} empty={t("暂无已注册组件。", "No components registered.")} />
-    {list.items.map((item, i) => <div className="xt-line" key={item.name || item.type || i}>
-      <div>
-        <strong>{item.title || item.name || item.type}</strong>
-        {item.description && <p>{item.description}</p>}
+  const registry = useList<RegistryPkg>(demo, "registry/components", "components", [
+    { id: "pkg-demo-1", namespace: "xingyu", slug: "war-room-card", title: t("作战室状态卡片", "War Room status card"), description: t("在文档中实时展示项目房间与 ADR 状态", "Embed live room & ADR status inside documents"), semver: "1.0.0" },
+  ]);
+  const [adding, setAdding] = useState(false);
+  const [slug, setSlug] = useState("");
+  const [title, setTitle] = useState("");
+  const [desc, setDesc] = useState("");
+  const [semver, setSemver] = useState("1.0.0");
+  const action = useAction();
+
+  function publishComponent() {
+    if (!slug.trim() || !title.trim() || action.busy) return;
+    void action.run(async () => {
+      const payload = {
+        namespace: "custom",
+        slug: slug.trim(),
+        title: title.trim(),
+        description: desc.trim(),
+        license: "MIT",
+        semver: semver.trim() || "1.0.0",
+        manifest: { entry: slug.trim() },
+        props_schema: { type: "object", properties: {} },
+        semantic_mapping: {},
+        declared_permissions: [],
+      };
+      if (demo) {
+        registry.setItems(prev => [{ id: crypto.randomUUID(), ...payload }, ...prev]);
+      } else {
+        await request("/api/v1/registry/components", { method: "POST", body: JSON.stringify(payload) });
+        registry.refresh();
+      }
+      setAdding(false); setSlug(""); setTitle(""); setDesc("");
+      return t("自定义文档组件已发布到注册表。", "Custom component published to registry.");
+    });
+  }
+
+  return <div className="st-stack">
+    <section className="st-panel st-stack">
+      <div className="xt-between">
+        <h2 className="st-title">{t("自定义组件注册表", "Custom component registry")}</h2>
+        <button type="button" className="st-btn st-primary" onClick={() => setAdding(!adding)}>
+          <Icon name={adding ? "close" : "plus"} size={16} />{adding ? t("取消", "Cancel") : t("发布组件", "Publish component")}
+        </button>
       </div>
-      {item.category && <span className="xt-chip">{item.category}</span>}
-    </div>)}
-  </section>;
+      {adding && <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); publishComponent(); }}>
+        <div className="xt-pair">
+          <label>{t("组件标识 (slug)", "Slug")}<input className="st-field" required value={slug} onChange={e => setSlug(e.target.value)} placeholder="adr-summary-card" /></label>
+          <label>{t("版本号", "Semver")}<input className="st-field" value={semver} onChange={e => setSemver(e.target.value)} placeholder="1.0.0" /></label>
+        </div>
+        <label>{t("显示标题", "Title")}<input className="st-field" required value={title} onChange={e => setTitle(e.target.value)} placeholder={t("架构决策摘要卡", "ADR summary card")} /></label>
+        <label>{t("描述", "Description")}<input className="st-field" value={desc} onChange={e => setDesc(e.target.value)} /></label>
+        <button type="submit" className="st-btn st-primary" disabled={action.busy}>{t("提交发布", "Publish")}</button>
+      </form>}
+      {action.feedback}
+      <Status t={t} list={registry} empty={t("还没有发布自定义组件。", "No custom components published yet.")} />
+      {registry.items.map((pkg, i) => <div className="xt-line" key={pkg.id || pkg.slug || i}>
+        <div><strong>{pkg.title || pkg.slug}</strong><p>{pkg.namespace}/{pkg.slug}{pkg.description ? " · " + pkg.description : ""}</p></div>
+        {pkg.semver && <span className="xt-chip">v{pkg.semver}</span>}
+      </div>)}
+    </section>
+
+    <section className="st-panel st-stack">
+      <div className="xt-between">
+        <h2 className="st-title">{t("内置文档组件目录", "Built-in component catalog")}</h2>
+        <span className="xt-chip">{list.items.length} {t("个组件", "blocks")}</span>
+      </div>
+      <p className="st-muted">{t("引擎内置的富文档块协议，可供编辑器与 AI Agent 统一生成和校验。", "Built-in document blocks shared across the editor and MCP agents.")}</p>
+      <Status t={t} list={list} empty={t("暂无已注册组件。", "No components registered.")} />
+      {list.items.map((item, i) => <div className="xt-line" key={item.name || item.type || i}>
+        <div>
+          <strong>{item.title || item.name || item.type}</strong>
+          {item.description && <p>{item.description}</p>}
+        </div>
+        {item.category && <span className="xt-chip">{item.category}</span>}
+      </div>)}
+    </section>
+  </div>;
 }
 
 export function Connections(props: StudioProps) {

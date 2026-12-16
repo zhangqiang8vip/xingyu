@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from "react";
 import { estimateReadingMinutes } from "@/app/content-utils";
 import { Icon } from "../icons";
-import { studioUrl } from "../studio-kit";
+import { request, studioUrl } from "../studio-kit";
 import type { Writer } from "./api";
 import type { Draft, Space } from "./demo";
 import { Pending, useRead, useTask } from "./common";
@@ -31,7 +31,36 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id));
   const [mode, setMode] = useState<"write" | "preview" | "split">("write");
   const [dialog, setDialog] = useState<"history" | "review" | "publish">();
+  const [rtSession, setRtSession] = useState("");
   const [notice, setNotice] = useState("");
+
+  async function toggleRealtime() {
+    if (!saved) return;
+    await task.run(async () => {
+      if (!rtSession) {
+        if (demo) {
+          setRtSession("rt-demo-" + saved.id.slice(0, 6));
+          setNotice(t("实时协作会话已开启（演示）", "Realtime session started (demo)"));
+        } else {
+          const res = await request<{ id: string }>("/api/v1/realtime/sessions", {
+            method: "POST",
+            body: JSON.stringify({ document_id: saved.id }),
+          });
+          setRtSession(res.id);
+          setNotice(t("实时协作会话已开启", "Realtime session started"));
+        }
+      } else {
+        if (!demo) {
+          await request("/api/v1/realtime/sessions/" + encodeURIComponent(rtSession) + "/flush", {
+            method: "POST",
+            body: JSON.stringify({ content_markdown: text }),
+          });
+        }
+        setRtSession("");
+        setNotice(t("协作会话已落盘为新版本", "Realtime session flushed to version"));
+      }
+    });
+  }
   const task = useTask(t);
   const body = useRef<HTMLTextAreaElement>(null);
   const heading = useRef<HTMLInputElement>(null);
@@ -122,6 +151,10 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         </select>
       </div>
       <div className="wr-actions">
+        {saved && <button className="st-btn" type="button" disabled={task.busy} onClick={() => void toggleRealtime()}
+          title={t("开启或落盘实时协作会话", "Start or flush realtime collaboration session")}>
+          <Icon name="users" size={16} />{rtSession ? t("落盘协同", "Flush live") : t("实时协同", "Live")}
+        </button>}
         {saved && <button className="is-icon" title={t("版本历史", "Version history")} aria-label={t("版本历史", "Version history")} disabled={dirty || task.busy} onClick={() => setDialog("history")}><Icon name="clock"/></button>}
         {saved && <button className="is-icon" title={t("审阅链接", "Review links")} aria-label={t("审阅链接", "Review links")} disabled={dirty || task.busy} onClick={() => setDialog("review")}><Icon name="link"/></button>}
         <button className="st-btn" disabled={task.busy || (!!saved && !dirty)} onClick={() => save()}>{task.busy ? t("保存中…", "Saving…") : t("保存", "Save")}</button>

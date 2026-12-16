@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { request, studioUrl } from "../studio-kit";
 import { Icon, type SymbolName } from "../icons";
 import { Tabs, useResource, useAction, type SectionProps } from "./shared";
@@ -14,8 +14,17 @@ export function Inbox(props: SectionProps) {
   const { locale, demo } = props;
   const { t, lang } = locale;
   const [filter, setFilter] = useState<"all" | "unread">("all");
+  const [liveConnected, setLiveConnected] = useState(demo);
   const path = "/api/v1/notifications";
   const records = useResource<{ notifications: Notice[] | null }>(props, path, { notifications: [] });
+  useEffect(() => {
+    if (demo) return;
+    const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
+    es.onopen = () => setLiveConnected(true);
+    es.onmessage = () => records.refresh();
+    es.onerror = () => setLiveConnected(false);
+    return () => es.close();
+  }, [demo]);
   const action = useAction(locale);
   const samples: Notice[] = [
     { id: "edit", event_type: "suggestion", title: t("林澈提交了一条修改建议", "Lin Che suggested an edit"),
@@ -52,10 +61,13 @@ export function Inbox(props: SectionProps) {
   return <section className="st-panel">
     <div className="cm-between cm-inbox-top">
       <Tabs value={filter} choose={setFilter} items={{ all: t("全部通知", "All"), unread: t("未读", "Unread") + " " + unread.length }} />
-      <button type="button" className="cm-action" onClick={() => markRead(unread)}
-        disabled={action.busy || !records.data || unread.length === 0}>
-        <Icon name="check" size={16} />{t("本页全部已读", "Mark page as read")}
-      </button>
+      <div className="st-row">
+        <span className="cm-badge">{liveConnected ? t("● 实时事件流", "● Live SSE") : t("轮询模式", "Polling")}</span>
+        <button type="button" className="cm-action" onClick={() => markRead(unread)}
+          disabled={action.busy || !records.data || unread.length === 0}>
+          <Icon name="check" size={16} />{t("本页全部已读", "Mark page as read")}
+        </button>
+      </div>
     </div>
     {action.feedback}{records.status}
     {records.data && visible.map(item => {

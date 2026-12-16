@@ -40,6 +40,7 @@ function ReaderContent({ handle, entry, locale }: { handle: string; entry: Entry
   useEffect(() => {
     if (entry.body !== undefined) return;
     const controller = new AbortController();
+    fetch("/api/engine/public/v1/views/" + encodeURIComponent(entry.slug), { method: "POST", credentials: "omit", signal: controller.signal }).catch(() => {});
     readEntry(handle, entry.slug, controller.signal).then(
       text => { if (!controller.signal.aborted) setBody(text); },
       () => { if (!controller.signal.aborted) setBody(null); },

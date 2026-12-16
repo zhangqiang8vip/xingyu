@@ -51,12 +51,14 @@ function Explore({ featured, locale }: { featured: Profile | null; locale: Local
 function Features({ t }: Locale) {
   const [selected, select] = useState(0);
   const choices = [
-    { icon: "layers", image: "notebook", label: t("私人知识空间", "A private workspace"),
-      text: t("按项目或兴趣建空间。把随手记、资料和长文收在一起，再用搜索找回当时的想法。", "Give each project a space. Keep quick notes, reference material and longer drafts together, then search them when you need them.") },
-    { icon: "stars", image: "window", label: t("和 AI 一起写", "Write with AI"),
-      text: t("通过 MCP 连接常用的 AI 助手。由你选择它能访问的空间，和它一起查资料、理思路、改草稿。", "Connect your assistant over MCP. Choose what it can access, then look up references, outline an idea or revise a draft together.") },
-    { icon: "globe", image: "town", label: t("发布到独立博客", "Publish on your blog"),
-      text: t("用 Markdown 排好图文、代码和公式。选好要公开的版本，发布到博客，读者也可以通过 RSS 订阅。", "Use Markdown for images, code and equations. Publish the version you choose to your own blog, where readers can subscribe via RSS.") },
+    { icon: "layers", image: "notebook", label: t("私人知识空间与关系图谱", "Private spaces & knowledge graph"),
+      text: t("按项目建空间，支持版本回滚、文档语义关联、代码漂移巡检与搜索盲区洞察，让知识库不再写完就过时。", "Organize notes by project with version history, semantic document relations, code-drift detection, and search-miss insights.") },
+    { icon: "compass", image: "war-room", label: t("多 Agent 作战室与文件租约", "Multi-Agent War Room & file leases"),
+      text: t("让 Claude、Codex、Gemini、Cursor 在各自原生终端并行协作，统一查看在线设备、文件租约、待决策事项与实时时间线。", "Coordinate Claude, Codex, Gemini, and Cursor across machines with live relay presence, file leases, and architectural decisions.") },
+    { icon: "stars", image: "window", label: t("AI 问答、主权记忆与 MCP", "Ask AI, sovereign memory & MCP"),
+      text: t("通过标准 MCP 协议与 OAuth/PAT 接入任意 AI 客户端，沉淀跨模型共享记忆、产出物（Artifacts）与 Webhook 事件流。", "Connect any MCP client via OAuth or personal tokens with shared memories, versioned Artifacts, and signed webhooks.") },
+    { icon: "globe", image: "town", label: t("多租户独立博客与开放协议", "Independent blogs & open protocols"),
+      text: t("Markdown 排好图文、代码、公式与 Mermaid，一键发布公开快照，原生提供 RSS、JSON Feed、llms.txt 与 Fediverse 支持。", "Publish curated Markdown snapshots with code, math, and Mermaid, backed by RSS, JSON Feed, llms.txt, and ActivityPub.") },
   ] as const;
   return <section id="features" className="is-features is-wrap">
     <div>
@@ -105,8 +107,9 @@ export default function Landing({ featured, initialLanguage }: { featured: Profi
           <p>{t("在星屿，整理私人笔记，与 AI 一起写作，", "Keep private notes, write with AI, ")}
             <br />{t("把想分享的文章发布到自己的独立博客。", "and publish on your own blog.")}</p>
           <div className="is-actions">
-            <a className="is-btn is-primary" href="/studio?view=editor" data-route-transition="none">{t("开始写作", "Start writing")}<Icon name="arrow" size={19} /></a>
-            <a className="is-btn" href={featured ? blogUrl(featured) : "#blogs"} data-route-transition="none"><Icon name="compass" size={19} />{t("逛逛博客", "Visit a blog")}</a>
+            <a className="is-btn is-primary" href="/studio?view=home&demo=1" data-route-transition="none">{t("体验工作台", "Try Studio")}<Icon name="arrow" size={19} /></a>
+            <a className="is-btn" href="/studio?view=rooms&demo=1" data-route-transition="none"><Icon name="compass" size={19} />{t("多 Agent 作战室", "War Room")}</a>
+            <a className="is-btn" href={featured ? blogUrl(featured) : "#blogs"} data-route-transition="none"><Icon name="globe" size={19} />{t("逛逛博客", "Visit a blog")}</a>
           </div>
         </div>
         <div className="is-painting" aria-hidden="true" />

@@ -20,7 +20,7 @@ function BlogPicker({ locale, primaryHandle }: { locale: Locale; primaryHandle: 
       {exampleBlogs(lang).map(blog => <a key={blog.handle} href={blogUrl(blog)} data-route-transition="none">
         <Portrait profile={blog} />{blog.title}<small>{t("示例", "Sample")}</small>
       </a>)}
-      <a href="/saas#blogs" data-route-transition="none">{t("查找更多博客", "Find more blogs")}<Icon name="arrow" size={16} /></a>
+      <a href="/#blogs" data-route-transition="none">{t("查找更多博客", "Find more blogs")}<Icon name="arrow" size={16} /></a>
       <a href="/studio" data-route-transition="none">{t("进入工作台", "Open studio")}<Icon name="pen" size={16} /></a>
     </div>
   </details>;
@@ -38,8 +38,16 @@ function Identity({ blog, locale }: { blog: Publication; locale: Locale }) {
         {blog.subtitle && <p>{blog.subtitle}</p>}
       </div>
       <div className="is-follow">
-        {!blog.sample && <a href={"/api/engine" + publicPath(blog.handle) + "/rss.xml"} className="is-btn" target="_blank" rel="noreferrer">
-          <Icon name="rss" size={16} />{t("RSS 订阅", "RSS feed")}</a>}
+        {!blog.sample && <>
+          <a href={"/api/engine" + publicPath(blog.handle) + "/rss.xml"} className="is-btn" target="_blank" rel="noreferrer">
+            <Icon name="rss" size={16} />RSS</a>
+          <a href={"/api/engine" + publicPath(blog.handle) + "/feed.json"} className="is-btn" target="_blank" rel="noreferrer">
+            JSON Feed</a>
+          <a href={"/api/engine" + publicPath(blog.handle) + "/llms.txt"} className="is-btn" target="_blank" rel="noreferrer">
+            llms.txt</a>
+          <a href={"/api/engine/ap/actors/" + encodeURIComponent(blog.handle)} className="is-btn" target="_blank" rel="noreferrer" title="ActivityPub / Fediverse">
+            Fediverse</a>
+        </>}
         <CopyLink locale={locale} />
       </div>
     </section>
@@ -105,9 +113,38 @@ function useBookmarks(blog: Publication) {
   return { saved, failed, toggle };
 }
 
+function PublicPageView({ slug, sample, locale: { t } }: { slug: "about" | "connect"; sample: boolean; locale: Locale }) {
+  const [page, setPage] = useState<{ title?: string; subtitle?: string; content_markdown?: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    if (sample) {
+      setPage(slug === "about"
+        ? { title: t("关于这座岛", "About this island"), subtitle: t("在星屿记录长期思考与作品", "Long-form notes and essays on Xingyu"), content_markdown: t("这里收录公开整理后的文章与手记。草稿与私密笔记保存在工作台，准备妥当后才会发布到这里。", "Curated essays and notes published from Xingyu Studio. Private drafts remain in the workspace until published.") }
+        : { title: t("订阅与 AI 接入", "Subscribe & AI access"), subtitle: "RSS · JSON Feed · llms.txt · MCP", content_markdown: t("支持通过 RSS、JSON Feed 订阅更新，或直接通过 llms.txt 与 MCP 协议让你的 AI 助手读取公开内容。", "Subscribe via RSS or JSON Feed, or connect your AI assistant via llms.txt and MCP.") });
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    fetch("/api/engine/public/v1/pages/" + encodeURIComponent(slug), { cache: "no-store" })
+      .then(r => r.ok ? r.json() as Promise<{ title?: string; subtitle?: string; content_markdown?: string }> : null)
+      .then(data => { if (active) setPage(data); })
+      .catch(() => { if (active) setPage(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [slug, sample, t]);
+  if (loading) return <div className="is-empty" role="status">{t("正在读取页面…", "Loading page…")}</div>;
+  if (!page?.content_markdown) return <div className="is-empty">{t("博主还没有公开这个页面。", "This page has not been published yet.")}</div>;
+  return <article className="st-panel st-stack" style={{ marginTop: 18 }}>
+    <h2>{page.title || (slug === "about" ? t("关于", "About") : t("接入指南", "Connect"))}</h2>
+    {page.subtitle && <p className="st-muted">{page.subtitle}</p>}
+    <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.8 }}>{page.content_markdown}</div>
+  </article>;
+}
+
 function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
   const { t } = locale;
-  const [tab, setTab] = useState<"latest" | "archive" | "saved">("latest");
+  const [tab, setTab] = useState<"latest" | "archive" | "saved" | "about" | "connect">("latest");
   const [view, setView] = useState<"list" | "grid">("list");
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
@@ -128,16 +165,23 @@ function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   }, []);
-  const tabs = { latest: t("最新文章", "Latest"), archive: t("归档", "Archive"), saved: t("收藏", "Saved") };
+  const tabs = {
+    latest: t("最新文章", "Latest"),
+    archive: t("归档", "Archive"),
+    saved: t("收藏", "Saved"),
+    about: t("关于", "About"),
+    connect: t("接入", "Connect"),
+  };
+  const isPage = tab === "about" || tab === "connect";
   const placeholder = t("搜索文章", "Search posts");
   return <section className="is-entries" aria-label={tabs[tab]}>
     <div className="is-toolbar">
       <div className="is-tabs">
-        {(["latest", "archive", "saved"] as const).map(value => <button type="button" key={value}
+        {(["latest", "archive", "saved", "about", "connect"] as const).map(value => <button type="button" key={value}
           onClick={() => setTab(value)} aria-pressed={tab === value}>{tabs[value]}
           {value === "latest" && <span>{blog.posts.length === 20 ? "20+" : blog.posts.length}</span>}</button>)}
       </div>
-      <div className="is-filter">
+      {!isPage && <div className="is-filter">
         <div className="is-query">
           <Icon name="search" size={17} />
           <input ref={search} aria-label={placeholder} placeholder={placeholder} value={query}
@@ -152,8 +196,9 @@ function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
             aria-label={value === "list" ? t("列表视图", "List view") : t("网格视图", "Grid view")}
             onClick={() => setView(value)}><Icon name={value} size={17} /></button>)}
         </div>}
-      </div>
+      </div>}
     </div>
+    {isPage ? <PublicPageView slug={tab} sample={blog.sample} locale={locale} /> : <>
     {failed && <p role="alert">{t("此浏览器不允许保存收藏。", "Your browser blocked local bookmarks.")}</p>}
     {blog.posts.length >= 20 && <p className="is-limited">{t("当前显示和搜索最近 20 篇公开文章。", "Browsing and searching the 20 latest public posts.")}</p>}
     <div className={compact ? "is-archive" : "is-" + view}>
@@ -171,6 +216,7 @@ function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
         : t("还没有公开文章。", "No public posts yet.")}
       {(term || tab === "saved") && <button onClick={() => { setQuery(""); setTab("latest"); }}>{t("查看最新文章", "View latest posts")}</button>}
     </div>}
+    </>}
     <ArticleReader blog={blog} locale={locale} />
   </section>;
 }
@@ -193,7 +239,7 @@ export default function Blog({ initialLanguage, result, primaryHandle }: {
       </> : <div className="is-empty" role="status">
         <h1>{result === "missing" ? t("没有找到这个博客", "Blog not found") : t("暂时无法连接博客", "Blog unavailable")}</h1>
         {result === "unavailable" && <button type="button" onClick={() => location.reload()}>{t("重新加载", "Try again")}</button>}
-        <a href="/saas#blogs" data-route-transition="none">{t("探索其他博客", "Explore other blogs")}</a>
+        <a href="/#blogs" data-route-transition="none">{t("探索其他博客", "Explore other blogs")}</a>
       </div>}
     </main>
     <Footer locale={locale} />
