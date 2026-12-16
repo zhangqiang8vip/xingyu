@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { request, studioUrl } from "../studio-kit";
-import { IslandAvatar, regenerateAvatarSeed, useUserAvatarSeed } from "../avatar";
+import { IslandAvatar, regenerateAvatarSeed, setStoredAvatarSeed, useUserAvatarSeed } from "../avatar";
 import { Icon } from "../icons";
 import { Label, Line, roleNames, Tabs, useAction, useResource, type SectionProps } from "./shared";
 import { Usage } from "./usage";
@@ -37,6 +37,8 @@ function Account(props: SectionProps) {
   const { t } = locale;
   const avatarKey = user.id || user.email || user.name;
   const avatarSeed = useUserAvatarSeed(avatarKey);
+  const [rollBatch, setRollBatch] = useState(0);
+  const candidateSeeds = Array.from({ length: 6 }, (_, i) => `${avatarKey}:pick-${rollBatch}-${i}`);
   const sites = useResource<{ sites: Site[] | null }>(props, "/api/v1/sites", {
     sites: [{ id: "demo", title: t("海边手记", "Coastal diary"), handle: "demo", subtitle: t("风、潮汐与日常生活", "Wind, tides and everyday life"), status: "active" }],
   });
@@ -45,9 +47,33 @@ function Account(props: SectionProps) {
       <div className="cm-person">
         <IslandAvatar seed={avatarSeed} size={76} />
         <div className="cm-main"><h2 className="st-title">{user.name}</h2><p>{user.email || (demo ? "yu@example.com" : "")}</p></div>
-        <button type="button" className="st-btn" onClick={() => regenerateAvatarSeed(avatarKey)}>{t("换个头像", "New avatar")}</button>
+        <button type="button" className="st-btn" onClick={() => regenerateAvatarSeed(avatarKey)}>{t("随机新头像", "Randomize")}</button>
         <span className="cm-badge">{roleNames(locale)[user.role] ?? user.role}</span>
       </div>
+      <Line title={t("手绘头像挑选", "Gouache avatars")}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {candidateSeeds.map(s => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setStoredAvatarSeed(avatarKey, s)}
+              title={t("点击设为头像", "Use this avatar")}
+              style={{
+                padding: 2,
+                borderRadius: "50%",
+                border: avatarSeed === s ? "2px solid var(--sky-accent, #2c7be5)" : "2px solid transparent",
+                background: "transparent",
+                cursor: "pointer",
+              }}
+            >
+              <IslandAvatar seed={s} size={36} />
+            </button>
+          ))}
+          <button type="button" className="cm-action" onClick={() => setRollBatch(n => n + 1)}>
+            {t("换一批", "More")}
+          </button>
+        </div>
+      </Line>
       <Line title={t("用户 ID", "User ID")}><code>{user.id}</code></Line>
       <Line title={t("界面语言", "Language")}>
         <button className="cm-action" type="button" onClick={locale.changeLanguage}>
