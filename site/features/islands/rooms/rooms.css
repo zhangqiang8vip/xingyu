@@ -458,3 +458,72 @@ html[data-theme=dark] .rm-tag-warn { color: #ffd798; }
     animation: none !important;
   }
 }
+
+/* Polished Avatar Badges, Timeline Rail & Refined Guardrail Cards */
+.rm-dialog-head { padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.rm-avatar {
+  width: 28px; height: 28px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  color: #fff; background: var(--agent-color, var(--sea));
+  box-shadow: 0 2px 6px rgba(10, 28, 52, 0.14);
+}
+.rm-rail-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px 0;
+  animation: rm-rise .24s ease-out both;
+}
+.rm-rail-item + .rm-rail-item { border-top: 1px solid var(--rule); }
+.rm-rail-item::before {
+  content: "";
+  position: absolute;
+  left: 13px;
+  top: 44px;
+  bottom: -14px;
+  width: 2px;
+  background: var(--rule);
+}
+.rm-rail-item:last-child::before { display: none; }
+.rm-rail-card {
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color .16s ease, background .16s ease;
+}
+.rm-rail-card:hover {
+  border-color: color-mix(in srgb, var(--sea) 32%, var(--rule));
+  background: var(--paper);
+}
+.rm-decision-card {
+  border-left: 3px solid #ec9926;
+  background: color-mix(in srgb, #ec9926 7%, var(--paper));
+  border-radius: 12px;
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.rm-lease-card {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 13px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rm-drift-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--wash);
+  border: 1px solid var(--rule);
+}

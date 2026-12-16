@@ -98,7 +98,7 @@ function Notifications({ demo, view, locale: { t } }: StudioProps) {
   </a>;
 }
 
-export function Topbar(props: StudioProps & { open: () => void }) {
+export function Topbar(props: StudioProps & { open: () => void; openCommand: () => void }) {
   const { locale, demo, view } = props;
   const { t } = locale;
   return <header className="st-top">
@@ -107,9 +107,9 @@ export function Topbar(props: StudioProps & { open: () => void }) {
     {demo && <a className="st-badge" title={t("数据只保存在当前浏览器，点击前往登录", "Changes stay in this browser. Click to sign in.")} href="/studio" data-route-transition="none">
       <i/>{t("体验模式", "Demo")}</a>}
     <div className="st-controls">
-      <a className="st-search-open" href={studioUrl("search",demo)} data-route-transition="none" aria-label={t("搜索文档", "Search documents")}>
-        <Icon name="search"/><span>{t("搜索文档", "Search documents")}</span><kbd>Ctrl K</kbd>
-      </a>
+      <button type="button" className="st-search-open" onClick={props.openCommand} aria-label={t("搜索与命令面板", "Search & command palette")}>
+        <Icon name="search"/><span>{t("搜索与命令…", "Search & jump…")}</span><kbd>Ctrl K</kbd>
+      </button>
       <Preferences locale={locale} />
       <Notifications {...props} />
     </div>

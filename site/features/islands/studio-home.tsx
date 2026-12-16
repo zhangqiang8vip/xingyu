@@ -51,11 +51,18 @@ export default function Home(props: StudioProps) {
           {data.partial ? t("有些空间暂时无法读取。","Some spaces are unavailable.") : t("显示前四个空间的最近文稿。","Recent documents in your first four spaces.")}</p>}
         {data && !data.recent.length && <p className="st-muted">{data.spaces.length ? t("写下第一篇文稿，它会出现在这里。","Your first draft will appear here.")
           : <a href={studioUrl("team", demo)} data-route-transition="none">{t("暂无可用空间，使用邀请码加入团队 →","No spaces yet. Join your team with an invitation →")}</a>}</p>}
-        {data?.recent.map((doc,i) => <a href={editor(doc)} key={doc.id} data-route-transition="none" className="st-doc-link">
-          <img alt="" src={"/images/islands/" + ["coast","port","notebook","trail","typewriter","stars"][i] + ".webp"} />
-          <div><strong>{doc.title}</strong><p>{data.spaces.find(s => s.id === doc.space_id)?.name} <span>·</span> v{doc.head_version}</p></div>
-          <time>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", {month:"short",day:"numeric"})}</time>
-        </a>)}
+        {data?.recent.map((doc,i) => <div key={doc.id} className="st-doc-row">
+          <a href={editor(doc)} data-route-transition="none" className="st-doc-link">
+            <img alt="" src={"/images/islands/" + ["coast","port","notebook","trail","typewriter","stars"][i] + ".webp"} />
+            <div><strong>{doc.title}</strong><p>{data.spaces.find(s => s.id === doc.space_id)?.name} <span>·</span> v{doc.head_version}</p></div>
+            <time>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", {month:"short",day:"numeric"})}</time>
+          </a>
+          <button type="button" className="st-btn" style={{ minHeight: 32, padding: "4px 11px", fontSize: 12 }}
+            onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
+            title={t("在工作台直接阅读文章", "Read article in Studio")}>
+            <Icon name="eye" size={14} />{t("阅读", "Read")}
+          </button>
+        </div>)}
       </section>
       <section className="st-panel">
         <div className="st-home-title"><h2 className="st-title">{t("我的空间","My spaces")}</h2>

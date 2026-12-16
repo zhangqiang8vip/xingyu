@@ -16,6 +16,22 @@ function LiveRooms({ room, onData }: {
   return null;
 }
 
+const AGENT_PALETTE: Record<string, string> = {
+  claude: "#d97757",
+  codex: "#10a37f",
+  gemini: "#3b82f6",
+  antigravity: "#6366f1",
+  cursor: "#0ea5e9",
+  human: "#1268db",
+};
+
+function AgentAvatar({ name }: { name: string }) {
+  const key = name.toLowerCase();
+  const color = AGENT_PALETTE[key] || "#495a6e";
+  const label = key === "human" ? "H" : name.slice(0, 1).toUpperCase();
+  return <span className="rm-avatar" style={{ ["--agent-color" as string]: color }} title={"@" + name}>{label}</span>;
+}
+
 function ttlMins(expiresAt: string) {
   return Math.max(0, Math.round((Date.parse(expiresAt) - Date.now()) / 60000));
 }
@@ -304,7 +320,7 @@ export default function Rooms(props: StudioProps) {
               {t("ADR 决策与飞轮", "ADR & Flywheel")} ({(data?.pending_decisions.length ?? 0) + (data?.recent_decisions.length ?? 0)})
             </button>
           </div>
-          {stage === "timeline" && <select className="rm-room-input" value={kindFilter} onChange={e => setKindFilter(e.target.value)} aria-label={t("按消息类型筛选", "Filter by kind")}>
+          {stage === "timeline" && <select className="st-field" style={{ width: 160, paddingBlock: 7 }} value={kindFilter} onChange={e => setKindFilter(e.target.value)} aria-label={t("按消息类型筛选", "Filter by kind")}>
             <option value="all">{t("全部类型", "All kinds")}</option>
             <option value="dispatch">{t("仅派单", "Dispatch")}</option>
             <option value="question">{t("仅待拍板", "Questions")}</option>
@@ -372,26 +388,33 @@ export default function Rooms(props: StudioProps) {
         {/* View B: Blackboard Timeline */}
         {data && stage === "timeline" && <div className="rm-timeline">
           {!filteredMessages.length ? <p className="st-muted">{t("当前筛选下没有消息。", "No messages match this filter.")}</p> :
-            filteredMessages.map(msg => <article className="rm-event" key={msg.id}>
-              <div className="rm-between">
-                <div className="rm-tags">
-                  <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
-                  <span className="rm-tag">#{msg.room}</span>
-                  <strong>{msg.from_agent}{msg.to_agent ? " → @" + msg.to_agent : ""}</strong>
-                  {msg.session_title && <span className="st-muted">· {msg.session_title}</span>}
+            filteredMessages.map(msg => <article className="rm-rail-item" key={msg.id}>
+              <AgentAvatar name={msg.from_agent} />
+              <div className="rm-rail-card">
+                <div className="rm-between">
+                  <div className="rm-tags">
+                    <strong>{msg.from_agent}{msg.to_agent ? " → @" + msg.to_agent : ""}</strong>
+                    <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
+                    <span className="rm-tag">#{msg.room}</span>
+                    {msg.session_title && <span className="st-muted">· {msg.session_title}</span>}
+                  </div>
+                  <time className="st-muted" style={{ fontSize: 12 }}>{time(msg.at, lang)}</time>
                 </div>
-                <time className="st-muted">{time(msg.at, lang)}</time>
-              </div>
-              <p className="rm-event-body">{msg.body}</p>
-              <div className="rm-event-meta">
-                {msg.session && <span className="rm-code">session:{msg.session}</span>}
-                {msg.model && <span className="rm-code">{msg.model}</span>}
-                {msg.claimed_by_node && <span className="rm-code">node:{msg.claimed_by_node}</span>}
-                {msg.git_commit && <span className="rm-code">git:{msg.git_commit.slice(0, 7)}</span>}
-                {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn"
-                  onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>{t("拍板回复", "Answer")}</button>}
-                {msg.kind === "decision" && <button type="button" className="st-btn"
-                  onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀到主权记忆", "Save to Memory")}</button>}
+                <p className="rm-event-body">{msg.body}</p>
+                <div className="rm-between">
+                  <div className="rm-event-meta">
+                    {msg.session && <span className="rm-code">{msg.session}</span>}
+                    {msg.model && <span className="rm-code">{msg.model}</span>}
+                    {msg.claimed_by_node && <span className="rm-code">{msg.claimed_by_node}</span>}
+                    {msg.git_commit && <span className="rm-code">git:{msg.git_commit.slice(0, 7)}</span>}
+                  </div>
+                  <div className="st-row">
+                    {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
+                      onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>{t("拍板回复", "Answer")}</button>}
+                    {msg.kind === "decision" && <button type="button" className="st-btn"
+                      onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀记忆", "Remember")}</button>}
+                  </div>
+                </div>
               </div>
             </article>)}
         </div>}
@@ -423,11 +446,14 @@ export default function Rooms(props: StudioProps) {
       <div className="st-stack">
         {/* Pending Decisions */}
         <section className="st-panel st-stack">
-          <h2 className="st-title">{t("待拍板决策", "Pending Decisions")}</h2>
+          <div className="rm-between">
+            <h2 className="st-title">{t("待拍板决策", "Pending Decisions")}</h2>
+            {!!data?.pending_decisions.length && <span className="rm-tag rm-tag-warn">{data.pending_decisions.length}</span>}
+          </div>
           {!data?.pending_decisions.length ? <p className="st-muted">{t("所有阻塞问题均已闭环。", "All blocking questions resolved.")}</p> :
-            data.pending_decisions.map(q => <div className="rm-card rm-card-warn" key={q.id}>
+            data.pending_decisions.map(q => <div className="rm-decision-card" key={q.id}>
               <div className="rm-between">
-                <strong>@{q.from_agent} · #{q.room}</strong>
+                <div className="rm-tags"><AgentAvatar name={q.from_agent} /><strong>@{q.from_agent}</strong><span className="rm-tag">#{q.room}</span></div>
                 <small className="st-muted">{time(q.at, lang)}</small>
               </div>
               <p className="rm-event-body">{q.body}</p>
@@ -446,7 +472,7 @@ export default function Rooms(props: StudioProps) {
               <Icon name={addingLease ? "close" : "plus"} size={14} />{addingLease ? t("取消", "Cancel") : t("锁定文件", "Lock")}
             </button>
           </div>
-          {addingLease && <form className="rm-card" onSubmit={e => void acquireLease(e)}>
+          {addingLease && <form className="rm-lease-card" onSubmit={e => void acquireLease(e)}>
             <input className="st-field" required value={leasePath} onChange={e => setLeasePath(e.target.value)}
               placeholder={t("文件路径或 glob，如 engine/internal/mcp/*", "File path or glob")} />
             <input className="st-field" value={leaseAgent} onChange={e => setLeaseAgent(e.target.value)}
@@ -456,18 +482,18 @@ export default function Rooms(props: StudioProps) {
             <button type="submit" className="st-btn st-primary" disabled={leaseBusy}>{t("确认加锁 (30 分钟)", "Acquire 30m lease")}</button>
           </form>}
           {!data?.active_leases.length ? <p className="st-muted">{t("当前无锁定文件。PreToolUse Hook 会自动校验此处租约。", "No active leases. PreToolUse hooks enforce locks listed here.")}</p> :
-            data.active_leases.map(lease => <div className="rm-card" key={lease.resource_key + lease.holder_agent}>
+            data.active_leases.map(lease => <div className="rm-lease-card" key={lease.resource_key + lease.holder_agent}>
               <div className="rm-between">
-                <span className="rm-code">{lease.resource_key}</span>
-                <span className="rm-tag rm-tag-sea">@{lease.holder_agent}</span>
+                <span className="rm-code" style={{ maxWidth: "68%", overflow: "hidden", textOverflow: "ellipsis" }}>{lease.resource_key}</span>
+                <div className="rm-tags"><AgentAvatar name={lease.holder_agent} /><small>@{lease.holder_agent}</small></div>
               </div>
-              {lease.note && <p className="st-muted">{lease.note}</p>}
+              {lease.note && <p className="st-muted" style={{ fontSize: 13 }}>{lease.note}</p>}
               <div className="rm-ttl-track" aria-hidden="true">
                 <div className="rm-ttl-fill" style={{ width: `${Math.min(100, Math.max(8, (ttlMins(lease.expires_at) / 30) * 100))}%` }} />
               </div>
               <div className="rm-between">
                 <small className="st-muted">#{lease.room} · {ttlLeft(lease.expires_at, zh)}</small>
-                {data.can_post && <button type="button" className="st-btn" disabled={leaseBusy} onClick={() => void releaseLease(lease)}>
+                {data.can_post && <button type="button" className="st-btn" style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }} disabled={leaseBusy} onClick={() => void releaseLease(lease)}>
                   {t("释放", "Release")}
                 </button>}
               </div>
@@ -481,10 +507,10 @@ export default function Rooms(props: StudioProps) {
             <a className="st-muted" href={studioUrl("health", demo)} data-route-transition="none">{t("知识健康 →", "Health →")}</a>
           </div>
           {!data?.knowledge_health?.drifted_docs?.length ? <p className="st-muted">{t("近期代码变更未导致文档漂移。", "No drifted documents detected.")}</p> :
-            data.knowledge_health.drifted_docs.map(doc => <div className="rm-card" key={doc.document_id}>
+            data.knowledge_health.drifted_docs.map(doc => <div className="rm-drift-row" key={doc.document_id}>
               <div className="rm-between">
-                <strong>{doc.title}</strong>
-                <a className="st-btn" href={studioUrl("editor", demo, { doc: doc.document_id })} data-route-transition="none">{t("更新", "Edit")}</a>
+                <strong style={{ fontSize: 14 }}>{doc.title}</strong>
+                <a className="st-btn" style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }} href={studioUrl("editor", demo, { doc: doc.document_id })} data-route-transition="none">{t("更新", "Edit")}</a>
               </div>
               <div className="rm-tags">
                 {doc.changed_files.map(f => <span className="rm-code" key={f}>{f}</span>)}

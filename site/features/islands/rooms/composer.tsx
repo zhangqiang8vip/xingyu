@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../icons";
 import { postMessage, type Post, type Question, type Snapshot, type Translate } from "./api";
 
@@ -14,6 +14,14 @@ export type Compose = {
 type Props = {
   compose: Compose; data: Snapshot; t: Translate; close: () => void;
   sent: (room: string, post: Post, warning?: string) => void; offline: boolean; demo?: boolean;
+};
+
+const MODEL_PRESETS: Record<string, string[]> = {
+  claude: ["claude-opus-4-6", "claude-sonnet-4-6"],
+  codex: ["gpt-5.3-codex", "o4-mini"],
+  gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
+  antigravity: ["gemini-4-neon", "gemini-4-pro"],
+  cursor: ["claude-sonnet-4-6", "gpt-5.3-codex"],
 };
 
 export default function Composer({ compose, data, t, close, sent, offline, demo }: Props) {
@@ -41,6 +49,28 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
     el.showModal();
     return () => el.close();
   }, []);
+
+  // Dynamically extract existing sessions, session_titles, and models from live War Room messages
+  const knownSessions = useMemo(() => {
+    const map = new Map<string, { session: string; title?: string; model?: string }>();
+    for (const m of data.messages) {
+      if (room.trim() && m.room !== room.trim()) continue;
+      if (!m.session) continue;
+      const prev = map.get(m.session);
+      map.set(m.session, {
+        session: m.session,
+        title: prev?.title || m.session_title,
+        model: prev?.model || m.model,
+      });
+    }
+    return [...map.values()];
+  }, [data.messages, room]);
+
+  const modelChoices = useMemo(() => {
+    const seen = data.messages.map(m => m.model).filter((x): x is string => Boolean(x));
+    const preset = MODEL_PRESETS[agent.toLowerCase()] ?? [];
+    return [...new Set([...preset, ...seen])];
+  }, [data.messages, agent]);
 
   const choices = data.online_relays.filter(n => n.rooms.includes(room.trim()) && n.agents.length);
   const selected = choices.find(n => n.node_id === node);
@@ -96,21 +126,24 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
 
   return <dialog className="rm-dialog" ref={modal} aria-label={heading} onCancel={event => { event.preventDefault(); cancel(); }}>
     <form className="st-stack" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <div className="rm-between">
-        <h2 className="st-title">{heading}</h2>
+      <div className="rm-between rm-dialog-head">
+        <div>
+          <h2 className="st-title">{heading}</h2>
+          <p className="st-muted" style={{ fontSize: 12 }}>
+            {dispatch ? t("原子认领 · 隔离 Git Worktree · PreToolUse 文件硬锁", "Atomic claim · Isolated git worktree · PreToolUse lease guard")
+              : t("实时同步至作战室黑板与在线节点", "Synced to War Room blackboard & online relays")}
+          </p>
+        </div>
         <button className="is-icon" type="button" disabled={busy} onClick={cancel} aria-label={t("关闭", "Close")}><Icon name="close" /></button>
       </div>
       {question && <blockquote>{question.body}</blockquote>}
       {review ? <>
-        <strong>#{room} {session && " / " + session}</strong>
-        {dispatch && <p>{node} · @{agent}{model ? " · " + model : ""} · {info?.branch || "—"} {info?.head_sha?.slice(0, 7)} {title}</p>}
-        {dispatch && isNodeStale && <p role="alert">{t("注意：该电脑的 Git HEAD 落后于其他在线节点，确认将继续以 confirm_stale 派单。", "Warning: this computer's Git HEAD lags behind another online node.")}</p>}
+        <div className="rm-card">
+          <strong>#{room} {session && " / " + session}</strong>
+          {dispatch && <p className="st-muted">{node} · @{agent}{model ? " · " + model : ""} · {info?.branch || "—"} {info?.head_sha?.slice(0, 7)} {title}</p>}
+          {dispatch && isNodeStale && <p role="alert">{t("注意：该电脑的 Git HEAD 落后于其他在线节点，确认将继续以 confirm_stale 派单。", "Warning: this computer's Git HEAD lags behind another online node.")}</p>}
+        </div>
         <blockquote>{body}</blockquote>
-        <p className="st-muted">{dispatch
-          ? t("确认后，目标电脑的本地 Relay 将原子认领并在隔离 Git Worktree 中拉起该原生 CLI。", "The target computer's local relay will atomically claim and run this task in an isolated git worktree.")
-          : question
-          ? t("确认后将记录 ADR 决策并关闭此待决策问题。", "This records your ADR decision and resolves the pending question.")
-          : t("此消息将同步写入作战室黑板，租户内有权限的成员与 Agent 均可读取。", "Visible to authorized tenant members and agents in this room.")}</p>
       </> : <>
         {!question && !dispatch && <label>{t("消息类型", "Type")}
           <select className="st-field" value={kind} onChange={e => setKind(e.target.value as Post["kind"])}>
@@ -142,31 +175,56 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
             </label>
           </div>
           {!choices.length && <p className="st-muted">{t("此房间暂无在线 Relay 节点。请在本机运行 xingyu relay up。", "No online relay nodes for this room.")}</p>}
-          {info && <p className="st-muted">
-            Git: {info.branch} · {info.head_sha?.slice(0, 7)} · {info.dirty_files ?? 0} {t("处变更", "dirty")}
-            {isNodeStale && " · " + t("⚠ 落后于最新节点", "⚠ behind latest node")}
-          </p>}
+          {info && <div className="rm-tags">
+            <span className="rm-code">{info.branch}</span>
+            {info.head_sha && <span className="rm-code">{info.head_sha.slice(0, 7)}</span>}
+            <span className="rm-tag">{info.dirty_files ?? 0} {t("处变更", "dirty")}</span>
+            {isNodeStale && <span className="rm-tag rm-tag-warn">{t("代码滞后", "Stale HEAD")}</span>}
+          </div>}
           <div className="rm-pair">
             <label>{t("窗口主题 (session_title)", "Window title")}
-              <input className="st-field" value={title} onChange={e => setTitle(e.target.value)} placeholder={t("如：OAuth2.1 加固", "e.g. OAuth2.1 hardening")} />
+              <input className="st-field" value={title} onChange={e => setTitle(e.target.value)}
+                list="rm-titles" placeholder={t("可手填或下方点选已有会话自动带出", "Type or pick an existing session")} />
+              <datalist id="rm-titles">{knownSessions.filter(s => s.title).map(s => <option key={s.session} value={s.title} />)}</datalist>
             </label>
             <label>{t("指定模型（可选）", "Model override (optional)")}
-              <input className="st-field" value={model} onChange={e => setModel(e.target.value)} placeholder="claude-opus / codex-5.3" />
+              <input className="st-field" value={model} onChange={e => setModel(e.target.value)}
+                list="rm-models" placeholder={t("默认跟随本地 CLI 配置", "Default CLI model")} />
+              <datalist id="rm-models">{modelChoices.map(m => <option key={m} value={m} />)}</datalist>
             </label>
           </div>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 400 }}>
+          {modelChoices.length > 0 && <div className="rm-tags">
+            <small className="st-muted">{t("快捷模型：", "Models:")}</small>
+            {modelChoices.slice(0, 4).map(m => <button key={m} type="button" className="rm-pill"
+              aria-pressed={model === m} onClick={() => setModel(model === m ? "" : m)}>{m}</button>)}
+          </div>}
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 400, cursor: "pointer" }}>
             <input type="checkbox" checked={autoAttach} onChange={e => setAutoAttach(e.target.checked)} />
             {t("优先复用该电脑上已有的同名会话窗口 (auto_attach)", "Reuse existing local CLI session if present (auto_attach)")}
           </label>
         </>}
         <label>{t("会话泳道 (session)", "Session lane")}
-          <input className="st-field" value={session} onChange={e => setSession(e.target.value)} placeholder="default / auth-refactor" />
+          <input className="st-field" value={session} onChange={e => setSession(e.target.value)}
+            list="rm-sessions" placeholder="default / auth-refactor" />
+          <datalist id="rm-sessions">{knownSessions.map(s => <option key={s.session} value={s.session} />)}</datalist>
         </label>
+        {knownSessions.length > 0 && <div className="rm-tags">
+          <small className="st-muted">{t("复用已有会话：", "Existing sessions:")}</small>
+          {knownSessions.slice(0, 4).map(s => <button key={s.session} type="button" className="rm-pill"
+            aria-pressed={session === s.session}
+            onClick={() => {
+              setSession(s.session);
+              if (s.title) setTitle(s.title);
+              if (s.model && !model) setModel(s.model);
+            }}>
+            {s.session}{s.title ? " · " + s.title : ""}
+          </button>)}
+        </div>}
         <label>{dispatch ? t("任务指令", "Instructions") : t("正文内容", "Message")}
           <textarea className="st-field" value={body} onChange={e => setBody(e.target.value)} required rows={4} />
         </label>
-        {kind === "decision" && <label>{t("已否决的备选方案（可选，每行一条，用于 ADR 因果链）", "Rejected alternatives (optional, one per line for ADR chain)")}
-          <textarea className="st-field" value={rejected} onChange={e => setRejected(e.target.value)} rows={2} placeholder={t("例如：按 space 隔离幂等键（跨空间重试会撞车）", "e.g. Scope per space (causes cross-space retry collision)")} />
+        {kind === "decision" && <label>{t("已否决的备选方案（可选，每行一条，用于 ADR 因果链）", "Rejected alternatives (optional, one per line)")}
+          <textarea className="st-field" value={rejected} onChange={e => setRejected(e.target.value)} rows={2} />
         </label>}
       </>}
       {closed && <p role="alert">{t("问题已处理或不在当前列表，请刷新后再试。", "This question is no longer open.")}</p>}

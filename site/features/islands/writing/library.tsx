@@ -61,6 +61,10 @@ function Documents({ api, space, edit }: { api: Writer; space: Space; edit: () =
         <div><h3>{doc.title}</h3><p>{doc.summary || doc.slug}</p></div>
         <time dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)} · v{doc.head_version}</time>
       </a>
+      <button type="button" className="st-btn" style={{ minHeight: 32, padding: "4px 11px", fontSize: 12, marginRight: 6 }}
+        onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}>
+        <Icon name="eye" size={14} />{t("阅读", "Read")}
+      </button>
       <details data-dismiss-outside="" className="is-pop">
         <summary className="is-icon" aria-label={t("文档操作", "Document actions")}>•••</summary>
         <div className="is-menu">
