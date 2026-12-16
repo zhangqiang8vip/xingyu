@@ -735,3 +735,7 @@ html[data-theme=dark] .rm-decision-banner { color: #ffd798; }
   place-items: center;
   flex: none;
 }
+
+html[data-theme="dark"] .rm-svg-mono {
+  filter: invert(1) brightness(1.1);
+}
