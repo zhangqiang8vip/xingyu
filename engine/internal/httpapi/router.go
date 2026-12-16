@@ -314,6 +314,7 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
+	r.mux.HandleFunc("GET /api/v1/war-room/activity", r.withAuth(r.roomActivity))
 	r.mux.HandleFunc("GET /api/v1/war-room/overview", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		res, err := r.svc.MCP.WarRoomOverview(req.Context(), pc, req.URL.Query().Get("room"))
 		if err != nil {

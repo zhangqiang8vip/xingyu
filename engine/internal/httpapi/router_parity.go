@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/mcp"
 	"github.com/xingyu/engine/internal/security"
 )
 
@@ -354,7 +356,7 @@ func (r *Router) registerParityRoutes() {
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `
 				SELECT id, COALESCE(original_filename, 'unnamed'), COALESCE(mime_type, 'application/octet-stream'), COALESCE(size_bytes, 0), created_at
-				FROM blobs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 100
+				FROM blobs WHERE lifecycle_state = 'finalized' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 100
 			`)
 			if err != nil {
 				return err
@@ -382,7 +384,16 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM blobs WHERE id = $1`, id)
+			// 只标记无引用的文件，保留对象键供现有孤儿清理流程回收。
+			tag, err := tx.Exec(req.Context(), `
+				UPDATE blobs SET lifecycle_state = 'orphan_marked'
+				WHERE id = $1 AND lifecycle_state = 'finalized' AND deleted_at IS NULL
+				  AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_id = $1)
+				  AND NOT EXISTS (SELECT 1 FROM widget_artifact_versions WHERE source_blob_id = $1 OR bundle_blob_id = $1)
+			`, id)
+			if err == nil && tag.RowsAffected() == 0 {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "asset is in use or no longer available", nil)
+			}
 			return err
 		})
 		if err != nil {
@@ -395,10 +406,15 @@ func (r *Router) registerParityRoutes() {
 	// ============================================================
 	// 4. Private Preview Links (/preview/[token])
 	// ============================================================
+	r.registerStudioDocuments()
 	r.mux.HandleFunc("GET /api/v1/documents/{id}/preview-links", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		docID, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		if err := r.authorizePreview(req.Context(), pc, docID); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		type linkRow struct {
@@ -441,6 +457,10 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
 			return
 		}
+		if err := r.authorizePreview(req.Context(), pc, docID); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		var in struct {
 			Label    string `json:"label"`
 			TTLHours int    `json:"ttl_hours"`
@@ -481,11 +501,11 @@ func (r *Router) registerParityRoutes() {
 		var headVersion int
 		var expiresAt time.Time
 		err := r.svc.AdminPool.QueryRow(req.Context(), `
-			SELECT p.document_id, p.label, p.expires_at, d.title, COALESCE(d.summary, ''), COALESCE(v.content_markdown, ''), d.head_version
+			SELECT p.document_id, p.label, p.expires_at, d.title, d.summary, d.content_markdown, d.head_version
 			FROM preview_links p
-			JOIN documents d ON d.id = p.document_id
-			LEFT JOIN document_versions v ON v.id = d.head_version_id
-			WHERE p.token = $1 AND p.revoked_at IS NULL AND p.expires_at > NOW() AND d.deleted_at IS NULL
+			JOIN documents d ON d.id = p.document_id AND d.tenant_id = p.tenant_id
+			WHERE p.token = $1 AND p.revoked_at IS NULL AND p.expires_at > NOW()
+			    AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
 		`, token).Scan(&docID, &label, &expiresAt, &title, &summary, &content, &headVersion)
 		if err != nil {
 			domain.WriteError(w, "", domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "预览链接无效或已过期", err))
@@ -1104,15 +1124,21 @@ func (r *Router) registerParityRoutes() {
 	r.mux.HandleFunc("GET /api/v1/stats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var spaceCnt, docCnt, pubCnt, blobCnt, orgCnt int
 		var totalViews int64
-		_ = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM spaces`).Scan(&spaceCnt)
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL`).Scan(&docCnt)
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM publications WHERE status = 'published'`).Scan(&pubCnt)
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM blobs`).Scan(&blobCnt)
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM organizations`).Scan(&orgCnt)
-			_ = tx.QueryRow(req.Context(), `SELECT COALESCE(SUM(view_count), 0) FROM post_views`).Scan(&totalViews)
-			return nil
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			// 与工作台列表保持一致，排除旧版本、已撤回的发布快照及未完成的上传。
+			return tx.QueryRow(req.Context(), `
+				SELECT (SELECT COUNT(*) FROM spaces WHERE deleted_at IS NULL),
+				       (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL),
+				       (SELECT COUNT(*) FROM publications WHERE is_current AND visibility = 'public' AND withdrawn_at IS NULL),
+				       (SELECT COUNT(*) FROM blobs WHERE lifecycle_state = 'finalized' AND deleted_at IS NULL),
+				       (SELECT COUNT(*) FROM organizations),
+				       (SELECT COALESCE(SUM(view_count), 0) FROM post_views)
+			`).Scan(&spaceCnt, &docCnt, &pubCnt, &blobCnt, &orgCnt, &totalViews)
 		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
 			"spaces":       spaceCnt,
 			"documents":    docCnt,
@@ -1133,7 +1159,7 @@ func (r *Router) registerParityRoutes() {
 				FROM ai_runtime_configs LIMIT 1
 			`).Scan(&provider, &baseURL, &model, &masked, &quota, &enabled)
 		})
-		if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			domain.WriteJSON(w, http.StatusOK, map[string]any{
 				"provider":       "openrouter",
 				"base_url":       "https://openrouter.ai/api/v1",
@@ -1142,6 +1168,10 @@ func (r *Router) registerParityRoutes() {
 				"daily_quota":    200,
 				"enabled":        true,
 			})
+			return
+		}
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
@@ -1168,8 +1198,8 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		masked := ""
-		if len(in.APIKey) >= 8 {
-			masked = in.APIKey[:4] + "••••" + in.APIKey[len(in.APIKey)-4:]
+		if len(in.APIKey) > 8 {
+			masked = "••••" + in.APIKey[len(in.APIKey)-4:]
 		} else if in.APIKey != "" {
 			masked = "••••••"
 		}
@@ -1197,16 +1227,17 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("GET /api/v1/admin/diagnostics", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		var rlsTables int
-		var pgVersion string
-		_ = r.svc.AdminPool.QueryRow(req.Context(), `SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relforcerowsecurity = true`).Scan(&rlsTables)
-		_ = r.svc.AdminPool.QueryRow(req.Context(), `SHOW server_version`).Scan(&pgVersion)
+		report, err := r.svc.AppPool.Doctor(req.Context())
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"healthy":           true,
-			"postgres_version":  pgVersion,
-			"rls_forced_tables": rlsTables,
+			"healthy":           report.Healthy,
+			"postgres_version":  strings.Fields(report.PGVersion)[1],
+			"rls_forced_tables": report.RLSForcedTables,
 			"xcdp_components":   r.svc.Catalog.Count(),
-			"mcp_protocol":      "2026-07-28",
+			"mcp_protocol":      mcp.ProtocolVersion,
 			"checked_at":        time.Now().UTC(),
 		})
 	}))

@@ -1,0 +1,35 @@
+.is-account { padding-bottom: 4vh; }
+.ac-wrap { width: min(1080px, 88%); margin: clamp(24px,6vh,92px) auto; display: grid; grid-template-columns: 1.12fr 1fr; gap: 9%; align-items: center; }
+.ac-illustration { position: relative; min-height: clamp(550px, 69vh, 740px); border-radius: 32px; background: center 55% / cover url("/images/islands/notebook.webp"); display: flex; align-items: end; overflow: hidden; }
+[data-theme=dark] .ac-illustration { background-image: url("/images/islands/stars.webp"); }
+.ac-illustration div { color: white; background: linear-gradient(transparent,#07111fcc); width: 100%; padding: 120px 36px 40px; }
+.ac-illustration h2 { font-size: clamp(28px, 2.3vw, 36px); font-weight: 650; }
+.ac-illustration p { margin-top: 5px; color: #f1f6fa; }
+.ac-form { width: min(100%, 384px); }
+.ac-form h1 { font-size: clamp(30px,2.6vw,40px); line-height: 1.25; font-weight: 700; letter-spacing: -.03em; }
+.ac-form > p { color: var(--faint); margin: 10px 0 32px; }
+.ac-form form { display: grid; gap: 20px; font-size: 14px; }
+.ac-form label { font-weight: 600; }
+.ac-form input { margin-top: 8px; padding: 0 15px; height: 48px; width: 100%; background: var(--paper); border: 1px solid color-mix(in srgb,var(--faint) 32%,transparent); border-radius: 12px; font-size: 16px; font-weight: 400; }
+.ac-form input:focus { border-color: var(--sea); outline: none; box-shadow: 0 0 0 3px var(--hint); }
+.ac-form input::placeholder { color: var(--faint); opacity: .8; font-size: 14px; }
+.ac-password { position: relative; }
+.ac-password input { padding-right: 50px; }
+.ac-password .is-icon { position: absolute; right: 6px; bottom: 5px; color: var(--faint); }
+.ac-password .is-icon[aria-pressed=true], .ac-switch button, .ac-forgot { color: var(--sea); }
+.ac-forgot { position: absolute; right: 0; font-size: 13px; }
+.ac-form .is-btn { margin-top: 5px; border-radius: 12px; width: 100%; font-size: 16px; }
+.ac-form [role=alert] { color: var(--danger); }
+.ac-form [role=status] { color: var(--body); }
+.ac-switch,.ac-demo { text-align: center; margin-top: 20px; font-size: 14px; color: var(--body); }
+.ac-switch button + button { margin-left: 18px; }
+.ac-demo { display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--rule); padding-top: 23px; margin-top: 26px; gap: 8px; }
+.ac-demo:hover { color: var(--sea); }
+@media(max-width: 800px) {
+  .ac-wrap { display: flex; flex-direction: column; max-width: 430px; gap: 28px; margin: 15px auto 0; }
+  .ac-illustration { width: 100%; min-height: 144px; border-radius: 18px; background-position: center 48%; }
+  .ac-illustration div { padding: 50px 20px 16px; }
+  .ac-illustration h2 { font-size: 22px; }
+  .ac-illustration p { font-size: 13px; margin: 0; }
+  .ac-form > p { margin: 6px 0 22px; }
+}

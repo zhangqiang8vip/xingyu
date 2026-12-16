@@ -1,0 +1,11 @@
+.wr-tabs { display:flex; gap:22px; overflow:auto; border-bottom:1px solid var(--rule); color:var(--faint); }
+.wr-tabs button { flex:none; padding:9px 0; border-bottom:2px solid transparent; font-size:14px; }
+.wr-tabs button[aria-pressed="true"] { font-weight:650; color:var(--sea); border-color:var(--sea); }
+.wr-status { border-radius:18px; padding:4px 10px; background:var(--hint); color:var(--sea); font-size:13px; }
+.wr-raw { min-width:0; }
+.wr-raw[open] { width:100%; }
+.wr-raw summary { font-size:14px; color:var(--sea); }
+.wr-raw pre { overflow:auto; max-height:220px; margin-top:10px; background:var(--wash); padding:16px; border-radius:12px; white-space:pre-wrap; line-height:1.8; font:inherit; }
+.wr-dialog .wr-agree { display:flex; align-items:flex-start; gap:12px; }
+.wr-agree input { margin-top:5px; flex:none; }
+.wr-root .wr-post > div { min-width:0; max-width:100%; }

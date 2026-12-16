@@ -1,0 +1,21 @@
+import { cache } from "react";
+import { cookies } from "next/headers";
+import { goEngineBaseUrl, goEngineHandle, isGoEngineEnabled } from "@/db/go-engine";
+import { loadBlog, type Language, type Profile } from "./publication";
+
+export async function preferredLanguage(): Promise<Language> {
+  return (await cookies()).get("xingyu-language")?.value === "en" ? "en" : "zh";
+}
+
+export const getBlog = cache(async (handle: string) => {
+  if (!isGoEngineEnabled()) return "unavailable" as const;
+  return loadBlog(goEngineBaseUrl(), handle);
+});
+
+/** 展示页只推荐配置的公开主站。Go 的管理站点列表不能用来生成公开目录。 */
+export async function featuredProfile(): Promise<Profile | null> {
+  const site = await getBlog(goEngineHandle());
+  if (typeof site === "string") return null;
+  const { handle, title, subtitle, cover, sample } = site;
+  return { handle, title, subtitle, cover, sample };
+}

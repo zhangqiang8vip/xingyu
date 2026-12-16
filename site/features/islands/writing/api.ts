@@ -1,0 +1,149 @@
+import { request } from "../studio-kit";
+import type { Language } from "../publication";
+import {
+  createDemoDocument, freezePost, readDemo, revision, storeDemo,
+  type Draft, type Post, type Preview, type Revision, type Site, type Space, type Summary,
+} from "./demo";
+
+const send = (data: object, method = "POST") => ({ method, body: JSON.stringify(data) });
+const docPath = (id: string) => "/api/v1/documents/" + encodeURIComponent(id);
+
+type Update = { status: string; head_version: number; head_version_id?: string; merged?: boolean };
+export type Change = { title: string; content_markdown: string; tags: string[]; summary: string; space_id: string };
+
+/** 工作台与示例模式共用的读写入口。示例模式不发网络请求。 */
+export function writingApi(demo: boolean, lang: Language) {
+  const local = () => readDemo(lang);
+  const t = (zh: string, en: string) => lang === "zh" ? zh : en;
+  const stale = () => new Error(t("版本已变化，请备份当前文字并刷新。", "The version has changed. Back up your edits and reload."));
+  const missing = () => new Error(t("未找到这篇文档。", "Document not found."));
+  async function get(id: string) {
+    const doc = demo ? local().documents.find(d => d.id === id) : await request<Draft>(docPath(id));
+    if (!doc || doc.id !== id) throw missing();
+    return { ...doc, tags: doc.tags ?? [], content_markdown: doc.content_markdown ?? "" };
+  }
+  function commit(doc: Draft, title: string, text: string) {
+    const state = local();
+    const current = state.documents.find(d => d.id === doc.id);
+    if (current?.head_version_id !== doc.head_version_id) throw stale();
+    const updated: Draft = {
+      ...doc, title, content_markdown: text, head_version: doc.head_version + 1,
+      updated_at: new Date().toISOString(), head_version_id: crypto.randomUUID(),
+    };
+    state.documents = [updated, ...state.documents.filter(d => d.id !== doc.id)];
+    state.revisions[doc.id].unshift(revision(updated));
+    storeDemo(state);
+    return updated;
+  }
+  async function finish(id: string, result: Update) {
+    if (result.status === "proposal_created") {
+      throw new Error(t("此空间要求审核。修改已提交为提案，当前正文未变。", "Changes submitted for review. The current revision is unchanged."));
+    }
+    if (result.status !== "updated") throw stale();
+    const updated = await get(id);
+    if (updated.head_version !== result.head_version) throw stale();
+    return updated;
+  }
+  return {
+    demo, lang, t, get,
+    async spaces(): Promise<Space[]> {
+      return demo ? local().spaces : (await request<{ spaces: Space[] }>("/api/v1/spaces")).spaces ?? [];
+    },
+    async space(name: string, description: string, workspace: string, edit?: Space) {
+      if (!demo) {
+        if (edit) {
+          await request("/api/v1/spaces/" + encodeURIComponent(edit.id), send({ name, description }, "PATCH"));
+          return { ...edit, name, description };
+        }
+        return request<Space>("/api/v1/spaces", send({ name, description, workspace_id: workspace }));
+      }
+      const state = local();
+      const item = { id: edit?.id ?? crypto.randomUUID(), workspace_id: workspace, name, description };
+      if (edit) state.spaces = state.spaces.map(s => s.id === edit.id ? item : s);
+      else state.spaces.push(item);
+      storeDemo(state);
+      return item;
+    },
+    async documents(space: string): Promise<Summary[]> {
+      if (demo) return local().documents.filter(d => d.space_id === space);
+      return (await request<{ documents: Summary[] }>("/api/v1/spaces/" + encodeURIComponent(space) + "/documents")).documents ?? [];
+    },
+    async save(change: Change, doc?: Draft) {
+      if (!doc) {
+        if (demo) return get(createDemoDocument(lang, { spaceId: change.space_id, title: change.title, content: change.content_markdown, tags: change.tags, summary: change.summary }));
+        const created = await request<Draft>("/api/v1/documents", send(change));
+        return { ...created, content_markdown: created.content_markdown ?? "", tags: created.tags ?? [] };
+      }
+      if (demo) return commit(doc, change.title, change.content_markdown);
+      // Go 更新只保存标题与正文；摘要和标签在创建时确定。
+      const result = await request<Update>(docPath(doc.id), send({
+        title: change.title, content_markdown: change.content_markdown, base_version: doc.head_version,
+      }, "PATCH"));
+      return finish(doc.id, result);
+    },
+    async trash(id: string) {
+      if (!demo) return request(docPath(id), { method: "DELETE" });
+      const state = local();
+      state.documents = state.documents.filter(d => d.id !== id);
+      state.links = state.links.filter(link => link.document_id !== id);
+      storeDemo(state);
+    },
+    async revisions(id: string): Promise<Revision[]> {
+      if (demo) return local().revisions[id] ?? [];
+      return (await request<{ versions: Revision[] }>(docPath(id) + "/versions")).versions ?? [];
+    },
+    async rollback(doc: Draft, version: Revision) {
+      if (demo) {
+        if (version.content === undefined) throw missing();
+        return commit(doc, doc.title, version.content);
+      }
+      if ((await get(doc.id)).head_version_id !== doc.head_version_id) throw stale();
+      const result = await request<Update>(docPath(doc.id) + "/rollback", send({ target_version: version.version }));
+      return finish(doc.id, result);
+    },
+    async previewLinks(id: string): Promise<Preview[]> {
+      if (demo) return local().links.filter(l => l.document_id === id && Date.parse(l.expires_at) > Date.now());
+      return (await request<{ links: Preview[] }>(docPath(id) + "/preview-links")).links ?? [];
+    },
+    async preview(id: string, hours: number) {
+      const label = t("限时审阅", "Draft review");
+      if (!demo) return request<Preview>(docPath(id) + "/preview-links", send({ ttl_hours: hours, label }));
+      const state = local();
+      const link = { document_id: id, token: crypto.randomUUID(), label, expires_at: new Date(Date.now() + hours * 3600000).toISOString() };
+      state.links.unshift(link);
+      storeDemo(state);
+      return link;
+    },
+    async sites(): Promise<Site[]> {
+      if (demo) return [{ id: "demo", title: t("海边手记", "Coastal diary"), handle: "demo", status: "active" }];
+      return ((await request<{ sites: Site[] }>("/api/v1/sites")).sites ?? []).filter(s => s.status === "active");
+    },
+    async posts(site: Site) {
+      if (demo) return local().posts;
+      const data = await request<{ site: Site; posts: Post[] }>("/public/v1/sites/" + encodeURIComponent(site.handle) + "/posts");
+      if (data.site.id !== site.id) throw new Error(t("站点信息不匹配。", "Blog mismatch."));
+      return data.posts ?? [];
+    },
+    async publish(doc: Draft, site: Site, slug: string) {
+      if (!doc.head_version_id || (await get(doc.id)).head_version_id !== doc.head_version_id) throw stale();
+      if (!demo) return request<Post>("/api/v1/publications/publish", send({
+        document_id: doc.id, document_version_id: doc.head_version_id, site_id: site.id, visibility: "public", slug,
+      }));
+      const state = local();
+      if (state.posts.some(p => p.slug === slug && p.source_document_id !== doc.id)) {
+        throw new Error(t("这个地址已被使用。", "That address is already taken."));
+      }
+      const post = freezePost(doc, slug, new Date().toISOString());
+      state.posts = [post, ...state.posts.filter(p => p.source_document_id !== doc.id)];
+      storeDemo(state);
+      return post;
+    },
+    async retract(id: string) {
+      if (!demo) return request("/api/v1/publications/" + encodeURIComponent(id) + "/retract", send({}));
+      const state = local();
+      state.posts = state.posts.filter(p => p.logical_publication_id !== id);
+      storeDemo(state);
+    },
+  };
+}
+export type Writer = ReturnType<typeof writingApi>;

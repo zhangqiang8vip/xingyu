@@ -1,0 +1,81 @@
+import { useEffect, useState } from "react";
+import { Icon } from "./icons";
+import { studioUrl, type StudioProps } from "./studio-kit";
+import { writingApi } from "./writing/api";
+import type { Space, Summary } from "./writing/demo";
+
+type Desk = { spaces: Space[]; recent: Summary[]; partial: boolean };
+async function loadDesk(demo: boolean, lang: StudioProps["locale"]["lang"]): Promise<Desk> {
+  const api = writingApi(demo, lang);
+  const spaces = await api.spaces();
+  // 限制首页并发，只汇总列出的空间。全库检索走独立检索接口。
+  const pages = await Promise.allSettled(spaces.slice(0, 4).map(space => api.documents(space.id)));
+  const recent = pages.flatMap(page => page.status === "fulfilled" ? page.value : [])
+    .sort((a,b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(0, 6);
+  return { spaces, recent, partial: pages.some(page => page.status === "rejected") };
+}
+
+export default function Home(props: StudioProps) {
+  const { demo, user, locale: { lang, t } } = props;
+  const [data, setData] = useState<Desk>();
+  const [failed, setFailed] = useState(false);
+  const [time, setTime] = useState<Date>();
+  useEffect(() => {
+    let active = true;
+    const now = new Date();
+    loadDesk(demo,lang).then(result => {
+      if (active) { setTime(now); setData(result); setFailed(false); }
+    }, () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [demo,lang]);
+  const hour = time?.getHours() ?? 12;
+  const greeting = hour < 6 || hour >= 18 ? t("晚上好","Good evening") : hour < 12 ? t("早上好","Good morning") : t("下午好","Good afternoon");
+  const first = data?.recent[0];
+  const editor = (doc: Summary) => studioUrl("editor",demo,{doc: doc.id, space: doc.space_id});
+  return <div className="st-home">
+    <section className="st-banner">
+      <p>{time?.toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US",{ month: "long", day: "numeric", weekday: "long" })}</p>
+      <h1>{greeting}{t("，",", ")}{user.name}</h1>
+      <a className="st-btn st-primary" data-route-transition="none" href={first ? editor(first) : studioUrl("editor",demo)}>
+        <Icon name="pen" size={16} />{first ? t("继续写作","Resume writing") : t("开始写作","Start writing")}<Icon name="arrow" size={16} />
+      </a>
+    </section>
+    <div className="st-home-body">
+      <section className="st-panel">
+        <div className="st-home-title"><h2 className="st-title">{t("最近编辑","Recently edited")}</h2>
+          <a href={studioUrl("library",demo)} data-route-transition="none">{t("全部文档","All documents")}<Icon name="arrow" size={15}/></a>
+        </div>
+        {failed && <button className="st-btn" onClick={() => location.reload()}>{t("加载失败，重新读取","Unable to load. Retry")}</button>}
+        {!data && !failed && <p className="st-muted">{t("正在读取…","Loading…")}</p>}
+        {data && (data.partial || data.spaces.length > 4) && <p className="st-muted">
+          {data.partial ? t("有些空间暂时无法读取。","Some spaces are unavailable.") : t("显示前四个空间的最近文稿。","Recent documents in your first four spaces.")}</p>}
+        {data && !data.recent.length && <p className="st-muted">{data.spaces.length ? t("写下第一篇文稿，它会出现在这里。","Your first draft will appear here.")
+          : <a href={studioUrl("team", demo)} data-route-transition="none">{t("暂无可用空间，使用邀请码加入团队 →","No spaces yet. Join your team with an invitation →")}</a>}</p>}
+        {data?.recent.map((doc,i) => <a href={editor(doc)} key={doc.id} data-route-transition="none" className="st-doc-link">
+          <img alt="" src={"/images/islands/" + ["coast","port","notebook","trail","typewriter","stars"][i] + ".webp"} />
+          <div><strong>{doc.title}</strong><p>{data.spaces.find(s => s.id === doc.space_id)?.name} <span>·</span> v{doc.head_version}</p></div>
+          <time>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", {month:"short",day:"numeric"})}</time>
+        </a>)}
+      </section>
+      <section className="st-panel">
+        <div className="st-home-title"><h2 className="st-title">{t("我的空间","My spaces")}</h2>
+          <a href={studioUrl("library",demo)} data-route-transition="none">{t("管理","Manage")}<Icon name="arrow" size={15}/></a>
+        </div>
+        {data?.spaces.slice(0,4).map((s,i) => <a key={s.id} className="st-folder-link" href={studioUrl("library",demo,{ space:s.id })} data-route-transition="none">
+          <span data-shade={i}><Icon name="folder" size={19}/></span>{s.name}<Icon name="down" size={15} />
+        </a>)}
+        <a className="st-ask-link" href={studioUrl("ask",demo)} data-route-transition="none">
+          <Icon name="stars" size={20} />{t("向知识库提问","Ask your library")}<Icon name="arrow" size={16} />
+        </a>
+      </section>
+    </div>
+    <div className="st-home-title"><h2 className="st-title">{t("从模板开始","Start with a template")}</h2>
+      <a href={studioUrl("templates",demo)} data-route-transition="none">{t("浏览模板","View templates")}<Icon name="arrow" size={15}/></a>
+    </div>
+    <div className="st-starters">{[t("日常随笔","Daily journal"),t("读书笔记","Reading notes"),t("项目复盘","Project review")].map((label,i) =>
+      <a key={label} href={studioUrl("templates",demo,{ pick: String(i) })} data-route-transition="none">
+        <img alt="" src={"/images/islands/" + ["notebook","forest","window"][i] + ".webp"} />
+        <strong>{label}<Icon name="external" size={16} /></strong>
+      </a>)}</div>
+  </div>;
+}

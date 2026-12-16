@@ -1,0 +1,98 @@
+import { useCallback, useMemo, useState } from "react";
+import { request, type StudioProps } from "./studio-kit";
+import { demoMessages, publicMessages, storeMessages } from "./discussion";
+import { writingApi, type Writer } from "./writing/api";
+import { Pending, useRead, useTask } from "./writing/common";
+import type { Site } from "./writing/demo";
+import ReviewDesk from "./writing/review-desk";
+
+function Thread({ api, handle, slug }: { api:Writer; handle:string; slug:string }) {
+  const { t, demo } = api;
+  const items = useRead(useCallback(async () => demo ? demoMessages(slug) : publicMessages(handle,slug),[demo,handle,slug]));
+  const task = useTask(t);
+  const [id,setId] = useState("");
+  const [note,setNote] = useState("");
+  const labels = { approved:t("通过","Approve"),rejected:t("拒绝","Reject"),spam:t("标为垃圾","Mark spam") };
+  function decide(comment:string, decision:keyof typeof labels) {
+    if (!confirm(t("确认操作","Confirm") + " · " + labels[decision] + "？")) return;
+    void task.run(async () => {
+      if (demo) storeMessages(slug, demoMessages(slug).map(item=>item.id === comment ? {...item,status:decision} : item));
+      else await request("/api/v1/comments/" + encodeURIComponent(comment) + "/moderate", {
+        method:"PATCH",body:JSON.stringify({ decision }),
+      });
+      setNote(t("留言已处理。","Comment moderated."));
+      setId("");
+      items.retry();
+    });
+  }
+  function actions(comment:string, state?:string) {
+    return <div className="st-row">{(Object.keys(labels) as (keyof typeof labels)[]).map(key=>key !== state &&
+      <button key={key} disabled={task.busy || !comment.trim()} className="st-btn" onClick={()=>decide(comment.trim(),key)}>{labels[key]}</button>)}</div>;
+  }
+  return <>
+    {!demo && <details><summary>{t("通过留言 ID 审核","Moderate by comment ID")}</summary>
+      <div className="st-stack">
+        <p className="st-muted">{t("接口仅列出已公开的留言。待审核留言需输入对应 ID，操作按 ID 执行。","Only published comments can be listed. To moderate a pending comment, enter its ID.")}</p>
+        <input className="st-field" placeholder={t("留言 ID","Comment ID")} value={id} onChange={e=>setId(e.target.value)}/>
+        {actions(id)}
+      </div>
+    </details>}
+    {task.error && <p role="alert">{task.error}</p>}
+    {note && <p role="status">{note}</p>}
+    {!items.data && <Pending state={items} t={t}/>}
+    {items.data?.length === 0 && <p className="st-muted">{t("这篇文章还没有可显示的留言。","No comments to display on this post.")}</p>}
+    {items.data?.map(item => <div key={item.id} className="st-stack st-thread">
+      <strong>{item.guest_name || t("匿名读者","Anonymous")} · {item.status === "approved" ? t("已公开","Published") :
+        item.status === "pending" ? t("待审核","Pending") : t("未公开","Hidden")}</strong>
+      <p>{item.body_text}</p>{actions(item.id,item.status)}
+    </div>)}
+  </>;
+}
+
+function SiteThreads({api,site}:{api:Writer;site:Site}) {
+  const posts = useRead(useCallback(() => api.posts(site),[api,site]));
+  const [slug,setSlug]=useState("");
+  if (!posts.data) return <Pending state={posts} t={api.t}/>;
+  const post = posts.data.find(p=>p.slug === slug) ?? posts.data[0];
+  if (!post) return <p>{api.t("暂无公开文章。","No posts yet.")}</p>;
+  return <>
+    <label>{api.t("文章","Post")}<select className="st-field" value={post.slug} onChange={e=>setSlug(e.target.value)}>
+      {posts.data.map(p => <option value={p.slug} key={p.slug}>{p.title}</option>)}
+    </select></label>
+    <a className="st-btn" href={(api.demo ? "/studio/blog?demo=1" : "/blog/"+encodeURIComponent(site.handle))+"#read/"+encodeURIComponent(post.slug)}
+      rel="noreferrer" target="_blank">{api.t("阅读文章","Read post")} ↗</a>
+    <Thread key={post.slug} slug={post.slug} handle={site.handle} api={api}/>
+  </>;
+}
+
+function Comments(props:StudioProps) {
+  const {demo,locale:{lang,t}}=props;
+  const api=useMemo(()=>writingApi(demo,lang),[demo,lang]);
+  const sites=useRead(api.sites);
+  const [handle,setHandle]=useState("");
+  const site=sites.data?.find(s=>s.handle===handle) ?? sites.data?.[0];
+  return <div className="st-stack">
+    <section className="st-panel st-stack">
+      <h2 className="st-title">{t("按文章管理留言","Comments by post")}</h2>
+      {!sites.data && <Pending state={sites} t={t}/>}
+      {site ? <>
+        <label>{t("站点","Blog")}<select className="st-field" value={site.handle} onChange={e=>setHandle(e.target.value)}>
+          {sites.data?.map(s=><option key={s.id} value={s.handle}>{s.title}</option>)}
+        </select></label>
+        <SiteThreads key={site.id} api={api} site={site}/>
+      </> : sites.data && <p className="st-muted">{t("暂无可用站点。","No sites available.")}</p>}
+    </section>
+  </div>;
+}
+
+export default function Reviews(props:StudioProps) {
+  const [comments,showComments] = useState(true);
+  const { t } = props.locale;
+  return <div className="st-stack">
+    <div className="st-row">
+      <button className={comments ? "st-btn st-primary" : "st-btn"} aria-pressed={comments} onClick={() => showComments(true)}>{t("读者留言","Reader comments")}</button>
+      <button className={!comments ? "st-btn st-primary" : "st-btn"} aria-pressed={!comments} onClick={() => showComments(false)}>{t("文档审阅","Document review")}</button>
+    </div>
+    {comments ? <Comments {...props}/> : <ReviewDesk {...props}/>}
+  </div>;
+}

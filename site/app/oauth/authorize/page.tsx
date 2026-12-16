@@ -14,7 +14,6 @@ function AuthorizeContent() {
   const state = params.get("state") || "";
   const codeChallenge = params.get("code_challenge") || "";
   const codeChallengeMethod = params.get("code_challenge_method") || "S256";
-  const resource = params.get("resource") || "";
 
   const [checking, setChecking] = useState(true);
   const [userEmail, setUserEmail] = useState("");
@@ -23,8 +22,8 @@ function AuthorizeContent() {
 
   useEffect(() => {
     fetch("/api/identity/me", { credentials: "same-origin", cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { user: null }))
-      .then((d: { user?: { email?: string; displayName?: string } | null }) => {
+      .then(async (r) => (r.ok ? await r.json() as { user?: { email?: string; displayName?: string } | null } : { user: null }))
+      .then((d) => {
         if (!d.user) {
           const ret = encodeURIComponent(window.location.pathname + window.location.search);
           router.replace(`/login?return_to=${ret}`);
