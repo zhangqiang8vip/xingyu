@@ -1,26 +1,43 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { studioUrl, type StudioProps } from "../studio-kit";
-import { time, useRoom, type Message, type Snapshot } from "./api";
+import { distillDecisionToMemory, leaseResource, time, useRoom, type Lease, type Message, type Post, type Snapshot } from "./api";
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
 import "./rooms.css";
 
-function LiveRooms({ room, onData }: { room: string; onData: (s: { data?: Snapshot; rooms: string[]; failure: string; refresh: () => void }) => void }) {
+function LiveRooms({ room, onData }: {
+  room: string;
+  onData: (s: { data?: Snapshot; rooms: string[]; failure: string; live: boolean; refresh: () => void }) => void;
+}) {
   const state = useRoom(room);
-  useEffect(() => { onData(state); }, [state.data, state.failure, state.rooms, state.refresh, onData]);
+  useEffect(() => { onData(state); }, [state.data, state.failure, state.live, state.rooms, state.refresh, onData]);
   return null;
+}
+
+function ttlLeft(expiresAt: string, zh: boolean) {
+  const mins = Math.max(0, Math.round((Date.parse(expiresAt) - Date.now()) / 60000));
+  return zh ? `剩余 ${mins} 分钟` : `${mins}m left`;
 }
 
 export default function Rooms(props: StudioProps) {
   const { demo, locale: { lang, t } } = props;
+  const zh = lang === "zh";
   const [room, setRoom] = useState("");
+  const [customRoom, setCustomRoom] = useState("");
+  const [stage, setStage] = useState<"lanes" | "timeline" | "decisions">("lanes");
+  const [kindFilter, setKindFilter] = useState("all");
   const [compose, setCompose] = useState<Compose>();
   const [notice, setNotice] = useState("");
   const [offline, setOffline] = useState(false);
+  const [addingLease, setAddingLease] = useState(false);
+  const [leasePath, setLeasePath] = useState("");
+  const [leaseAgent, setLeaseAgent] = useState("human");
+  const [leaseNote, setLeaseNote] = useState("");
+  const [leaseBusy, setLeaseBusy] = useState(false);
   const [demoState, setDemoState] = useState<Snapshot>(() => demoRoomSnapshot(lang, ""));
-  const [liveState, setLiveState] = useState<{ data?: Snapshot; rooms: string[]; failure: string; refresh: () => void }>({
-    rooms: [], failure: "", refresh: () => {},
+  const [liveState, setLiveState] = useState<{ data?: Snapshot; rooms: string[]; failure: string; live: boolean; refresh: () => void }>({
+    rooms: [], failure: "", live: false, refresh: () => {},
   });
 
   useEffect(() => {
@@ -38,40 +55,85 @@ export default function Rooms(props: StudioProps) {
   const data = demo ? demoState : liveState.data;
   const rooms = demo ? demoState.rooms : liveState.rooms;
   const failure = demo ? "" : liveState.failure;
+  const liveConnected = demo ? true : liveState.live;
   const refresh = demo ? () => setDemoState(demoRoomSnapshot(lang, room)) : liveState.refresh;
 
   const kindLabel = (kind: string) => ({
     dispatch: t("派单", "Dispatch"),
     status: t("进展", "Update"),
-    question: t("待决策", "Question"),
-    decision: t("决策", "Decision"),
+    question: t("待拍板", "Need Decision"),
+    decision: t("ADR 决策", "Decision"),
+    handoff: t("交接", "Handoff"),
+    review: t("评审", "Review"),
+    result: t("执行结果", "Result"),
   }[kind] ?? kind);
 
   const kindClass = (kind: string) =>
     kind === "question" ? "rm-tag rm-tag-warn"
-      : kind === "decision" ? "rm-tag rm-tag-ok"
-      : kind === "dispatch" ? "rm-tag rm-tag-sea"
+      : kind === "decision" || kind === "result" ? "rm-tag rm-tag-ok"
+      : kind === "dispatch" || kind === "handoff" ? "rm-tag rm-tag-sea"
       : "rm-tag";
 
-  function handleSent(targetRoom: string, warning?: string) {
+  // Group messages into [XY:room/session] swimlanes
+  const lanes = useMemo(() => {
+    const map = new Map<string, { key: string; room: string; session: string; title?: string; messages: Message[]; agents: Set<string>; hasOpenQuestion: boolean; latestCommit?: string }>();
+    for (const msg of data?.messages ?? []) {
+      const sess = msg.session || "default";
+      const key = `${msg.room}/${sess}`;
+      let lane = map.get(key);
+      if (!lane) {
+        lane = { key, room: msg.room, session: sess, title: msg.session_title, messages: [], agents: new Set(), hasOpenQuestion: false };
+        map.set(key, lane);
+      }
+      if (!lane.title && msg.session_title) lane.title = msg.session_title;
+      if (!lane.latestCommit && msg.git_commit) lane.latestCommit = msg.git_commit;
+      if (msg.from_agent) lane.agents.add(msg.from_agent);
+      if (msg.to_agent) lane.agents.add(msg.to_agent);
+      if (msg.kind === "question" && msg.status === "open") lane.hasOpenQuestion = true;
+      lane.messages.push(msg);
+    }
+    return [...map.values()];
+  }, [data?.messages]);
+
+  // Compute freshest git head_ts per room across online relays
+  const maxHeadByRoom = useMemo(() => {
+    const max: Record<string, number> = {};
+    for (const node of data?.online_relays ?? []) {
+      for (const [rName, meta] of Object.entries(node.rooms_meta ?? {})) {
+        if (meta.head_ts && meta.head_ts > (max[rName] ?? 0)) max[rName] = meta.head_ts;
+      }
+    }
+    return max;
+  }, [data?.online_relays]);
+
+  function handleSent(targetRoom: string, post: Post, warning?: string) {
     setCompose(undefined);
-    setNotice(warning || t("已同步到项目房间：", "Synced to room: ") + targetRoom);
+    setNotice(warning || t("已同步到作战室房间 #", "Synced to War Room #") + targetRoom);
     if (demo) {
       const nextMsg: Message = {
         id: crypto.randomUUID(),
         room: targetRoom,
-        kind: compose?.kind ?? "status",
-        status: compose?.kind === "decision" ? "closed" : "open",
+        kind: post.kind,
+        status: post.kind === "decision" ? "closed" : post.kind === "dispatch" ? "queued" : "open",
         from_agent: "human",
-        body: t("（演示模式）消息已写入当前浏览器时间线。", "(Demo) Message recorded in local timeline."),
+        to_agent: post.to_agent,
+        target_node: post.target_node,
+        session: post.session,
+        session_title: post.session_title,
+        model: post.model,
+        body: post.body,
         at: new Date().toISOString(),
       };
       setDemoState(prev => ({
         ...prev,
+        rooms: prev.rooms.includes(targetRoom) ? prev.rooms : [...prev.rooms, targetRoom],
         messages: [nextMsg, ...prev.messages],
         pending_decisions: compose?.question
           ? prev.pending_decisions.filter(q => q.id !== compose.question?.id)
           : prev.pending_decisions,
+        recent_decisions: post.kind === "decision"
+          ? [{ id: nextMsg.id, room: targetRoom, from_agent: "human", body: post.body, at: nextMsg.at, session: post.session }, ...prev.recent_decisions]
+          : prev.recent_decisions,
         updated: new Date(),
       }));
     } else {
@@ -79,45 +141,106 @@ export default function Rooms(props: StudioProps) {
     }
   }
 
+  async function acquireLease(e: FormEvent) {
+    e.preventDefault();
+    const targetRoom = room || data?.rooms[0] || "default";
+    if (!leasePath.trim() || leaseBusy) return;
+    setLeaseBusy(true);
+    try {
+      if (demo) {
+        const next: Lease = {
+          resource_key: leasePath.trim(),
+          holder_agent: leaseAgent.trim() || "human",
+          room: targetRoom,
+          expires_at: new Date(Date.now() + 30 * 60000).toISOString(),
+          note: leaseNote.trim(),
+        };
+        setDemoState(prev => ({ ...prev, active_leases: [next, ...prev.active_leases] }));
+      } else {
+        await leaseResource({ room: targetRoom, resource_key: leasePath.trim(), agent_name: leaseAgent.trim() || "human", action: "acquire", ttl_minutes: 30, note: leaseNote.trim() });
+        refresh();
+      }
+      setLeasePath(""); setLeaseNote(""); setAddingLease(false);
+      setNotice(t("已锁定资源租约：", "Acquired file lease: ") + leasePath.trim());
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLeaseBusy(false);
+    }
+  }
+
+  async function releaseLease(lease: Lease) {
+    if (leaseBusy) return;
+    setLeaseBusy(true);
+    try {
+      if (demo) {
+        setDemoState(prev => ({ ...prev, active_leases: prev.active_leases.filter(l => !(l.resource_key === lease.resource_key && l.holder_agent === lease.holder_agent)) }));
+      } else {
+        await leaseResource({ room: lease.room, resource_key: lease.resource_key, agent_name: lease.holder_agent, action: "release" });
+        refresh();
+      }
+      setNotice(t("已释放文件租约：", "Released file lease: ") + lease.resource_key);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLeaseBusy(false);
+    }
+  }
+
+  async function saveDecisionToMemory(rName: string, body: string) {
+    try {
+      if (!demo) await distillDecisionToMemory(rName, body);
+      setNotice(t("已将该 ADR 决策沉淀到主权记忆库。", "Distilled ADR decision into Sovereign Memory."));
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const health = data?.knowledge_health?.summary;
   const issueCount = health ? health.drifted_docs + health.stale_documents + health.open_proposals + health.open_conflicts : 0;
+  const filteredMessages = (data?.messages ?? []).filter(m => kindFilter === "all" || m.kind === kindFilter);
 
   return <div className="st-stack">
     {!demo && <LiveRooms room={room} onData={setLiveState} />}
-    <section className="rm-banner">
-      <h1>{t("多 Agent 作战室", "Multi-Agent War Room")}</h1>
-      <p>{t(
-        "统一查看各台设备上的原生 Agent 在线状态、文件归属租约、待决策问题与跨工具协作时间线，不抢占本地终端，也不丢弃上下文。",
-        "Monitor online native-CLI relays, active file leases, pending architectural decisions, and cross-agent timelines from one calm harbor."
-      )}</p>
-      <div className="rm-banner-actions">
-        <button className="st-btn st-primary" type="button" disabled={!data?.can_post}
-          onClick={() => setCompose({ kind: "dispatch", room })}>
-          <Icon name="send" size={16} />{t("派发任务", "Dispatch task")}
-        </button>
-        <button className="st-btn" type="button" disabled={!data?.can_post}
-          onClick={() => setCompose({ kind: "status", room })}>
-          <Icon name="plus" size={16} />{t("发布进展 / 决策", "Post update")}
-        </button>
-        <button className="st-btn" type="button" onClick={refresh}>
-          <Icon name="clock" size={16} />{t("刷新", "Refresh")}
-        </button>
-      </div>
-    </section>
 
-    <div className="rm-between">
-      <div className="rm-rooms-bar" role="group" aria-label={t("筛选项目房间", "Filter project rooms")}>
+    {/* 1. Dynamic Command Header */}
+    <section className="st-panel rm-head">
+      <div className="rm-head-top">
+        <div className="rm-head-title">
+          <h1>{t("多 Agent 作战工作室", "Multi-Agent War Room Studio")}</h1>
+          <span className="rm-live-badge" data-live={liveConnected}>
+            {liveConnected ? t("● 实时同步中", "● Live Sync") : t("轮询模式", "Polling")}
+          </span>
+          {data && <span className="st-muted">{t("更新于 ", "Updated ")}{time(data.updated.toISOString(), lang)}</span>}
+        </div>
+        <div className="st-row">
+          <button className="st-btn st-primary" type="button" disabled={!data?.can_post}
+            onClick={() => setCompose({ kind: "dispatch", room })}>
+            <Icon name="send" size={16} />{t("派发任务", "Dispatch")}
+          </button>
+          <button className="st-btn" type="button" disabled={!data?.can_post}
+            onClick={() => setCompose({ kind: "decision", room })}>
+            <Icon name="plus" size={16} />{t("记录 ADR / 进展", "Post ADR / Update")}
+          </button>
+          <button className="st-btn" type="button" onClick={refresh}>
+            <Icon name="clock" size={16} />{t("刷新", "Refresh")}
+          </button>
+        </div>
+      </div>
+
+      <div className="rm-rooms-bar" role="group" aria-label={t("动态项目房间", "Dynamic project rooms")}>
         <button type="button" className="rm-pill" aria-pressed={room === ""} onClick={() => setRoom("")}>
           {t("全部房间", "All rooms")}
         </button>
         {rooms.map(r => <button key={r} type="button" className="rm-pill" aria-pressed={room === r} onClick={() => setRoom(r)}>
           #{r}
         </button>)}
+        <form onSubmit={e => { e.preventDefault(); if (customRoom.trim()) { setRoom(customRoom.trim().replace(/^#/, "")); setCustomRoom(""); } }}>
+          <input className="rm-room-input" value={customRoom} onChange={e => setCustomRoom(e.target.value)}
+            placeholder={t("+ 切入任意房间…", "+ Jump to room…")} aria-label={t("切入任意项目房间", "Jump to any project room")} />
+        </form>
       </div>
-      {data && <span className="st-muted">
-        {t("上次同步 ", "Synced ")}{time(data.updated.toISOString(), lang)}
-      </span>}
-    </div>
+    </section>
 
     {notice && <div className="rm-notice" role="status">
       <span>{notice}</span>
@@ -125,67 +248,190 @@ export default function Rooms(props: StudioProps) {
     </div>}
     {failure && <p role="alert">{failure}</p>}
 
+    {/* 2. Key Operational Counters */}
     <div className="rm-metrics">
       <div className="rm-metric">
-        <small>{t("在线 Relay 节点", "Online relays")}</small>
+        <small>{t("在线 Relay 电脑", "Online Relays")}</small>
         <strong>{data?.online_relays.length ?? "—"}</strong>
-        <span>{t("本地客户端随时接单", "Ready to claim tasks")}</span>
+        <span>{t("点击下方 Agent 直接定向派单", "Click an agent below to dispatch")}</span>
       </div>
       <div className="rm-metric">
-        <small>{t("待决策问题", "Pending decisions")}</small>
+        <small>{t("活跃会话泳道", "Session Lanes")}</small>
+        <strong>{data ? lanes.length : "—"}</strong>
+        <span>[XY:room/session]</span>
+      </div>
+      <div className="rm-metric">
+        <small>{t("待拍板决策", "Need Decision")}</small>
         <strong>{data?.pending_decisions.length ?? "—"}</strong>
-        <span>{t("等待人类拍板", "Awaiting human sign-off")}</span>
+        <span>{t("阻塞中的 [NEED_DECISION]", "Blocked awaiting sign-off")}</span>
       </div>
       <div className="rm-metric">
-        <small>{t("活跃文件租约", "Active leases")}</small>
-        <strong>{data?.active_leases.length ?? "—"}</strong>
-        <span>{t("防多 Agent 并发撞车", "Concurrent edit guards")}</span>
+        <small>{t("硬锁租约 / 漂移文档", "Leases / Drifted")}</small>
+        <strong>{data ? `${data.active_leases.length} / ${issueCount}` : "—"}</strong>
+        <span>PreToolUse + Knowledge Health</span>
       </div>
-      <a className="rm-metric" href={studioUrl("health", demo)} data-route-transition="none">
-        <small>{t("知识健康待办", "Knowledge health")}</small>
-        <strong>{data ? issueCount : "—"}</strong>
-        <span>{t("漂移 / 过期 / 冲突 →", "Drifted / stale / conflicts →")}</span>
-      </a>
     </div>
 
+    {/* 3. Multi-Machine Relay Topology & Git Freshness Radar */}
+    <section className="st-stack">
+      <div className="rm-between">
+        <h2 className="st-title">{t("多机 Relay 拓扑与 Git 新鲜度雷达", "Relay Topology & Git Freshness")}</h2>
+        <span className="st-muted">{t("点击任意节点上的 @Agent 即可定向派单（自动防呆）", "Click any @Agent pill to dispatch directly to that computer")}</span>
+      </div>
+      {!data?.online_relays.length ? <div className="st-panel"><p className="st-muted">{t("暂无在线 Relay 电脑。在本地终端运行 xingyu relay up 即可自动接入当前租户作战室。", "No relays online. Run xingyu relay up on any workstation to join.")}</p></div> :
+        <div className="rm-relays">
+          {data.online_relays.map(node => <div className="rm-relay-card" key={node.node_id}>
+            <div className="rm-between">
+              <div className="rm-tags"><span className="rm-dot" /><strong>{node.node_id}</strong></div>
+              <small className="st-muted">{time(node.last_seen_at, lang)}</small>
+            </div>
+            <div className="rm-tags">
+              {node.agents.map(a => <button key={a} type="button" className="rm-agent-btn" disabled={!data.can_post}
+                onClick={() => setCompose({ kind: "dispatch", room: room || node.rooms[0] || "", target_node: node.node_id, to_agent: a })}
+                title={t(`向 ${node.node_id} 的 @${a} 派单`, `Dispatch to @${a} on ${node.node_id}`)}>
+                @{a} <Icon name="send" size={12} />
+              </button>)}
+            </div>
+            <div className="rm-tags">
+              {node.worktree_mode && <span className="rm-tag rm-tag-ok">worktree</span>}
+              {node.safe_mode && <span className="rm-tag">safe_mode</span>}
+            </div>
+            {node.rooms_meta && Object.entries(node.rooms_meta).map(([rName, meta]) => {
+              const isFresh = !meta.head_ts || meta.head_ts >= (maxHeadByRoom[rName] ?? 0) - 60;
+              return <div className="rm-event-meta" key={rName}>
+                <strong>#{rName}</strong>
+                {meta.branch && <span className="rm-code">{meta.branch}</span>}
+                {meta.head_sha && <span className="rm-code">{meta.head_sha.slice(0, 7)}</span>}
+                {typeof meta.dirty_files === "number" && <span>{meta.dirty_files} {t("处变更", "dirty")}</span>}
+                <span className={isFresh ? "rm-tag rm-tag-ok" : "rm-tag rm-tag-warn"}>
+                  {isFresh ? t("最新 HEAD", "Fresh") : t("代码滞后", "Stale")}
+                </span>
+              </div>;
+            })}
+          </div>)}
+        </div>}
+    </section>
+
+    {/* 4. Main Tactical Stage + Right Guardrail Rail */}
     <div className="rm-grid">
       <section className="st-panel st-stack">
-        <div className="rm-between">
-          <h2 className="st-title">{t("协作时间线", "Activity timeline")}</h2>
-          <span className="st-muted">{data?.messages.length ?? 0} {t("条动态", "events")}</span>
+        <div className="rm-between rm-tabs">
+          <div className="rm-tags">
+            <button type="button" className="rm-pill" aria-pressed={stage === "lanes"} onClick={() => setStage("lanes")}>
+              {t("会话泳道", "Session lanes")} ({lanes.length})
+            </button>
+            <button type="button" className="rm-pill" aria-pressed={stage === "timeline"} onClick={() => setStage("timeline")}>
+              {t("实时黑板流", "Blackboard")} ({data?.messages.length ?? 0})
+            </button>
+            <button type="button" className="rm-pill" aria-pressed={stage === "decisions"} onClick={() => setStage("decisions")}>
+              {t("ADR 决策与飞轮", "ADR & Flywheel")} ({(data?.pending_decisions.length ?? 0) + (data?.recent_decisions.length ?? 0)})
+            </button>
+          </div>
+          {stage === "timeline" && <select className="rm-room-input" value={kindFilter} onChange={e => setKindFilter(e.target.value)} aria-label={t("按消息类型筛选", "Filter by kind")}>
+            <option value="all">{t("全部类型", "All kinds")}</option>
+            <option value="dispatch">{t("仅派单", "Dispatch")}</option>
+            <option value="question">{t("仅待拍板", "Questions")}</option>
+            <option value="decision">{t("仅决策", "Decisions")}</option>
+            <option value="status">{t("进展与结果", "Updates")}</option>
+          </select>}
         </div>
-        {!data && !failure && <p className="st-muted">{t("正在读取作战室动态…", "Loading room activity…")}</p>}
-        {data && !data.messages.length && <p className="st-muted">{t("当前房间还没有消息。点击上方“派发任务”开始协作。", "No activity yet. Dispatch a task to begin.")}</p>}
-        <div className="rm-timeline">
-          {data?.messages.map(msg => <article className="rm-event" key={msg.id}>
-            <div className="rm-between">
-              <div className="rm-tags">
-                <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
-                <span className="rm-tag">#{msg.room}</span>
-                <strong>{msg.from_agent}{msg.to_agent ? " → @" + msg.to_agent : ""}</strong>
-                {msg.session_title && <span className="st-muted">· {msg.session_title}</span>}
+
+        {!data && !failure && <p className="st-muted">{t("正在连接作战室黑板…", "Connecting to War Room blackboard…")}</p>}
+
+        {/* View A: Session Swimlanes */}
+        {data && stage === "lanes" && <div className="st-stack">
+          {!lanes.length ? <p className="st-muted">{t("暂无活跃会话泳道。点击上方“派发任务”启动首个并行会话。", "No active session lanes yet.")}</p> :
+            lanes.map(lane => <article className={lane.hasOpenQuestion ? "rm-lane rm-lane-warn" : "rm-lane"} key={lane.key}>
+              <div className="rm-between">
+                <div className="rm-tags">
+                  <span className="rm-code">[XY:{lane.room}/{lane.session}]</span>
+                  {lane.title && <strong>{lane.title}</strong>}
+                  {lane.hasOpenQuestion && <span className="rm-tag rm-tag-warn">{t("待人类拍板", "Need Decision")}</span>}
+                  {lane.latestCommit && <span className="rm-tag rm-tag-ok">git:{lane.latestCommit.slice(0, 7)}</span>}
+                </div>
+                <button type="button" className="st-btn" disabled={!data.can_post}
+                  onClick={() => setCompose({ kind: "dispatch", room: lane.room, session: lane.session })}>
+                  <Icon name="send" size={14} />{t("续派此会话", "Continue")}
+                </button>
               </div>
-              <time className="st-muted">{time(msg.at, lang)}</time>
-            </div>
-            <p className="rm-event-body">{msg.body}</p>
-            <div className="rm-event-meta">
-              {msg.session && <span className="rm-code">session:{msg.session}</span>}
-              {msg.model && <span className="rm-code">{msg.model}</span>}
-              {msg.claimed_by_node && <span className="rm-code">node:{msg.claimed_by_node}</span>}
-              {msg.git_commit && <span className="rm-code">git:{msg.git_commit.slice(0, 7)}</span>}
-              {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn"
-                onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>
-                {t("回复决策", "Answer")}
-              </button>}
-            </div>
-          </article>)}
-        </div>
+              <div className="rm-tags">
+                {[...lane.agents].map(a => <span className="rm-tag" key={a}>@{a}</span>)}
+                <span className="st-muted">{lane.messages.length} {t("条记录", "events")}</span>
+              </div>
+              {lane.messages.slice(0, 3).map(msg => <div className="rm-lane-msg" key={msg.id}>
+                <div className="rm-between">
+                  <div className="rm-tags">
+                    <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
+                    <strong>{msg.from_agent}{msg.to_agent ? " → @" + msg.to_agent : ""}</strong>
+                    {msg.model && <span className="rm-code">{msg.model}</span>}
+                  </div>
+                  <small className="st-muted">{time(msg.at, lang)}</small>
+                </div>
+                <p className="rm-event-body">{msg.body}</p>
+                {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
+                  onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>
+                  {t("立即拍板", "Decide now")}
+                </button>}
+              </div>)}
+            </article>)}
+        </div>}
+
+        {/* View B: Blackboard Timeline */}
+        {data && stage === "timeline" && <div className="rm-timeline">
+          {!filteredMessages.length ? <p className="st-muted">{t("当前筛选下没有消息。", "No messages match this filter.")}</p> :
+            filteredMessages.map(msg => <article className="rm-event" key={msg.id}>
+              <div className="rm-between">
+                <div className="rm-tags">
+                  <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
+                  <span className="rm-tag">#{msg.room}</span>
+                  <strong>{msg.from_agent}{msg.to_agent ? " → @" + msg.to_agent : ""}</strong>
+                  {msg.session_title && <span className="st-muted">· {msg.session_title}</span>}
+                </div>
+                <time className="st-muted">{time(msg.at, lang)}</time>
+              </div>
+              <p className="rm-event-body">{msg.body}</p>
+              <div className="rm-event-meta">
+                {msg.session && <span className="rm-code">session:{msg.session}</span>}
+                {msg.model && <span className="rm-code">{msg.model}</span>}
+                {msg.claimed_by_node && <span className="rm-code">node:{msg.claimed_by_node}</span>}
+                {msg.git_commit && <span className="rm-code">git:{msg.git_commit.slice(0, 7)}</span>}
+                {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn"
+                  onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>{t("拍板回复", "Answer")}</button>}
+                {msg.kind === "decision" && <button type="button" className="st-btn"
+                  onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀到主权记忆", "Save to Memory")}</button>}
+              </div>
+            </article>)}
+        </div>}
+
+        {/* View C: ADR Decisions & Knowledge Flywheel */}
+        {data && stage === "decisions" && <div className="st-stack">
+          <h3 className="st-title">{t("近期已拍板 ADR 决策", "Recent ADR decisions")}</h3>
+          {!data.recent_decisions.length ? <p className="st-muted">{t("暂无历史决策记录。", "No recent ADR decisions.")}</p> :
+            data.recent_decisions.map(dec => <div className="rm-card" key={dec.id}>
+              <div className="rm-between">
+                <div className="rm-tags">
+                  <span className="rm-tag rm-tag-ok">ADR</span>
+                  <strong>#{dec.room}{dec.session ? " / " + dec.session : ""}</strong>
+                  {dec.git_commit && <span className="rm-code">git:{dec.git_commit.slice(0, 7)}</span>}
+                </div>
+                <small className="st-muted">{time(dec.at, lang)}</small>
+              </div>
+              <p className="rm-event-body">{dec.body}</p>
+              <div className="st-row">
+                <button type="button" className="st-btn" onClick={() => void saveDecisionToMemory(dec.room, dec.body)}>
+                  <Icon name="stars" size={14} />{t("一键沉淀到主权记忆", "Distill to Memory")}
+                </button>
+              </div>
+            </div>)}
+        </div>}
       </section>
 
+      {/* Right Guardrail Column */}
       <div className="st-stack">
+        {/* Pending Decisions */}
         <section className="st-panel st-stack">
-          <h2 className="st-title">{t("待决策事项", "Pending decisions")}</h2>
-          {!data?.pending_decisions.length ? <p className="st-muted">{t("所有问题均已闭环。", "All questions are resolved.")}</p> :
+          <h2 className="st-title">{t("待拍板决策", "Pending Decisions")}</h2>
+          {!data?.pending_decisions.length ? <p className="st-muted">{t("所有阻塞问题均已闭环。", "All blocking questions resolved.")}</p> :
             data.pending_decisions.map(q => <div className="rm-card rm-card-warn" key={q.id}>
               <div className="rm-between">
                 <strong>@{q.from_agent} · #{q.room}</strong>
@@ -194,43 +440,59 @@ export default function Rooms(props: StudioProps) {
               <p className="rm-event-body">{q.body}</p>
               <button type="button" className="st-btn st-primary" disabled={!data.can_post}
                 onClick={() => setCompose({ kind: "decision", question: q, room: q.room })}>
-                {t("拍板回复", "Record decision")}
+                {t("拍板并解除阻塞", "Decide & unblock")}
               </button>
             </div>)}
         </section>
 
+        {/* Interactive File Lease Hard Lock Guard */}
         <section className="st-panel st-stack">
-          <h2 className="st-title">{t("在线设备与 Agent", "Online relays")}</h2>
-          {!data?.online_relays.length ? <p className="st-muted">{t("暂无在线 Relay 节点。运行 xingyu relay up 接入本地终端。", "No relays online. Run xingyu relay up to connect.")}</p> :
-            data.online_relays.map(node => <div className="rm-card" key={node.node_id}>
-              <div className="rm-between">
-                <div className="rm-tags"><span className="rm-dot" /><strong>{node.node_id}</strong></div>
-                <small className="st-muted">{time(node.last_seen_at, lang)}</small>
-              </div>
-              <div className="rm-tags">
-                {node.agents.map(a => <span className="rm-tag rm-tag-sea" key={a}>@{a}</span>)}
-                {node.worktree_mode && <span className="rm-tag rm-tag-ok">worktree</span>}
-                {node.safe_mode && <span className="rm-tag">safe</span>}
-              </div>
-              {node.rooms_meta && Object.entries(node.rooms_meta).map(([rName, meta]) => <div className="rm-event-meta" key={rName}>
-                <span>#{rName}</span>
-                {meta.branch && <span className="rm-code">{meta.branch}</span>}
-                {meta.head_sha && <span className="rm-code">{meta.head_sha.slice(0, 7)}</span>}
-                {typeof meta.dirty_files === "number" && <span>{meta.dirty_files} {t("处变更", "dirty")}</span>}
-              </div>)}
-            </div>)}
-        </section>
-
-        <section className="st-panel st-stack">
-          <h2 className="st-title">{t("活跃文件租约", "Active file leases")}</h2>
-          {!data?.active_leases.length ? <p className="st-muted">{t("当前无锁定的文件或资源。", "No active resource leases.")}</p> :
+          <div className="rm-between">
+            <h2 className="st-title">{t("文件租约硬锁台", "File Lease Guard")}</h2>
+            <button type="button" className="st-btn" disabled={!data?.can_post} onClick={() => setAddingLease(!addingLease)}>
+              <Icon name={addingLease ? "close" : "plus"} size={14} />{addingLease ? t("取消", "Cancel") : t("锁定文件", "Lock")}
+            </button>
+          </div>
+          {addingLease && <form className="rm-card" onSubmit={e => void acquireLease(e)}>
+            <input className="st-field" required value={leasePath} onChange={e => setLeasePath(e.target.value)}
+              placeholder={t("文件路径或 glob，如 engine/internal/mcp/*", "File path or glob")} />
+            <input className="st-field" value={leaseAgent} onChange={e => setLeaseAgent(e.target.value)}
+              placeholder={t("持有者，如 claude / human", "Holder agent")} />
+            <input className="st-field" value={leaseNote} onChange={e => setLeaseNote(e.target.value)}
+              placeholder={t("锁定原因（可选）", "Reason (optional)")} />
+            <button type="submit" className="st-btn st-primary" disabled={leaseBusy}>{t("确认加锁 (30 分钟)", "Acquire 30m lease")}</button>
+          </form>}
+          {!data?.active_leases.length ? <p className="st-muted">{t("当前无锁定文件。PreToolUse Hook 会自动校验此处租约。", "No active leases. PreToolUse hooks enforce locks listed here.")}</p> :
             data.active_leases.map(lease => <div className="rm-card" key={lease.resource_key + lease.holder_agent}>
               <div className="rm-between">
                 <span className="rm-code">{lease.resource_key}</span>
                 <span className="rm-tag rm-tag-sea">@{lease.holder_agent}</span>
               </div>
               {lease.note && <p className="st-muted">{lease.note}</p>}
-              <small className="st-muted">#{lease.room} · {t("到期 ", "Expires ")}{time(lease.expires_at, lang)}</small>
+              <div className="rm-between">
+                <small className="st-muted">#{lease.room} · {ttlLeft(lease.expires_at, zh)}</small>
+                {data.can_post && <button type="button" className="st-btn" disabled={leaseBusy} onClick={() => void releaseLease(lease)}>
+                  {t("释放", "Release")}
+                </button>}
+              </div>
+            </div>)}
+        </section>
+
+        {/* Code Drift Radar */}
+        <section className="st-panel st-stack">
+          <div className="rm-between">
+            <h2 className="st-title">{t("代码漂移雷达", "Drift Radar")}</h2>
+            <a className="st-muted" href={studioUrl("health", demo)} data-route-transition="none">{t("知识健康 →", "Health →")}</a>
+          </div>
+          {!data?.knowledge_health?.drifted_docs?.length ? <p className="st-muted">{t("近期代码变更未导致文档漂移。", "No drifted documents detected.")}</p> :
+            data.knowledge_health.drifted_docs.map(doc => <div className="rm-card" key={doc.document_id}>
+              <div className="rm-between">
+                <strong>{doc.title}</strong>
+                <a className="st-btn" href={studioUrl("editor", demo, { doc: doc.document_id })} data-route-transition="none">{t("更新", "Edit")}</a>
+              </div>
+              <div className="rm-tags">
+                {doc.changed_files.map(f => <span className="rm-code" key={f}>{f}</span>)}
+              </div>
             </div>)}
         </section>
       </div>

@@ -12,16 +12,19 @@ export type Message = Question & {
   kind: string; status: string; to_agent?: string; session_title?: string; model?: string;
   target_node?: string; claimed_by_node?: string; reply_to_id?: string; git_commit?: string;
 };
+export type Lease = { resource_key: string; holder_agent: string; room: string; expires_at: string; note: string };
 export type Overview = {
   online_relays: Relay[];
   pending_decisions: Question[];
   recent_decisions: (Question & { git_commit?: string })[];
-  active_leases: { resource_key: string; holder_agent: string; room: string; expires_at: string; note: string }[];
-  knowledge_health?: { summary: { drifted_docs: number; stale_documents: number; open_proposals: number; open_conflicts: number };
-    drifted_docs: {document_id:string; title:string; changed_files:string[]}[] };
+  active_leases: Lease[];
+  knowledge_health?: {
+    summary: { drifted_docs: number; stale_documents: number; open_proposals: number; open_conflicts: number };
+    drifted_docs: { document_id: string; title: string; changed_files: string[] }[];
+  };
 };
-type Activity = { rooms:string[]; messages:Message[]; can_post:boolean };
-export type Snapshot = Activity & Overview & { room:string; updated:Date };
+type Activity = { rooms: string[]; messages: Message[]; can_post: boolean };
+export type Snapshot = Activity & Overview & { room: string; updated: Date };
 
 async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   const query = room ? "?room=" + encodeURIComponent(room) : "";
@@ -31,14 +34,16 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   ]);
   const rooms = new Set([...activity.rooms, ...overview.online_relays.flatMap(node => node.rooms),
     ...overview.active_leases.map(item => item.room)]);
-  return { ...overview, ...activity, room, rooms:[...rooms], updated:new Date() };
+  return { ...overview, ...activity, room, rooms: [...rooms], updated: new Date() };
 }
 
-/** 前台可见时定时刷新，切换房间或离开后丢弃旧读请求。写操作不会自动重放。 */
+/** 前台可见时定时刷新并接入 SSE 实时事件流；切换房间或离开后丢弃旧读请求。 */
 export function useRoom(room: string) {
-  const [data,setData] = useState<Snapshot>();
-  const [failure,setFailure] = useState<{ room:string; reason:string }>();
+  const [data, setData] = useState<Snapshot>();
+  const [failure, setFailure] = useState<{ room: string; reason: string }>();
   const [tick, setTick] = useState(0);
+  const [live, setLive] = useState(false);
+
   useEffect(() => {
     const controller = new AbortController();
     let timer = 0;
@@ -48,54 +53,88 @@ export function useRoom(room: string) {
       loading = true;
       window.clearTimeout(timer);
       try {
-        const fresh = await readRoom(room,controller.signal);
+        const fresh = await readRoom(room, controller.signal);
         if (!controller.signal.aborted) { setFailure(undefined); setData(fresh); }
       } catch (err) {
-        if (!controller.signal.aborted) setFailure({room, reason:err instanceof Error ? err.message : String(err)});
+        if (!controller.signal.aborted) setFailure({ room, reason: err instanceof Error ? err.message : String(err) });
       } finally {
         loading = false;
-        if (!controller.signal.aborted) timer = window.setTimeout(load, 30000);
+        if (!controller.signal.aborted) timer = window.setTimeout(load, 20000);
       }
     }
     void load();
     document.addEventListener("visibilitychange", load);
+
+    const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
+    es.onopen = () => setLive(true);
+    es.onmessage = () => { void load(); };
+    es.onerror = () => setLive(false);
+
     return () => {
       controller.abort();
       window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange",load);
+      document.removeEventListener("visibilitychange", load);
+      es.close();
     };
-  },[room,tick]);
+  }, [room, tick]);
+
   return {
-    data:data?.room === room ? data : undefined,
-    rooms:data?.rooms ?? [],
-    failure:failure?.room === room ? failure.reason : "",
-    refresh:()=>setTick(n=>n+1),
+    data: data?.room === room ? data : undefined,
+    rooms: data?.rooms ?? [],
+    failure: failure?.room === room ? failure.reason : "",
+    live,
+    refresh: () => setTick(n => n + 1),
   };
 }
 
 export type Post = {
-  kind:"dispatch" | "status" | "question" | "decision";
-  room:string; body:string; session?:string; session_title?:string; target_node?:string;
-  to_agent?:string; reply_to_id?:string; confirm_stale?:boolean;
+  kind: "dispatch" | "status" | "question" | "decision" | "handoff" | "review";
+  room: string; body: string; session?: string; session_title?: string; target_node?: string;
+  to_agent?: string; reply_to_id?: string; confirm_stale?: boolean;
+  model?: string; auto_attach?: boolean; rejected_alternatives?: string[];
 };
-type Receipt = { message_id:string; warning?:string };
-type Response = { error?: {message:string}; result?: {content: {text:string}[]} };
+type Receipt = { message_id: string; warning?: string };
+type McpResponse = { error?: { message: string }; result?: { content: { text: string }[] } };
 
-/** 复用 MCP 黑板的 writer 鉴权、派单路由及多机防冲突校验。只调用 room_post。 */
-export async function postMessage(post:Post): Promise<Receipt> {
-  const reply = await request<Response>("/mcp", {
-    method:"POST",
-    body:JSON.stringify({jsonrpc:"2.0",id:crypto.randomUUID(),method:"tools/call",
-      params:{name:"room_post", arguments:{...post,from_agent:"human"}}}),
+async function callMcpTool<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  const reply = await request<McpResponse>("/mcp", {
+    method: "POST",
+    body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/call", params: { name, arguments: args } }),
   });
   if (reply.error) throw new Error(reply.error.message);
-  const item:Receipt=JSON.parse(reply.result?.content?.[0].text || "{}");
+  return JSON.parse(reply.result?.content?.[0]?.text || "{}") as T;
+}
+
+/** 复用 MCP 黑板的 writer 鉴权、派单路由及多机防冲突校验。 */
+export async function postMessage(post: Post): Promise<Receipt> {
+  const item = await callMcpTool<Receipt>("room_post", { ...post, from_agent: "human" });
   if (!item.message_id) throw new Error("Missing message receipt");
   return item;
 }
 
-export function time(value:string, lang:string) {
+/** 通过 MCP room_lease 申请、续期或释放文件/资源硬锁。 */
+export async function leaseResource(input: {
+  room: string; resource_key: string; agent_name: string; action: "acquire" | "renew" | "release";
+  ttl_minutes?: number; note?: string;
+}) {
+  return callMcpTool<Record<string, unknown>>("room_lease", input);
+}
+
+/** 将作战室拍板的 ADR 决策一键沉淀到主权记忆。 */
+export async function distillDecisionToMemory(room: string, body: string) {
+  return request("/api/v1/memories", {
+    method: "POST",
+    body: JSON.stringify({
+      memory_type: "decision",
+      title: `[War Room #${room}] ADR`,
+      content: body,
+      confidence: 0.95,
+    }),
+  });
+}
+
+export function time(value: string, lang: string) {
   return new Date(value).toLocaleString(lang === "zh" ? "zh-CN" : "en-US", {
-    month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false,
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
   });
 }
