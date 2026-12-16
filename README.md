@@ -215,14 +215,14 @@ python engine/scripts/xingyu.py merge <branch> --prune
 # 两层知识飞轮：按人记 raw → 单整理员汇总 daily / curate → 周报 / 月报
 python engine/scripts/xingyu.py raw --agent claude --title "修复回调" --summary "..." --anchors "engine/internal/mcp/war_room.go"
 python engine/scripts/xingyu.py daily
-python engine/scripts/xingyu.py curate --agent auto --model <轻量或均衡模型>
+python engine/scripts/xingyu.py curate --agent auto --model <你指定的模型>
 python engine/scripts/xingyu.py weekly
 python engine/scripts/xingyu.py monthly
 ```
 
-> **接入客户端自带定时任务时怎么选整理模型？**
-> - **日常 `raw → daily` 归档与校验**（结构化去噪、核对代码锚点）：优先选**轻量快模型**（如 `haiku` / `flash` / `gpt-4o-mini`），或直接跑零 LLM 消耗的确定性脚本 `xingyu.py daily`。
-> - **周度/月度提炼与晋升入第一层主空间**（跨周脉络总结、矛盾裁决）：优先选**主力均衡模型**（如 `sonnet` / `gpt-4o` / `pro`），不必把昂贵的重推理模型浪费在常规整理上。
+> **关于定时整理与模型选择**：
+> - 直接复用你所用 AI 客户端自带的定时任务即可；如果只需把多个 Agent 的 `raw` 合并为 `daily`，`xingyu.py daily` 是零 LLM 消耗的确定性汇总。
+> - 涉及 LLM 整理（`curate` / 定时任务）时，**完全由用户自行选择所用模型**，不在文档或工具里写死/推荐具体模型型号。
 
 ### 4. 本地开发与验证
 

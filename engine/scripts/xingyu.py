@@ -736,7 +736,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cu.add_argument("--dir", default=".")
     p_cu.add_argument("--room", default="")
     p_cu.add_argument("--agent", default="auto", help="Designated curator CLI (default: auto-detect available CLI)")
-    p_cu.add_argument("--model", default="", help="Optional curator model (recommended: fast/lightweight tier for daily curation, balanced tier for weekly Tier-1 promotion)")
+    p_cu.add_argument("--model", default="", help="Optional curator model chosen by the user")
     p_cu.add_argument("--date", default="", help="Date YYYY-MM-DD (default: today)")
     p_cu.add_argument("--node-id", default="")
     p_cu.add_argument("--url", default="")

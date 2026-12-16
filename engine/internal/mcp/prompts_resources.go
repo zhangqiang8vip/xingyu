@@ -182,9 +182,8 @@ XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi
   - Tier 1 (Project Main Space): authoritative architecture docs, confirmed rules, and curated guides. NEVER dump raw AI work logs directly into Tier 1.
   - Tier 2 (War Room Auto-Log Subspace): agents write per-agent raw notes (raw-YYYY-MM-DD-<agent>, YAML frontmatter with vectorize=false and BM25 strong anchors) -> single curator consolidates into daily-YYYY-MM-DD (with O(1) derived relation links) -> deterministic weekly-YYYY-Www -> completed monthly-YYYY-MM.
 - Choosing a Curator Model (when running via your client's built-in scheduled task or xingyu.py curate):
-  - Always honor the user's available CLI/account and ask their preferred curator model when setting up a recurring schedule.
-  - Daily curation (raw -> daily formatting, deduplication, code anchor verification): use a FAST / LIGHTWEIGHT model tier (e.g. haiku / flash / gpt-4o-mini) — or zero-LLM deterministic consolidation via xingyu.py daily.
-  - Weekly/Monthly promotion into Tier 1 Main Space & contradiction arbitration: use a BALANCED flagship tier (e.g. sonnet / gpt-4o / pro). Avoid burning expensive heavy-reasoning models on routine log formatting.
+  - NEVER hardcode or recommend specific model names (models evolve rapidly).
+  - Always ask and let the user choose which CLI/model they want to use for scheduled curation, or use the zero-LLM deterministic command xingyu.py daily for pure raw -> daily consolidation.
 `
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {
