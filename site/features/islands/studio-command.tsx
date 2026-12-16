@@ -70,7 +70,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
     const term = query.trim().toLowerCase();
     const navDefs: [string, SymbolName, string, string][] = [
       ["home", "home", t("工作台", "Overview"), "home overview"],
-      ["rooms", "compass", t("多 Agent 作战室", "War Room"), "war room relay agent"],
+      ["rooms", "compass", t("多端协作", "Collaboration"), "collaboration relay agent multi device"],
       ["library", "folder", t("知识空间", "Library"), "spaces library docs"],
       ["health", "layers", t("知识健康与图谱", "Health & Graph"), "health drift relations"],
       ["ask", "stars", t("AI 问答与产出物", "Ask AI & Artifacts"), "ask ai memory artifacts"],

@@ -52,11 +52,9 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
   const isNodeStale = !!(info?.head_ts && maxHeadTs > info.head_ts + 60);
 
   // REAL local CLI sessions reported live by xingyu_relay.py heartbeat
-  const liveNativeSessions = useMemo(() => {
-    const list = info?.sessions ?? [];
-    if (!agent) return list;
-    return list.filter(s => s.agent.toLowerCase() === agent.toLowerCase());
-  }, [info?.sessions, agent]);
+  const liveNativeSessions = (info?.sessions ?? []).filter(
+    s => !agent || s.agent.toLowerCase() === agent.toLowerCase(),
+  );
 
   // Real models only from actual room history (never hardcoded fake presets)
   const observedModels = useMemo(() => {
@@ -67,9 +65,9 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
   const disabled = busy || offline || closed || !room.trim() || !body.trim() ||
     (dispatch && (!activeNode || !selected?.agents.includes(agent))) || !data.can_post;
 
-  const heading = dispatch ? t("派发任务", "Dispatch Task")
-    : question ? t("拍板决策", "Record Decision")
-    : t("发布黑板动态", "Post Update");
+  const heading = dispatch ? t("指派任务", "Assign Task")
+    : question ? t("确认决策", "Confirm Decision")
+    : t("发布协作动态", "Post Update");
 
   async function submit() {
     if (disabled || lock.current) return;
@@ -136,7 +134,7 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
 
         {/* Room selector pills */}
         {!question && <div className="rm-drawer-sec">
-          <span className="rm-drawer-label">{t("项目房间", "Room")}</span>
+          <span className="rm-drawer-label">{t("所属项目", "Project")}</span>
           <div className="rm-seg-row">
             {data.rooms.map(r => <button key={r} type="button" className="rm-seg"
               aria-pressed={room === r} onClick={() => { setRoom(r); setNode(""); setAgent(""); setNativeSessionId(""); }}>
@@ -150,9 +148,9 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
           <span className="rm-drawer-label">{t("类型", "Kind")}</span>
           <div className="rm-seg-row">
             {([
-              ["decision", t("ADR 决策", "ADR")],
+              ["decision", t("决策记录", "Decision")],
               ["status", t("进展", "Update")],
-              ["question", t("待拍板", "Question")],
+              ["question", t("待确认", "Needs input")],
               ["handoff", t("交接", "Handoff")],
               ["review", t("评审", "Review")],
             ] as const).map(([k, lbl]) => <button key={k} type="button" className="rm-seg"
@@ -163,8 +161,8 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
         {/* Dispatch target computer & native agent pills (zero ugly select dropdowns!) */}
         {dispatch && <>
           <div className="rm-drawer-sec">
-            <span className="rm-drawer-label">{t("目标电脑 (Relay)", "Workstation")}</span>
-            {!choices.length ? <p className="st-muted" style={{ fontSize: 13 }}>{t("该房间暂无在线 Relay 节点。", "No online relays for this room.")}</p> :
+            <span className="rm-drawer-label">{t("目标设备", "Device")}</span>
+            {!choices.length ? <p className="st-muted" style={{ fontSize: 13 }}>{t("该项目暂无在线设备，请先在本地终端运行 xingyu up。", "No online devices for this project. Run `xingyu up` locally.")}</p> :
               <div className="rm-seg-row">
                 {choices.map(n => {
                   const m = n.rooms_meta?.[room.trim()];
@@ -182,7 +180,7 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
           </div>
 
           {selected && <div className="rm-drawer-sec">
-            <span className="rm-drawer-label">{t("原生 CLI Agent", "Native Agent")}</span>
+            <span className="rm-drawer-label">{t("本地 AI 工具", "AI Tool")}</span>
             <div className="rm-seg-row">
               {selected.agents.map(a => <button key={a} type="button" className="rm-seg"
                 aria-pressed={agent === a}
@@ -195,13 +193,13 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
           {/* REAL local CLI windows reported by Relay heartbeat */}
           {selected && agent && <div className="rm-drawer-sec">
             <span className="rm-drawer-label">
-              {t("本机已有原生窗口（来自 Relay 心跳）", "Live local CLI windows (from Relay)")}
+              {t("选择终端会话", "Terminal session")}
             </span>
             <div className="rm-win-list">
               <button type="button" className="rm-win-item" aria-pressed={!nativeSessionId}
                 onClick={() => { setNativeSessionId(""); setTitle(""); }}>
-                <strong>+ {t("新建独立会话窗口", "Start fresh session")}</strong>
-                <small>{t("在隔离 Git Worktree 中启动新窗口", "Launches in isolated git worktree")}</small>
+                <strong>+ {t("新建独立会话", "Start fresh session")}</strong>
+                <small>{t("在独立工作区中启动，不干扰当前分支", "Starts in an isolated workspace")}</small>
               </button>
               {liveNativeSessions.map(s => <button key={s.id} type="button" className="rm-win-item"
                 aria-pressed={nativeSessionId === s.id}
@@ -223,41 +221,41 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
 
         {/* Clean collapsible Advanced options (no clutter unless needed) */}
         <button type="button" className="rm-adv-toggle" onClick={() => setShowAdvanced(!showAdvanced)}>
-          <span>{t("高级选项（会话名 / 窗口标题 / 模型覆盖）", "Advanced (session / title / model)")}</span>
+          <span>{t("更多选项（会话名 / 标题 / 模型）", "More options (session / title / model)")}</span>
           <Icon name="down" size={14} />
         </button>
 
         {showAdvanced && <div className="rm-adv-box">
           <label>
-            <span>{t("会话泳道 (session)", "Session lane")}</span>
+            <span>{t("会话标识", "Session ID")}</span>
             <input className="st-field" value={session} onChange={e => setSession(e.target.value)} placeholder="default" />
           </label>
           {dispatch && <>
             <label>
-              <span>{t("自定义窗口主题 (session_title)", "Custom window title")}</span>
-              <input className="st-field" value={title} onChange={e => setTitle(e.target.value)} placeholder={t("留空由 Relay 自动按会话命名", "Auto-named by Relay if empty")} />
+              <span>{t("任务标题", "Task title")}</span>
+              <input className="st-field" value={title} onChange={e => setTitle(e.target.value)} placeholder={t("留空将自动命名", "Auto-named if empty")} />
             </label>
             <label>
-              <span>{t("模型覆盖（留空用本机 CLI 默认）", "Model override (optional)")}</span>
+              <span>{t("指定模型（可选，留空用本机默认）", "Model override (optional)")}</span>
               <input className="st-field" value={model} onChange={e => setModel(e.target.value)}
-                list="rm-real-models" placeholder={t("仅在需要覆盖默认模型时填写", "Leave blank for CLI default")} />
+                list="rm-real-models" placeholder={t("仅在需要覆盖默认模型时填写", "Leave blank for tool default")} />
               <datalist id="rm-real-models">{observedModels.map(m => <option key={m} value={m} />)}</datalist>
             </label>
             <label className="rm-check">
               <input type="checkbox" checked={autoAttach} onChange={e => setAutoAttach(e.target.checked)} />
-              <span>{t("同名会话存在时自动复用 (auto_attach)", "Auto-attach matching session")}</span>
+              <span>{t("优先复用同名活跃会话", "Reuse matching active session")}</span>
             </label>
           </>}
           {kind === "decision" && <label>
-            <span>{t("已否决备选方案（每行一条）", "Rejected alternatives (one per line)")}</span>
+            <span>{t("未采纳的备选方案（每行一条）", "Rejected alternatives (one per line)")}</span>
             <textarea className="st-field" rows={2} value={rejected} onChange={e => setRejected(e.target.value)} />
           </label>}
         </div>}
 
         {confirmStale && <p className="rm-warn-strip" role="alert">
-          {t("该电脑的 Git HEAD 落后于其他在线节点。再次点击下方按钮确认强制派单。", "This workstation's Git HEAD lags behind another online node. Click again to confirm dispatch.")}
+          {t("该设备的代码版本落后于其他在线设备。再次点击下方按钮确认继续指派。", "This device's Git branch lags behind another online device. Click again to confirm.")}
         </p>}
-        {closed && <p role="alert">{t("该问题已闭环，请刷新列表。", "This question is already resolved.")}</p>}
+        {closed && <p role="alert">{t("该确认项已处理，请刷新列表。", "This item is already resolved.")}</p>}
         {offline && <p role="alert">{t("网络已断开。", "You are offline.")}</p>}
         {error && <p role="alert">{error}</p>}
       </div>
@@ -268,8 +266,8 @@ export default function Composer({ compose, data, t, close, sent, offline, demo 
           <button type="button" className="st-btn" disabled={busy} onClick={cancel}>{t("取消", "Cancel")}</button>
           <button type="submit" className="st-btn st-primary" disabled={disabled}>
             {busy ? t("发送中…", "Sending…")
-              : confirmStale ? t("确认落后节点派单", "Confirm stale dispatch")
-              : dispatch ? t("立即派单", "Dispatch")
+              : confirmStale ? t("确认继续指派", "Confirm dispatch")
+              : dispatch ? t("发送任务", "Send task")
               : t("确认提交", "Submit")}
           </button>
         </div>

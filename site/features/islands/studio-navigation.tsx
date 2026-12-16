@@ -11,7 +11,7 @@ const items = [
   ["assets", "image", "素材与导入", "Media & import"],
   ["publish", "send", "博客发布", "Publishing"],
   ["reviews", "chat", "评论与审阅", "Reviews"],
-  ["rooms", "compass", "作战室", "War Room"],
+  ["rooms", "compass", "多端协作", "Collaboration"],
   ["team", "users", "团队协作", "Team"],
   ["ask", "stars", "AI 问答", "Ask AI"],
   ["health", "layers", "知识健康", "Health & Graph"],
@@ -108,7 +108,7 @@ export function Topbar(props: StudioProps & { open: () => void; openCommand: () 
       <i/>{t("体验模式", "Demo")}</a>}
     <div className="st-controls">
       <button type="button" className="st-search-open" onClick={props.openCommand} aria-label={t("搜索与命令面板", "Search & command palette")}>
-        <Icon name="search"/><span>{t("搜索与命令…", "Search & jump…")}</span><kbd>Ctrl K</kbd>
+        <Icon name="search"/><span>{t("搜索命令…", "Search…")}</span><kbd>Ctrl K</kbd>
       </button>
       <Preferences locale={locale} />
       <Notifications {...props} />

@@ -130,13 +130,13 @@ export async function leaseResource(input: {
   return callMcpTool<Record<string, unknown>>("room_lease", input);
 }
 
-/** 将作战室拍板的 ADR 决策一键沉淀到主权记忆。 */
+/** 将协作中确认的关键决策一键沉淀到长期记忆。 */
 export async function distillDecisionToMemory(room: string, body: string) {
   return request("/api/v1/memories", {
     method: "POST",
     body: JSON.stringify({
       memory_type: "decision",
-      title: `[War Room #${room}] ADR`,
+      title: `[#${room}] Decision`,
       content: body,
       confidence: 0.95,
     }),

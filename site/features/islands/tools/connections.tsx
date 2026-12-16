@@ -191,7 +191,7 @@ function WebhooksPanel({ demo, locale: { t } }: StudioProps) {
 
   return <section className="st-panel st-stack">
     <h2 className="st-title">{t("事件 Webhook 订阅", "Webhook subscriptions")}</h2>
-    <p className="st-muted">{t("文档更新、博客发布或作战室新消息触发时，向你的自动化服务发送带 HMAC 签名的 HTTP 推送。", "Deliver HMAC-signed HTTP callbacks whenever documents update, posts publish, or War Room events arrive.")}</p>
+    <p className="st-muted">{t("文档更新、博客发布或多端协作有新动态时，向你的自动化服务发送带签名校验的 HTTP 推送。", "Deliver HMAC-signed HTTP callbacks whenever documents update, posts publish, or collaboration events arrive.")}</p>
     <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); create(); }}>
       <div className="xt-pair">
         <label>{t("名称", "Name")}<input className="st-field" required value={name} onChange={e => setName(e.target.value)} placeholder={t("例如，部署触发器", "e.g. Deploy trigger")} /></label>
@@ -231,7 +231,7 @@ function ComponentsCatalog({ demo, locale: { t } }: StudioProps) {
     { name: "embed-doc", category: "knowledge", description: t("跨空间文档实时引用嵌入", "Live cross-space document embed") },
   ]);
   const registry = useList<RegistryPkg>(demo, "registry/components", "components", [
-    { id: "pkg-demo-1", namespace: "xingyu", slug: "war-room-card", title: t("作战室状态卡片", "War Room status card"), description: t("在文档中实时展示项目房间与 ADR 状态", "Embed live room & ADR status inside documents"), semver: "1.0.0" },
+    { id: "pkg-demo-1", namespace: "xingyu", slug: "collab-status-card", title: t("协作状态卡片", "Collaboration status card"), description: t("在文档中实时展示项目协作进度与关键决策", "Embed live collaboration progress & key decisions inside documents"), semver: "1.0.0" },
   ]);
   const [adding, setAdding] = useState(false);
   const [slug, setSlug] = useState("");
