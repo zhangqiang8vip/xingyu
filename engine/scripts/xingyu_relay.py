@@ -185,13 +185,13 @@ def build_official_cli_cmd(
             cmd += ["--permission-mode", "bypassPermissions"]
         return cmd
     if agent == "codex":
-        tail = ["--json", "--skip-git-repo-check", "--color", "never", "--trust", "always"]
+        tail = ["--json", "--skip-git-repo-check", "--color", "never", "--trust"]
         if m:
             tail += ["--model", m]
         if safe:
             tail += ["--sandbox", "read-only"]
         elif auto_approve:
-            tail += ["--sandbox", "workspace-write", "--approve-for-me"]
+            tail += ["--approve-for-me"]
         if native_session:
             return [*base, "exec", *tail, "resume", native_session, prompt]
         return [*base, "exec", *tail, prompt]
@@ -204,7 +204,7 @@ def build_official_cli_cmd(
         if safe:
             cmd += ["--permission-mode", "plan"]
         elif auto_approve:
-            cmd += ["--permission-mode", "acceptEdits", "--always-approve"]
+            cmd += ["--permission-mode", "bypassPermissions", "--always-approve"]
         cmd += ["--single", prompt, "--output-format", "json"]
         return cmd
     if agent == "gemini":
@@ -466,6 +466,7 @@ def invoke_native_agent(
             cmd,
             cwd=str(cwd),
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
