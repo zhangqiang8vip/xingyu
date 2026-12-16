@@ -18,6 +18,16 @@
 
 ---
 
+## 真实线上全链路实录（两台电脑同时在线 → MCP 派单 → 本地 Codex 隔离 Worktree 实跑回传）
+
+<p align="center">
+  <img src="docs/assets/xingyu-demo.gif" alt="XINGYU Real Production War Room Trace" width="100%" />
+</p>
+
+> 全部 UUID、时间戳、分支名与 Codex 输出均采集自线上真实运行（`2026-12-16T14:29:26Z`，`家里台式机` + `公司电脑` 双机在线）。高清视频版：[xingyu-demo.mp4](docs/assets/xingyu-demo.mp4)（302 KB）。
+
+---
+
 ## 为什么做星屿 XINGYU？
 
 今天的 AI 极客与小团队面临三个结构性痛点：
