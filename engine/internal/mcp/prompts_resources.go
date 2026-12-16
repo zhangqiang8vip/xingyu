@@ -176,6 +176,15 @@ XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi
 - When a session reaches a milestone or checkpoint, distill durable conclusions into the knowledge base using document_patch or document_create, save project-scoped rules/pitfalls via memory_remember, and link related docs via relation_create.
 - Local Relay v2.6 dynamically probes which CLIs are actually installed & signed in (--agents auto) and only advertises those in online_relays[].agents — never dispatch to an agent not listed there.
 - Human-in-the-Loop Decision Loop: when a CLI encounters a true blocking choice, it outputs [NEED_DECISION] and Relay posts kind="question". Present the numbered options to the user; once the user decides, call room_post(room, session=<same>, to_agent=<same>, kind="dispatch", reply_to_id=<question_id>, body="<user decision>") — XINGYU automatically closes the question and resumes the exact same local CLI session.
+
+### 7. Two-Tier Knowledge Spaces & Scheduled Curation Model Guide
+- Hard Two-Tier Isolation:
+  - Tier 1 (Project Main Space): authoritative architecture docs, confirmed rules, and curated guides. NEVER dump raw AI work logs directly into Tier 1.
+  - Tier 2 (War Room Auto-Log Subspace): agents write per-agent raw notes (raw-YYYY-MM-DD-<agent>, YAML frontmatter with vectorize=false and BM25 strong anchors) -> single curator consolidates into daily-YYYY-MM-DD (with O(1) derived relation links) -> deterministic weekly-YYYY-Www -> completed monthly-YYYY-MM.
+- Choosing a Curator Model (when running via your client's built-in scheduled task or xingyu.py curate):
+  - Always honor the user's available CLI/account and ask their preferred curator model when setting up a recurring schedule.
+  - Daily curation (raw -> daily formatting, deduplication, code anchor verification): use a FAST / LIGHTWEIGHT model tier (e.g. haiku / flash / gpt-4o-mini) — or zero-LLM deterministic consolidation via xingyu.py daily.
+  - Weekly/Monthly promotion into Tier 1 Main Space & contradiction arbitration: use a BALANCED flagship tier (e.g. sonnet / gpt-4o / pro). Avoid burning expensive heavy-reasoning models on routine log formatting.
 `
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {

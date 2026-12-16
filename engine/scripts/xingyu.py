@@ -537,19 +537,26 @@ def cmd_curate(args: argparse.Namespace) -> int:
         day_str=day_str,
         repo_dir=str(repo_dir),
     )
+    curator_agent = (args.agent or "auto").strip().lower()
+    if curator_agent == "auto":
+        avail, _ = xy_relay.probe_available_agents(None)
+        curator_agent = avail[0] if avail else "codex"
+    curator_model = (args.model or (cfg.get("default_models") or {}).get(curator_agent, "")).strip()
     dispatch_args: dict = {
         "room": room,
         "from_agent": "commander",
-        "to_agent": args.agent,
+        "to_agent": curator_agent,
         "kind": "dispatch",
         "session": "curator",
         "session_title": f"{room} 知识整理员",
         "body": prompt,
     }
+    if curator_model:
+        dispatch_args["model"] = curator_model
     if node_id:
         dispatch_args["target_node"] = node_id
     res = xy_kb.mcp_call(url, pat, "room_post", dispatch_args)
-    print(json.dumps({"ok": True, "session": "curator", "agent": args.agent, "dispatch": res}, ensure_ascii=False, indent=2))
+    print(json.dumps({"ok": True, "session": "curator", "agent": curator_agent, "model": curator_model or "(default)", "dispatch": res}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -728,7 +735,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cu = sub.add_parser("curate", help="Dispatch a dedicated Knowledge Curator in isolated session=curator")
     p_cu.add_argument("--dir", default=".")
     p_cu.add_argument("--room", default="")
-    p_cu.add_argument("--agent", default="codex", help="Designated curator CLI (default: codex)")
+    p_cu.add_argument("--agent", default="auto", help="Designated curator CLI (default: auto-detect available CLI)")
+    p_cu.add_argument("--model", default="", help="Optional curator model (recommended: fast/lightweight tier for daily curation, balanced tier for weekly Tier-1 promotion)")
     p_cu.add_argument("--date", default="", help="Date YYYY-MM-DD (default: today)")
     p_cu.add_argument("--node-id", default="")
     p_cu.add_argument("--url", default="")

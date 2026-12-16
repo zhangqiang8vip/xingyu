@@ -142,6 +142,7 @@ flowchart LR
 | **多机多 Agent 作战室** | 电脑显式命名、Git 新鲜度防呆、原子抢单、多会话隔离 Worktree、单次指定 `--model` | 多台电脑同时在线不乱抢、不写错旧代码、并行开发不互相覆盖 |
 | **无卡顿非交互执行** | 官方非交互审批参数 + 仅首轮注入的本项目精简 Brief（`<= 1600` 字符）+ `[NEED_DECISION]` 自动升级为决策卡 | 彻底消除 CLI 弹窗卡住与反复追问，同时严格控住 Token 成本 |
 | **交叉评审 & 自动合流** | `xingyu_merge_gate.py` 跨模型家族只读 Diff 评审 + 自动跑测试 + 一键 squash-merge | Claude 审 Codex、Codex 审 Claude，补齐并行开发最后一公里 |
+| **两层知识飞轮 & 冷热分层** | `xingyu_knowledge.py`：第一层主空间硬隔离 + 第二层按人 `raw`（`vectorize=false`）→ `daily`（O(1) `derived` 边）→ `weekly` → `monthly` | 防止 AI 自动日志污染主知识库，支持海量条目下的 BM25 强锚点精准检索 |
 | **漂移雷达 & ADR 因果链** | `knowledge_health` 自动比对近期 Git 改动标记 `drifted_docs`；`context_pack` 附带历史 `decision` 与否决方案 | 文档不再随代码变更静默腐烂，新模型零成本继承历史拍板原因 |
 | **硬租约防撞车** | `xingyu_lease_guard.py` 挂载 Claude Code `PreToolUse` Hook | 防止长上下文中模型遗忘软锁而硬写他人锁定文件 |
 | **已有会话复用 & 统一改名** | `xingyu_sessions.py` 扫描本机对话 + `[XY:<room>/<session>] <主题>` 原生改名 | 不必每次新开空白对话，彻底治理 AI 乱起标题的问题 |
@@ -206,11 +207,22 @@ python engine/scripts/xingyu.py sessions attach --session auth --agent claude --
 # 预览/刷新本项目精简上下文 Brief（<= 1600 字符）
 python engine/scripts/xingyu.py brief --force
 
-# 查看 Worktree 分支 → 跨模型交叉评审 → 安全 squash-merge 并清理
+# 查看 Worktree 分支 → 跨模型交叉评审 → 安全 squash-merge 并清理（自动归档到第二层日志）
 python engine/scripts/xingyu.py worktrees
 python engine/scripts/xingyu.py review <branch> --test-cmd "go test ./..." --post
 python engine/scripts/xingyu.py merge <branch> --prune
+
+# 两层知识飞轮：按人记 raw → 单整理员汇总 daily / curate → 周报 / 月报
+python engine/scripts/xingyu.py raw --agent claude --title "修复回调" --summary "..." --anchors "engine/internal/mcp/war_room.go"
+python engine/scripts/xingyu.py daily
+python engine/scripts/xingyu.py curate --agent auto --model <轻量或均衡模型>
+python engine/scripts/xingyu.py weekly
+python engine/scripts/xingyu.py monthly
 ```
+
+> **接入客户端自带定时任务时怎么选整理模型？**
+> - **日常 `raw → daily` 归档与校验**（结构化去噪、核对代码锚点）：优先选**轻量快模型**（如 `haiku` / `flash` / `gpt-4o-mini`），或直接跑零 LLM 消耗的确定性脚本 `xingyu.py daily`。
+> - **周度/月度提炼与晋升入第一层主空间**（跨周脉络总结、矛盾裁决）：优先选**主力均衡模型**（如 `sonnet` / `gpt-4o` / `pro`），不必把昂贵的重推理模型浪费在常规整理上。
 
 ### 4. 本地开发与验证
 
