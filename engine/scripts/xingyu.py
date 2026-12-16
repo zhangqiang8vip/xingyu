@@ -11,6 +11,9 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - worktrees : List active .xingyu-worktrees/ agent branches
   - review    : Run cross-model read-only diff review + optional tests on an agent branch
   - merge     : Squash-merge an approved agent branch into target and optionally prune worktree
+  - distill   : Record a clean daily entry (ADR/rule/milestone) into the project's Tier-2 War Room log space
+  - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
+  - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import xingyu_context_sync as xy_ctx  # noqa: E402
+import xingyu_knowledge as xy_kb  # noqa: E402
 import xingyu_merge_gate as xy_mg  # noqa: E402
 import xingyu_relay as xy_relay  # noqa: E402
 import xingyu_sessions as xy_sess  # noqa: E402
@@ -39,6 +43,8 @@ def load_config() -> dict:
         "pat": os.environ.get("XINGYU_PAT", ""),
         "node_id": os.environ.get("XINGYU_NODE_ID", ""),
         "projects": {},
+        "project_spaces": {},
+        "auto_knowledge": True,
         "agents": "auto",
         "worktree": True,
         "enforce_lease_hook": True,
@@ -119,6 +125,32 @@ def cmd_init(args: argparse.Namespace) -> int:
     cfg["projects"] = projects
     if args.agents:
         cfg["agents"] = args.agents
+    if getattr(args, "no_knowledge", False):
+        cfg["auto_knowledge"] = False
+
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    kb_reports: dict[str, dict] = {}
+    if pat and cfg.get("auto_knowledge", True) and not getattr(args, "no_knowledge", False):
+        for room, _path_str in projects.items():
+            existing = project_spaces.get(room) or {}
+            try:
+                res = xy_kb.ensure_project_knowledge(
+                    url,
+                    pat,
+                    room,
+                    project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+                    log_space_id=str(existing.get("log_space_id") or ""),
+                    auto_create=True,
+                )
+                if res.get("ok"):
+                    project_spaces[room] = {
+                        "project_space_id": res["project_space_id"],
+                        "log_space_id": res["log_space_id"],
+                    }
+                kb_reports[room] = res
+            except Exception as exc:
+                kb_reports[room] = {"ok": False, "error": str(exc)}
+    cfg["project_spaces"] = project_spaces
     save_config(cfg)
 
     active, report = xy_relay.probe_available_agents(None)
@@ -126,6 +158,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     print(f"  node_id  : {node_id}")
     print(f"  url      : {url}")
     print(f"  projects : {projects}")
+    if kb_reports:
+        print(f"  knowledge: {json.dumps(kb_reports, ensure_ascii=False)}")
     print(f"  CLIs     : active={active} | probe={report}")
     print("\nReady! Run `python engine/scripts/xingyu.py up` anytime to start the War Room relay.")
     return 0
@@ -253,11 +287,13 @@ def cmd_brief(args: argparse.Namespace) -> int:
     cfg = load_config()
     repo_dir = Path(args.dir).resolve()
     room = args.room or infer_room_for_dir(cfg, repo_dir)
+    space_info = (cfg.get("project_spaces") or {}).get(room) or {}
     brief = xy_ctx.sync_project_brief(
         args.url or cfg["url"],
         args.pat or cfg["pat"],
         room,
         repo_dir,
+        space_id=str(space_info.get("project_space_id") or space_info.get("space_id") or ""),
         max_chars=args.max_chars,
         force=args.force,
     )
@@ -290,12 +326,156 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 
 def cmd_merge(args: argparse.Namespace) -> int:
+    cfg = load_config()
     repo_dir = Path(args.dir).resolve()
     res = xy_mg.squash_merge_branch(
         repo_dir, args.branch, target=args.target, commit_msg=args.message, prune=args.prune
     )
+    if res.get("ok") and cfg.get("auto_knowledge", True) and not getattr(args, "no_knowledge", False):
+        url = cfg.get("url", "")
+        pat = cfg.get("pat", "")
+        room = infer_room_for_dir(cfg, repo_dir)
+        space_info = (cfg.get("project_spaces") or {}).get(room) or {}
+        proj_sp = str(space_info.get("project_space_id") or space_info.get("space_id") or "")
+        log_sp = str(space_info.get("log_space_id") or "")
+        if url and pat and proj_sp and log_sp:
+            try:
+                summary = res.get("commit_msg") or f"合流分支 {args.branch}"
+                if res.get("diff_stat"):
+                    first_stat = res["diff_stat"].splitlines()[-1].strip()
+                    summary = f"{summary}（{first_stat}）"
+                kb_res = xy_kb.record_daily_entry(
+                    url,
+                    pat,
+                    room=room,
+                    project_space_id=proj_sp,
+                    log_space_id=log_sp,
+                    section_key="milestones",
+                    entry_title=f"合流 {args.branch} -> {args.target}",
+                    summary=summary,
+                    ref=str(res.get("commit_sha") or args.branch),
+                    check_contradictions=True,
+                )
+                res["knowledge_sync"] = kb_res
+            except Exception as exc:
+                res["knowledge_sync"] = {"ok": False, "error": str(exc)}
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res["ok"] else 1
+
+
+def cmd_distill(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    existing = project_spaces.get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=True,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    project_spaces[room] = {
+        "project_space_id": ensured["project_space_id"],
+        "log_space_id": ensured["log_space_id"],
+    }
+    cfg["project_spaces"] = project_spaces
+    save_config(cfg)
+
+    remember_key = f"{room}:{xy_kb.slugify_room(args.title)}" if args.remember else ""
+    res = xy_kb.record_daily_entry(
+        url,
+        pat,
+        room=room,
+        project_space_id=ensured["project_space_id"],
+        log_space_id=ensured["log_space_id"],
+        section_key=args.section,
+        entry_title=args.title,
+        summary=args.summary,
+        reason=args.reason,
+        ref=args.ref,
+        check_contradictions=not args.skip_contradiction_check,
+        remember_key=remember_key,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_weekly(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    existing = project_spaces.get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=False,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    res = xy_kb.sync_weekly_summary(
+        url,
+        pat,
+        room=room,
+        log_space_id=ensured["log_space_id"],
+        week_label=args.week,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_monthly(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    existing = project_spaces.get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=False,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    res = xy_kb.sync_monthly_summary(
+        url,
+        pat,
+        room=room,
+        log_space_id=ensured["log_space_id"],
+        month_label=args.month,
+        force=args.force,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -311,6 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--node-id", default="")
     p_init.add_argument("--map", action="append", default=[], help="room=path (repeatable)")
     p_init.add_argument("--agents", default="auto")
+    p_init.add_argument("--no-knowledge", action="store_true", help="Disable auto project Space & ADR Hub creation")
     p_init.set_defaults(func=cmd_init)
 
     p_up = sub.add_parser("up", help="Start the local multi-agent Relay daemon")
@@ -375,7 +556,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_mg.add_argument("--target", default="main")
     p_mg.add_argument("--message", default="")
     p_mg.add_argument("--prune", action="store_true")
+    p_mg.add_argument("--no-knowledge", action="store_true", help="Skip auto milestone writeback to project ADR Hub")
     p_mg.set_defaults(func=cmd_merge)
+
+    p_ds = sub.add_parser("distill", help="Record a clean daily entry (ADR/rule/milestone) into Tier-2 War Room log space")
+    p_ds.add_argument("--dir", default=".")
+    p_ds.add_argument("--room", default="")
+    p_ds.add_argument("--section", choices=["rules", "adr", "milestones"], default="adr")
+    p_ds.add_argument("--title", required=True)
+    p_ds.add_argument("--summary", required=True)
+    p_ds.add_argument("--reason", default="")
+    p_ds.add_argument("--ref", default="")
+    p_ds.add_argument("--remember", action="store_true", help="Also record as structured project memory via memory_remember")
+    p_ds.add_argument("--skip-contradiction-check", action="store_true")
+    p_ds.add_argument("--url", default="")
+    p_ds.add_argument("--pat", default="")
+    p_ds.set_defaults(func=cmd_distill)
+
+    p_wk = sub.add_parser("weekly", help="Distill Tier-2 daily logs into a clean weekly summary document")
+    p_wk.add_argument("--dir", default=".")
+    p_wk.add_argument("--room", default="")
+    p_wk.add_argument("--week", default="", help="ISO week label, e.g. 2026-W51 (default: current week)")
+    p_wk.add_argument("--url", default="")
+    p_wk.add_argument("--pat", default="")
+    p_wk.set_defaults(func=cmd_weekly)
+
+    p_mo = sub.add_parser("monthly", help="Distill a completed month's Tier-2 daily logs into a clean monthly summary")
+    p_mo.add_argument("--dir", default=".")
+    p_mo.add_argument("--room", default="")
+    p_mo.add_argument("--month", default="", help="Month label YYYY-MM (default: last completed month)")
+    p_mo.add_argument("--force", action="store_true", help="Allow summarizing an in-progress month")
+    p_mo.add_argument("--url", default="")
+    p_mo.add_argument("--pat", default="")
+    p_mo.set_defaults(func=cmd_monthly)
 
     return p
 

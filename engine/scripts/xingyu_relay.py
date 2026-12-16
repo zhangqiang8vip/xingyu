@@ -93,7 +93,12 @@ def probe_agent(agent: str) -> tuple[bool, str]:
         authed = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS")) or (home / ".gemini" / "antigravity").is_dir()
         return (True, "ready") if authed else (False, "installed but not initialized (~/.gemini/antigravity)")
     if a == "grok":
-        authed = bool(os.environ.get("XAI_API_KEY")) or (home / ".grok").is_dir()
+        grok_dir = home / ".grok"
+        has_creds = any(
+            (grok_dir / fname).exists()
+            for fname in ("credentials.json", "auth.json", "oauth.json", "token.json", "sessions")
+        )
+        authed = bool(os.environ.get("XAI_API_KEY")) or has_creds
         return (True, "ready") if authed else (False, "installed but not signed in (~/.grok)")
     if a == "gemini":
         authed = bool(os.environ.get("GEMINI_API_KEY")) or (home / ".gemini" / "oauth_creds.json").exists() or (home / ".gemini" / "google_accounts.json").exists()
@@ -440,7 +445,13 @@ def invoke_native_agent(
     project_brief = ""
     if is_new_session:
         try:
-            project_brief = xy_ctx.sync_project_brief(url, pat, room, repo_root)
+            space_id = ""
+            xy_cfg_path = Path.home() / ".xingyu" / "config.json"
+            if xy_cfg_path.exists():
+                saved_cfg = json.loads(xy_cfg_path.read_text(encoding="utf-8"))
+                sp_entry = (saved_cfg.get("project_spaces") or {}).get(room) or {}
+                space_id = str(sp_entry.get("project_space_id") or sp_entry.get("space_id") or "")
+            project_brief = xy_ctx.sync_project_brief(url, pat, room, repo_root, space_id=space_id)
         except Exception:
             project_brief = ""
     wrapped_prompt = xy_ctx.build_dispatched_prompt(

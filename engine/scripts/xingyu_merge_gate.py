@@ -146,7 +146,7 @@ def run_cross_review(
         f"3. Do NOT ask questions or suggest style nitpicks."
     )
     cmd = xr.build_official_cli_cmd(chosen_reviewer, prompt, None, "", timeout, safe=True, auto_approve=False)
-    proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout + 20)
+    proc = subprocess.run(cmd, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout + 20)
     review_text, _ = xr.parse_cli_json_output(proc.stdout or "")
     approved = "VERDICT: APPROVE" in review_text.upper() and test_result["ok"]
 
@@ -184,12 +184,15 @@ def squash_merge_branch(repo: Path, branch: str, *, target: str = "main", commit
         return {"ok": False, "error": f"checkout {target} failed: {co.stderr.strip()}"}
     mg = _git(repo, "merge", "--squash", branch)
     if mg.returncode != 0:
-        _git(repo, "merge", "--abort")
+        # git merge --squash 不生成 MERGE_HEAD，merge --abort 无效，必须用 reset --merge 还原干净工作区
+        _git(repo, "reset", "--merge")
         return {"ok": False, "error": f"squash merge conflict: {mg.stderr.strip() or mg.stdout.strip()}"}
+    diff_stat = _git(repo, "diff", "--cached", "--stat").stdout.strip()
     msg = commit_msg.strip() or f"merge(war-room): squash-merge {branch}"
     cm = _git(repo, "commit", "-m", msg)
     if cm.returncode != 0:
         return {"ok": False, "error": f"commit failed: {cm.stderr.strip() or cm.stdout.strip()}"}
+    commit_sha = _git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
     pruned = False
     if prune:
         for wt in list_worktrees(repo, target):
@@ -197,7 +200,15 @@ def squash_merge_branch(repo: Path, branch: str, *, target: str = "main", commit
                 _git(repo, "worktree", "remove", "--force", wt["worktree"])
         _git(repo, "branch", "-D", branch)
         pruned = True
-    return {"ok": True, "target": target, "merged_branch": branch, "pruned": pruned}
+    return {
+        "ok": True,
+        "target": target,
+        "merged_branch": branch,
+        "commit_sha": commit_sha,
+        "commit_msg": msg,
+        "diff_stat": diff_stat,
+        "pruned": pruned,
+    }
 
 
 def main() -> int:

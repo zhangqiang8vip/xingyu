@@ -89,6 +89,7 @@ def sync_project_brief(
     room: str,
     repo_dir: Path,
     *,
+    space_id: str = "",
     max_chars: int = DEFAULT_MAX_CHARS,
     ttl_sec: int = DEFAULT_TTL_SEC,
     force: bool = False,
@@ -133,19 +134,26 @@ def sync_project_brief(
         except Exception:
             pass
 
-        # 3. Tight context_pack (project docs + recent ADR decisions)
+        # 3. Tight context_pack (project docs + recent ADR decisions, strictly scoped by space_id when bound)
         try:
-            cp = _mcp_call(url, pat, "context_pack", {
+            cp_args: dict = {
                 "query": f"{room} 架构 规范 踩坑 决策",
                 "token_budget": 450,
                 "include_memories": False,
                 "include_relations": False,
-            })
+            }
+            if space_id.strip():
+                cp_args["space_id"] = space_id.strip()
+            cp = _mcp_call(url, pat, "context_pack", cp_args)
             chunks = cp.get("chunks") or cp.get("hits") or []
             doc_lines: list[str] = []
+            room_token = room.strip().lower()
             for ch in chunks[:3]:
                 title = str(ch.get("title") or "").strip()
                 snip = re.sub(r"\s+", " ", str(ch.get("snippet") or ch.get("content") or "")).strip()[:150]
+                # 未绑定 space_id 时防止新项目串台召回完全不相关的其他项目文档
+                if not space_id.strip() and room_token and room_token not in title.lower() and room_token not in snip.lower():
+                    continue
                 if snip:
                     doc_lines.append(f"- [{title}] {snip}" if title else f"- {snip}")
             if doc_lines:
