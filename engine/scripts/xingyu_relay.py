@@ -43,13 +43,60 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xingyu_sessions as xy_sess  # noqa: E402
 import xingyu_context_sync as xy_ctx  # noqa: E402
 
+CUSTOM_AGENTS_PATH = Path.home() / ".xingyu" / "agents.json"
+
 OFFICIAL_AGENTS = {
     "agy": [r"D:\dev\tools\bin\agy.exe"],
     "claude": [r"D:\dev\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"],
     "codex": ["node", r"D:\dev\npm\node_modules\@openai\codex\bin\codex.js"],
     "grok": ["node", r"D:\dev\npm\node_modules\@xai-official\grok\bin\grok"],
     "gemini": ["node", r"D:\dev\npm\node_modules\@google\gemini-cli\bundle\gemini.js"],
+    "dsh": [r"D:\dev\npm\dsh.cmd"],
+    "opencode": [r"D:\dev\npm\opencode.cmd"],
+    "qwen": ["qwen"],
+    "kimi": ["kimi"],
+    "hermes": ["hermes"],
 }
+
+_WSL_HERMES_CACHE: dict[str, str | None] = {}
+
+
+def load_custom_agents() -> dict[str, dict]:
+    """Load user-defined pluggable CLI adapters from ~/.xingyu/agents.json."""
+    if not CUSTOM_AGENTS_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(CUSTOM_AGENTS_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k).strip().lower(): v for k, v in raw.items() if isinstance(v, dict)}
+    except Exception:
+        pass
+    return {}
+
+
+def _detect_wsl_hermes() -> str | None:
+    """Detect whether Hermes Agent is installed in a local WSL distro (e.g. ai-agent)."""
+    if "distro" in _WSL_HERMES_CACHE:
+        return _WSL_HERMES_CACHE["distro"]
+    if not shutil.which("wsl"):
+        _WSL_HERMES_CACHE["distro"] = None
+        return None
+    for distro in ("ai-agent", "Ubuntu", "Debian"):
+        try:
+            p = subprocess.run(
+                ["wsl", "-d", distro, "--", "bash", "-lc", "command -v hermes >/dev/null 2>&1 && echo OK"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if p.returncode == 0 and "OK" in (p.stdout or ""):
+                _WSL_HERMES_CACHE["distro"] = distro
+                return distro
+        except Exception:
+            continue
+    _WSL_HERMES_CACHE["distro"] = None
+    return None
 
 
 def resolve_node_exe() -> str:
@@ -69,10 +116,30 @@ def resolve_agent_argv0(agent: str) -> list[str]:
 
 
 def probe_agent(agent: str) -> tuple[bool, str]:
-    """Dynamically check whether a native CLI is actually installed and has local auth/config."""
+    """Dynamically check whether a native or custom pluggable CLI is actually installed and ready."""
     a = agent.strip().lower()
+    custom = load_custom_agents()
+    if a in custom:
+        spec = custom[a]
+        probe_bin = str(spec.get("probe_bin") or (spec.get("cmd") or [""])[0]).strip()
+        if probe_bin and not (Path(probe_bin).exists() or shutil.which(probe_bin)):
+            return False, f"custom CLI not installed ({probe_bin})"
+        req_env = spec.get("probe_env") or []
+        if req_env and not any(os.environ.get(k) or (spec.get("env") or {}).get(k) for k in req_env):
+            return False, f"custom CLI missing env ({', '.join(req_env)})"
+        return True, "ready (custom adapter)"
+
     if a not in OFFICIAL_AGENTS:
         return (bool(shutil.which(a)), "on PATH" if shutil.which(a) else "binary not found")
+
+    home = Path.home()
+    if a == "hermes":
+        if shutil.which("hermes"):
+            return True, "ready"
+        wsl_distro = _detect_wsl_hermes()
+        if wsl_distro:
+            return True, f"ready (wsl:{wsl_distro})"
+        return False, "CLI not installed"
 
     spec = OFFICIAL_AGENTS[a]
     if spec[0] == "node":
@@ -82,7 +149,6 @@ def probe_agent(agent: str) -> tuple[bool, str]:
     if not bin_ok:
         return False, "CLI not installed"
 
-    home = Path.home()
     if a == "claude":
         authed = bool(os.environ.get("ANTHROPIC_API_KEY")) or (home / ".claude" / ".credentials.json").exists() or (home / ".claude" / "projects").is_dir()
         return (True, "ready") if authed else (False, "installed but not signed in (~/.claude)")
@@ -103,12 +169,29 @@ def probe_agent(agent: str) -> tuple[bool, str]:
     if a == "gemini":
         authed = bool(os.environ.get("GEMINI_API_KEY")) or (home / ".gemini" / "oauth_creds.json").exists() or (home / ".gemini" / "google_accounts.json").exists()
         return (True, "ready") if authed else (False, "installed but not signed in (~/.gemini)")
+    if a == "dsh":
+        dsh_home = Path(os.environ.get("DSH_HOME") or (home / ".dsh"))
+        authed = bool(os.environ.get("DEEPSEEK_API_KEY")) or (dsh_home / "profiles").is_dir() or (home / ".config" / "dsh").is_dir()
+        return (True, "ready") if authed else (False, "installed; set DEEPSEEK_API_KEY or run `dsh web` to initialize")
+    if a == "opencode":
+        has_cfg = (home / ".local" / "share" / "opencode").is_dir() or (home / ".config" / "opencode").is_dir() or bool(os.environ.get("OPENAI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
+        return (True, "ready") if has_cfg else (False, "installed; configure provider in opencode first")
+    if a == "qwen":
+        authed = bool(os.environ.get("OPENAI_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")) or (home / ".qwen").is_dir()
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.qwen)")
+    if a == "kimi":
+        authed = bool(os.environ.get("MOONSHOT_API_KEY") or os.environ.get("KIMI_API_KEY")) or (home / ".kimi").is_dir()
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.kimi)")
     return True, "ready"
 
 
 def probe_available_agents(requested: list[str] | None = None, *, skip_probe: bool = False) -> tuple[list[str], dict[str, str]]:
-    """Return (active_agents, status_map) dynamically based on what is actually installed & signed in."""
-    candidates = [a.strip().lower() for a in (requested or list(OFFICIAL_AGENTS.keys())) if a.strip()]
+    """Return (active_agents, status_map) dynamically across built-in + ~/.xingyu/agents.json adapters."""
+    all_known = list(OFFICIAL_AGENTS.keys())
+    for k in load_custom_agents().keys():
+        if k not in all_known:
+            all_known.append(k)
+    candidates = [a.strip().lower() for a in (requested or all_known) if a.strip()]
     if skip_probe:
         return candidates, {a: "forced (--no-probe)" for a in candidates}
     active: list[str] = []
@@ -219,6 +302,60 @@ def build_official_cli_cmd(
         if native_session:
             cmd += ["--resume", native_session]
         return cmd
+    if agent == "dsh":
+        cmd = [*base, "--profile", "headless", "--json"]
+        if safe:
+            cmd += ["--permission-mode", "read-only", "--approval-policy", "never"]
+        elif auto_approve:
+            cmd += ["--permission-mode", "workspace-write", "--approval-policy", "never"]
+        if native_session:
+            cmd += ["--session-id", native_session]
+        cmd.append(prompt)
+        return cmd
+    if agent == "opencode":
+        cmd = [*base, "run"]
+        if m:
+            cmd += ["--model", m]
+        cmd.append(prompt)
+        return cmd
+    if agent == "qwen":
+        cmd = [*base, "-p", prompt, "--output-format", "json"]
+        if m:
+            cmd += ["--model", m]
+        if native_session:
+            cmd += ["--resume", native_session]
+        return cmd
+    if agent == "kimi":
+        cmd = [*base, "--print", "-p", prompt, "--output-format", "stream-json"]
+        if m:
+            cmd += ["--model", m]
+        if native_session:
+            cmd += ["--resume", native_session]
+        return cmd
+    if agent == "hermes":
+        if shutil.which("hermes"):
+            return ["hermes", "chat", "-q", prompt, "--format", "stream-json"]
+        wsl_distro = _detect_wsl_hermes()
+        if wsl_distro:
+            return ["wsl", "-d", wsl_distro, "--", "hermes", "chat", "-q", prompt, "--format", "stream-json"]
+        return ["hermes", "chat", "-q", prompt, "--format", "stream-json"]
+
+    # Pluggable user-defined adapter in ~/.xingyu/agents.json
+    custom = load_custom_agents()
+    if agent in custom:
+        spec = custom[agent]
+        tpl_vars = {"prompt": prompt, "model": m, "session_id": native_session or "", "title": unified_title}
+        cmd = [str(tok).format(**tpl_vars) for tok in (spec.get("cmd") or [])]
+        if m and spec.get("model_args"):
+            cmd += [str(tok).format(**tpl_vars) for tok in spec["model_args"]]
+        if native_session and spec.get("resume_args"):
+            cmd += [str(tok).format(**tpl_vars) for tok in spec["resume_args"]]
+        if safe and spec.get("safe_args"):
+            cmd += [str(tok).format(**tpl_vars) for tok in spec["safe_args"]]
+        elif auto_approve and spec.get("auto_args"):
+            cmd += [str(tok).format(**tpl_vars) for tok in spec["auto_args"]]
+        if cmd:
+            return cmd
     raise ValueError(f"unsupported agent: {agent}")
 
 
@@ -464,6 +601,10 @@ def invoke_native_agent(
     if enforce_lease_hook and agent == "claude":
         ensure_claude_lease_hook(cwd)
     env = os.environ.copy()
+    custom_spec = load_custom_agents().get(agent)
+    if custom_spec and isinstance(custom_spec.get("env"), dict):
+        for ek, ev in custom_spec["env"].items():
+            env[str(ek)] = str(ev)
     env["NO_COLOR"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["XINGYU_MCP_URL"] = url

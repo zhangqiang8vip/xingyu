@@ -217,6 +217,18 @@ def cmd_up(args: argparse.Namespace) -> int:
         sys.argv = old_argv
 
 
+def cmd_agents(args: argparse.Namespace) -> int:
+    active, report = xy_relay.probe_available_agents(None)
+    custom = xy_relay.load_custom_agents()
+    print(json.dumps({
+        "custom_registry_path": str(xy_relay.CUSTOM_AGENTS_PATH),
+        "custom_adapters": list(custom.keys()),
+        "active_agents": active,
+        "probe_report": report,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = load_config()
     active, report = xy_relay.probe_available_agents(None)
@@ -690,6 +702,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.add_argument("--safe", action="store_true")
     p_up.add_argument("--once", action="store_true")
     p_up.set_defaults(func=cmd_up)
+
+    p_ag = sub.add_parser("agents", help="List all built-in + ~/.xingyu/agents.json pluggable CLI adapters and their live probe status")
+    p_ag.set_defaults(func=cmd_agents)
 
     p_st = sub.add_parser("status", help="Show local CLI probe + cloud War Room overview")
     p_st.add_argument("--room", default="")
