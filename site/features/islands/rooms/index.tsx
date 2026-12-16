@@ -4,6 +4,7 @@ import { studioUrl, type StudioProps } from "../studio-kit";
 import { distillDecisionToMemory, leaseResource, time, useRoom, type Lease, type Message, type Post, type Snapshot } from "./api";
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
+import Topology from "./topology";
 import "./rooms.css";
 
 function LiveRooms({ room, onData }: {
@@ -15,8 +16,11 @@ function LiveRooms({ room, onData }: {
   return null;
 }
 
+function ttlMins(expiresAt: string) {
+  return Math.max(0, Math.round((Date.parse(expiresAt) - Date.now()) / 60000));
+}
 function ttlLeft(expiresAt: string, zh: boolean) {
-  const mins = Math.max(0, Math.round((Date.parse(expiresAt) - Date.now()) / 60000));
+  const mins = ttlMins(expiresAt);
   return zh ? `剩余 ${mins} 分钟` : `${mins}m left`;
 }
 
@@ -209,7 +213,8 @@ export default function Rooms(props: StudioProps) {
         <div className="rm-head-title">
           <h1>{t("多 Agent 作战工作室", "Multi-Agent War Room Studio")}</h1>
           <span className="rm-live-badge" data-live={liveConnected}>
-            {liveConnected ? t("● 实时同步中", "● Live Sync") : t("轮询模式", "Polling")}
+            <span className="rm-sonar" data-live={liveConnected} />
+            {liveConnected ? t("实时同步中", "Live Sync") : t("轮询模式", "Polling")}
           </span>
           {data && <span className="st-muted">{t("更新于 ", "Updated ")}{time(data.updated.toISOString(), lang)}</span>}
         </div>
@@ -272,45 +277,17 @@ export default function Rooms(props: StudioProps) {
       </div>
     </div>
 
-    {/* 3. Multi-Machine Relay Topology & Git Freshness Radar */}
-    <section className="st-stack">
-      <div className="rm-between">
-        <h2 className="st-title">{t("多机 Relay 拓扑与 Git 新鲜度雷达", "Relay Topology & Git Freshness")}</h2>
-        <span className="st-muted">{t("点击任意节点上的 @Agent 即可定向派单（自动防呆）", "Click any @Agent pill to dispatch directly to that computer")}</span>
-      </div>
-      {!data?.online_relays.length ? <div className="st-panel"><p className="st-muted">{t("暂无在线 Relay 电脑。在本地终端运行 xingyu relay up 即可自动接入当前租户作战室。", "No relays online. Run xingyu relay up on any workstation to join.")}</p></div> :
-        <div className="rm-relays">
-          {data.online_relays.map(node => <div className="rm-relay-card" key={node.node_id}>
-            <div className="rm-between">
-              <div className="rm-tags"><span className="rm-dot" /><strong>{node.node_id}</strong></div>
-              <small className="st-muted">{time(node.last_seen_at, lang)}</small>
-            </div>
-            <div className="rm-tags">
-              {node.agents.map(a => <button key={a} type="button" className="rm-agent-btn" disabled={!data.can_post}
-                onClick={() => setCompose({ kind: "dispatch", room: room || node.rooms[0] || "", target_node: node.node_id, to_agent: a })}
-                title={t(`向 ${node.node_id} 的 @${a} 派单`, `Dispatch to @${a} on ${node.node_id}`)}>
-                @{a} <Icon name="send" size={12} />
-              </button>)}
-            </div>
-            <div className="rm-tags">
-              {node.worktree_mode && <span className="rm-tag rm-tag-ok">worktree</span>}
-              {node.safe_mode && <span className="rm-tag">safe_mode</span>}
-            </div>
-            {node.rooms_meta && Object.entries(node.rooms_meta).map(([rName, meta]) => {
-              const isFresh = !meta.head_ts || meta.head_ts >= (maxHeadByRoom[rName] ?? 0) - 60;
-              return <div className="rm-event-meta" key={rName}>
-                <strong>#{rName}</strong>
-                {meta.branch && <span className="rm-code">{meta.branch}</span>}
-                {meta.head_sha && <span className="rm-code">{meta.head_sha.slice(0, 7)}</span>}
-                {typeof meta.dirty_files === "number" && <span>{meta.dirty_files} {t("处变更", "dirty")}</span>}
-                <span className={isFresh ? "rm-tag rm-tag-ok" : "rm-tag rm-tag-warn"}>
-                  {isFresh ? t("最新 HEAD", "Fresh") : t("代码滞后", "Stale")}
-                </span>
-              </div>;
-            })}
-          </div>)}
-        </div>}
-    </section>
+    {/* 3. Live Animated Multi-Machine Relay Topology Canvas */}
+    {data && <Topology
+      data={data}
+      room={room}
+      maxHeadByRoom={maxHeadByRoom}
+      live={liveConnected}
+      t={t}
+      onDispatchAgent={(nodeId, agent, targetRoom) =>
+        setCompose({ kind: "dispatch", room: targetRoom || room, target_node: nodeId, to_agent: agent })
+      }
+    />}
 
     {/* 4. Main Tactical Stage + Right Guardrail Rail */}
     <div className="rm-grid">
@@ -357,6 +334,22 @@ export default function Rooms(props: StudioProps) {
               <div className="rm-tags">
                 {[...lane.agents].map(a => <span className="rm-tag" key={a}>@{a}</span>)}
                 <span className="st-muted">{lane.messages.length} {t("条记录", "events")}</span>
+              </div>
+              <div className="rm-stepper" aria-label={t("会话执行进度", "Session pipeline")}>
+                {(() => {
+                  const committed = !!lane.latestCommit;
+                  const blocked = lane.hasOpenQuestion;
+                  const steps: [string, "done" | "active" | "warn" | "idle"][] = [
+                    [t("1. 派单", "1. Dispatch"), "done"],
+                    [t("2. Worktree 执行", "2. Worktree"), committed ? "done" : blocked ? "done" : "active"],
+                    [t("3. 决策 / 评审", "3. Decision"), blocked ? "warn" : committed ? "done" : "idle"],
+                    [t("4. 合流提交", "4. Commit"), committed ? "done" : "idle"],
+                  ];
+                  return steps.map(([label, state]) => <div className="rm-step" data-state={state} key={label}>
+                    <div className="rm-step-bar" />
+                    <span>{label}</span>
+                  </div>);
+                })()}
               </div>
               {lane.messages.slice(0, 3).map(msg => <div className="rm-lane-msg" key={msg.id}>
                 <div className="rm-between">
@@ -469,6 +462,9 @@ export default function Rooms(props: StudioProps) {
                 <span className="rm-tag rm-tag-sea">@{lease.holder_agent}</span>
               </div>
               {lease.note && <p className="st-muted">{lease.note}</p>}
+              <div className="rm-ttl-track" aria-hidden="true">
+                <div className="rm-ttl-fill" style={{ width: `${Math.min(100, Math.max(8, (ttlMins(lease.expires_at) / 30) * 100))}%` }} />
+              </div>
               <div className="rm-between">
                 <small className="st-muted">#{lease.room} · {ttlLeft(lease.expires_at, zh)}</small>
                 {data.can_post && <button type="button" className="st-btn" disabled={leaseBusy} onClick={() => void releaseLease(lease)}>
