@@ -34,11 +34,20 @@ async function proxyToGoEngine(
     const outHeaders = new Headers();
     const outCt = upstream.headers.get("content-type");
     if (outCt) outHeaders.set("Content-Type", outCt);
-    outHeaders.set("Cache-Control", "no-store");
 
     const setCookie = upstream.headers.get("set-cookie");
     if (setCookie) outHeaders.append("Set-Cookie", setCookie);
 
+    if (outCt?.includes("text/event-stream")) {
+      outHeaders.set("Cache-Control", "no-cache, no-transform");
+      outHeaders.set("X-Accel-Buffering", "no");
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: outHeaders,
+      });
+    }
+
+    outHeaders.set("Cache-Control", "no-store");
     const payload = await upstream.arrayBuffer();
     return new Response(payload, {
       status: upstream.status,

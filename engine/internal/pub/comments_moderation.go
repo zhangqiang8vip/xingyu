@@ -2,6 +2,7 @@ package pub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -73,4 +74,60 @@ func (s *Service) ModerateComment(ctx context.Context, pc *domain.PrincipalConte
 		}
 		return nil
 	})
+}
+
+func (s *Service) PublishedPosts(ctx context.Context, pc *domain.PrincipalContext, siteID uuid.UUID) ([]Publication, error) {
+	out := make([]Publication, 0)
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, site_id, logical_publication_id, revision, slug, source_document_id, document_version_id,
+			       canonical_url, visibility, snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
+			       authors_snapshot, tags_snapshot, published_at
+			FROM publications
+			WHERE site_id = $1 AND is_current = TRUE AND withdrawn_at IS NULL
+			ORDER BY published_at DESC LIMIT 100
+		`, siteID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p Publication
+			var authorsRaw []byte
+			if err := rows.Scan(&p.ID, &p.SiteID, &p.LogicalPublicationID, &p.Revision, &p.Slug, &p.SourceDocumentID, &p.DocumentVersionID,
+				&p.CanonicalURL, &p.Visibility, &p.Title, &p.Summary, &p.SnapshotMarkdown, &p.SnapshotHash,
+				&authorsRaw, &p.Tags, &p.PublishedAt); err != nil {
+				return err
+			}
+			_ = json.Unmarshal(authorsRaw, &p.Authors)
+			out = append(out, p)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *Service) ModerationQueue(ctx context.Context, pc *domain.PrincipalContext, logicalPubID uuid.UUID) ([]PublicComment, error) {
+	out := make([]PublicComment, 0)
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, logical_publication_id, guest_name, body_text, status, created_at
+			FROM publication_comments
+			WHERE logical_publication_id = $1
+			ORDER BY created_at DESC LIMIT 100
+		`, logicalPubID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c PublicComment
+			if err := rows.Scan(&c.ID, &c.LogicalPublicationID, &c.GuestName, &c.BodyText, &c.Status, &c.CreatedAt); err != nil {
+				return err
+			}
+			out = append(out, c)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
