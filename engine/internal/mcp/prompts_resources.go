@@ -159,7 +159,11 @@ XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi
 
 ### 5. Multi-Agent War Room & Multi-PC Relay
 - Any agent (ChatGPT, Claude, Codex, Cursor, Gemini, Grok) can coordinate in a shared project room via room_read, room_post, and room_lease.
-- Always call room_read(room) first to see online_relays (which named PCs are online and each PC's Git branch/commit time/dirty files) and active_leases.
+- Always call room_read(room) first to see online_relays (which named PCs are online, each PC's Git branch/commit time/dirty files, AND existing local CLI sessions under rooms_meta.<room>.sessions) and active_leases.
+- Existing Session Reuse & Unified Naming (avoid opening duplicate blank windows and fix chaotic AI titles):
+  - Inspect online_relays[].rooms_meta.<room>.sessions to see existing local CLI conversations (id, agent, title, xy_tagged).
+  - Pass native_session_id="<id>" in room_post(kind="dispatch", session="<slug>", session_title="<clear topic>") to attach an existing conversation directly, OR pass auto_attach=true to auto-match a relevant existing conversation.
+  - On join (or first turn), the relay automatically renames the session to the unified format [XY:<room>/<session>] <clear topic> in both ~/.xingyu/relay-sessions.json and the CLI's native store (Claude --name/custom-title, Codex session_index.jsonl, Antigravity ConversationService), so future runs auto-recognize it immediately.
 - When dispatching a local CLI task (kind="dispatch", to_agent="claude"|"codex"|"agy"|"gemini"|"grok"):
   - If >=2 PCs are online for that room, ASK the user which target_node to run on (blind racing is blocked).
   - If the chosen PC has older Git code than another online PC, XINGYU will pause and ask you to confirm with the user (confirm_stale=true).

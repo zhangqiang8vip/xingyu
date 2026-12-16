@@ -31,18 +31,21 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	var in struct {
-		Room         string         `json:"room"`
-		Session      string         `json:"session"`
-		Model        string         `json:"model"`
-		FromAgent    string         `json:"from_agent"`
-		ToAgent      string         `json:"to_agent"`
-		TargetNode   string         `json:"target_node"`
-		ConfirmStale bool           `json:"confirm_stale"`
-		Kind         string         `json:"kind"` // handoff | decision | question | status | review | dispatch | result
-		DocumentID   string         `json:"document_id"`
-		Body         string         `json:"body"`
-		ReplyToID    string         `json:"reply_to_id"`
-		Metadata     map[string]any `json:"metadata"`
+		Room            string         `json:"room"`
+		Session         string         `json:"session"`
+		SessionTitle    string         `json:"session_title"`
+		NativeSessionID string         `json:"native_session_id"`
+		AutoAttach      bool           `json:"auto_attach"`
+		Model           string         `json:"model"`
+		FromAgent       string         `json:"from_agent"`
+		ToAgent         string         `json:"to_agent"`
+		TargetNode      string         `json:"target_node"`
+		ConfirmStale    bool           `json:"confirm_stale"`
+		Kind            string         `json:"kind"` // handoff | decision | question | status | review | dispatch | result
+		DocumentID      string         `json:"document_id"`
+		Body            string         `json:"body"`
+		ReplyToID       string         `json:"reply_to_id"`
+		Metadata        map[string]any `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -86,6 +89,15 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if sess := strings.TrimSpace(in.Session); sess != "" {
 		meta["session"] = sess
+	}
+	if st := strings.TrimSpace(in.SessionTitle); st != "" {
+		meta["session_title"] = st
+	}
+	if nsid := strings.TrimSpace(in.NativeSessionID); nsid != "" {
+		meta["native_session_id"] = nsid
+	}
+	if in.AutoAttach {
+		meta["auto_attach"] = true
 	}
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		meta["model"] = mdl
@@ -223,6 +235,15 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if sess := strings.TrimSpace(in.Session); sess != "" {
 		out["session"] = sess
 	}
+	if st := strings.TrimSpace(in.SessionTitle); st != "" {
+		out["session_title"] = st
+	}
+	if nsid := strings.TrimSpace(in.NativeSessionID); nsid != "" {
+		out["native_session_id"] = nsid
+	}
+	if in.AutoAttach {
+		out["auto_attach"] = true
+	}
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		out["model"] = mdl
 	}
@@ -326,6 +347,15 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					if sess, ok := metaMap["session"].(string); ok && sess != "" {
 						item["session"] = sess
 					}
+					if st, ok := metaMap["session_title"].(string); ok && st != "" {
+						item["session_title"] = st
+					}
+					if nsid, ok := metaMap["native_session_id"].(string); ok && nsid != "" {
+						item["native_session_id"] = nsid
+					}
+					if aa, ok := metaMap["auto_attach"].(bool); ok && aa {
+						item["auto_attach"] = true
+					}
 					if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
 						item["model"] = mdl
 					}
@@ -382,6 +412,15 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				}
 				if sess, ok := metaMap["session"].(string); ok && sess != "" {
 					item["session"] = sess
+				}
+				if st, ok := metaMap["session_title"].(string); ok && st != "" {
+					item["session_title"] = st
+				}
+				if nsid, ok := metaMap["native_session_id"].(string); ok && nsid != "" {
+					item["native_session_id"] = nsid
+				}
+				if aa, ok := metaMap["auto_attach"].(bool); ok && aa {
+					item["auto_attach"] = true
 				}
 				if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
 					item["model"] = mdl

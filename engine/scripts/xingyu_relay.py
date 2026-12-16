@@ -1,28 +1,21 @@
 #!/usr/bin/env python3
 """
-XINGYU Active CLI Relay Daemon v2.4 (xingyu_relay.py)
+XINGYU Active CLI Relay Daemon v2.5 (xingyu_relay.py)
 
 Bridges cloud XINGYU MCP War Rooms (https://zhangwansen.click/mcp) with your local
 official native AI CLIs (agy, claude, codex, gemini, grok):
 
 Features:
   1. Explicit Computer Naming (--node-id 家里台式机 / 公司笔记本, persisted in ~/.xingyu/relay-node.json)
-     + Live Git Freshness Heartbeat (branch, head_sha, head_ts, dirty_files) for anti-confusion checks.
+     + Live Git Freshness & Local Session Heartbeat for anti-confusion & existing-session discovery.
   2. Logical Project Registry (--projects JSON or --map room=path): cloud never sees local paths.
-  3. Multi-Session Isolation: supports unlimited concurrent sessions per project via msg.session;
-     each (room, session, agent) gets its own native CLI session_id (in ~/.xingyu/relay-sessions.json)
-     and its own isolated git worktree & branch (agent/<room>/<session>/<agent>).
+  3. Multi-Session Isolation + Existing Session Attach + Unified Naming:
+     supports attaching existing local CLI sessions by explicit `native_session_id` OR
+     auto-matching by `[XY:<room>/<session>]` tag / topic; normalizes session titles to
+     `[XY:<room>/<session>] <topic>` in both ~/.xingyu/relay-sessions.json and native CLI stores.
   4. Per-Dispatch Official CLI Model Selection: honors msg.model (or --default-model agent=model)
      using each CLI's verified official --model flag.
-  5. Compact War Room Cards + Local Full Logs (.xingyu-relay-logs/).
-
-Example:
-  python engine/scripts/xingyu_relay.py ^
-    --pat <XINGYU_PAT> ^
-    --node-id 家里台式机 ^
-    --map xingyu=D:\\ai\\xingyu ^
-    --agents claude,codex,agy,grok,gemini ^
-    --worktree --safe
+  5. Hard PreToolUse Lease Guard + Compact War Room Cards + Local Full Logs (.xingyu-relay-logs/).
 """
 
 from __future__ import annotations
@@ -44,9 +37,10 @@ DEFAULT_MCP_URL = "https://zhangwansen.click/mcp"
 NODE_CONFIG_PATH = Path.home() / ".xingyu" / "relay-node.json"
 SESSIONS_PATH = Path.home() / ".xingyu" / "relay-sessions.json"
 NODE_INSTALL_ROOT = Path(r"D:\dev\mise\data\installs\node")
-UA = "XingyuRelay/2.4"
+UA = "XingyuRelay/2.5"
 
-_SESSION_LOCK = threading.Lock()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xingyu_sessions as xy_sess  # noqa: E402
 
 OFFICIAL_AGENTS = {
     "agy": [r"D:\dev\tools\bin\agy.exe"],
@@ -97,29 +91,11 @@ def resolve_node_id(explicit: str) -> str:
 
 
 def get_saved_session(session_key: str) -> str | None:
-    with _SESSION_LOCK:
-        if not SESSIONS_PATH.exists():
-            return None
-        try:
-            data = json.loads(SESSIONS_PATH.read_text(encoding="utf-8"))
-            return data.get(session_key) or None
-        except Exception:
-            return None
+    return xy_sess.get_saved_session(session_key)
 
 
 def save_session(session_key: str, native_session_id: str | None) -> None:
-    if not native_session_id:
-        return
-    with _SESSION_LOCK:
-        SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        data: dict[str, str] = {}
-        if SESSIONS_PATH.exists():
-            try:
-                data = json.loads(SESSIONS_PATH.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-        data[session_key] = native_session_id
-        SESSIONS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    xy_sess.save_session_entry(session_key, native_session_id)
 
 
 def build_official_cli_cmd(
@@ -129,6 +105,7 @@ def build_official_cli_cmd(
     model: str,
     timeout: int,
     safe: bool,
+    unified_title: str = "",
 ) -> list[str]:
     base = resolve_agent_argv0(agent)
     m = model.strip()
@@ -146,6 +123,8 @@ def build_official_cli_cmd(
         cmd = [*base, "-p", prompt, "--output-format", "json"]
         if m:
             cmd += ["--model", m]
+        if unified_title:
+            cmd += ["--name", unified_title]
         if native_session:
             cmd += ["--resume", native_session]
         if safe:
@@ -219,10 +198,10 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
     return text, session_id
 
 
-def collect_rooms_meta(projects: dict[str, Path]) -> dict[str, dict]:
+def collect_rooms_meta(projects: dict[str, Path], agents: list[str] | None = None) -> dict[str, dict]:
     meta: dict[str, dict] = {}
     for room, repo_dir in projects.items():
-        info: dict[str, object] = {"branch": "", "head_sha": "", "head_ts": 0, "dirty_files": 0}
+        info: dict[str, object] = {"branch": "", "head_sha": "", "head_ts": 0, "dirty_files": 0, "sessions": []}
         if (repo_dir / ".git").exists():
             try:
                 br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
@@ -239,6 +218,10 @@ def collect_rooms_meta(projects: dict[str, Path]) -> dict[str, dict]:
                     info["dirty_files"] = len([ln for ln in st.stdout.splitlines() if ln.strip()])
             except Exception:
                 pass
+        try:
+            info["sessions"] = xy_sess.compact_sessions_for_heartbeat(repo_dir, agents or ["claude", "codex", "agy"], limit=10)
+        except Exception:
+            info["sessions"] = []
         meta[room] = info
     return meta
 
@@ -363,10 +346,24 @@ def invoke_native_agent(
     timeout_sec: int,
     safe: bool,
     enforce_lease_hook: bool,
+    explicit_native_id: str = "",
+    session_title: str = "",
+    auto_attach: bool = False,
 ) -> dict:
     skey = f"{room}:{session_name}:{agent}"
-    prev_sid = get_saved_session(skey)
-    cmd = build_official_cli_cmd(agent, prompt, prev_sid, model, timeout_sec, safe)
+    resolved = xy_sess.resolve_session_for_dispatch(
+        room=room,
+        session_name=session_name,
+        agent=agent,
+        repo_dir=repo_root,
+        explicit_native_id=explicit_native_id,
+        session_title=session_title,
+        auto_attach=auto_attach,
+        task_body=prompt,
+    )
+    prev_sid = resolved.get("native_session_id")
+    unified_title = resolved.get("unified_title", "")
+    cmd = build_official_cli_cmd(agent, prompt, prev_sid, model, timeout_sec, safe, unified_title=unified_title)
     if enforce_lease_hook and agent == "claude":
         ensure_claude_lease_hook(cwd)
     env = os.environ.copy()
@@ -391,13 +388,26 @@ def invoke_native_agent(
         )
         text, new_sid = parse_cli_json_output(proc.stdout or "")
         final_sid = new_sid or prev_sid
-        save_session(skey, final_sid)
+        if final_sid:
+            if not prev_sid or final_sid != prev_sid:
+                xy_sess.rename_native_session(agent, final_sid, unified_title, room=room)
+            xy_sess.save_session_entry(
+                skey,
+                final_sid,
+                room=room,
+                session_name=session_name,
+                agent=agent,
+                unified_title=unified_title,
+                cwd=str(repo_root),
+            )
         return {
             "ok": proc.returncode == 0 and bool(text),
             "agent": agent,
             "model": model or "(default)",
             "session": session_name,
             "session_id": final_sid,
+            "unified_title": unified_title,
+            "session_resolution": resolved.get("resolution", ""),
             "exit_code": proc.returncode,
             "text": text,
             "stderr_tail": (proc.stderr or "")[-1200:],
@@ -410,6 +420,8 @@ def invoke_native_agent(
             "model": model or "(default)",
             "session": session_name,
             "session_id": prev_sid,
+            "unified_title": unified_title,
+            "session_resolution": resolved.get("resolution", ""),
             "error": f"timeout after {timeout_sec + 30}s",
             "elapsed_s": round(time.time() - started, 1),
         }
@@ -432,15 +444,24 @@ def execute_dispatch(
     sender = msg.get("from_agent", "unknown")
     session_name = (msg.get("session") or "default").strip() or "default"
     model = (msg.get("model") or default_model or "").strip()
+    explicit_native_id = (msg.get("native_session_id") or "").strip()
+    session_title = (msg.get("session_title") or "").strip()
+    auto_attach = bool(msg.get("auto_attach"))
     task_body = msg.get("body", "")
     work_dir, branch = (ensure_worktree(repo_dir, room, session_name, agent) if use_worktree else (repo_dir, "(shared-cwd)"))
     print(
         f"[xingyu-relay] START room={room} session={session_name} {sender} -> @{agent} "
-        f"model={model or 'default'} id={mid} branch={branch}",
+        f"model={model or 'default'} id={mid} attach={explicit_native_id or ('auto' if auto_attach else 'registry')} branch={branch}",
         flush=True,
     )
 
-    result = invoke_native_agent(url, pat, agent, room, session_name, model, task_body, work_dir, repo_dir, timeout_sec, safe, enforce_lease_hook)
+    result = invoke_native_agent(
+        url, pat, agent, room, session_name, model, task_body, work_dir, repo_dir,
+        timeout_sec, safe, enforce_lease_hook,
+        explicit_native_id=explicit_native_id,
+        session_title=session_title,
+        auto_attach=auto_attach,
+    )
 
     log_dir = repo_dir / ".xingyu-relay-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -453,6 +474,7 @@ def execute_dispatch(
 
     card = (
         f"[ok={result.get('ok')} | agent={agent} | model={result.get('model')} | session={session_name} | "
+        f"title={result.get('unified_title') or '-'} | mode={result.get('session_resolution') or '-'} | "
         f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}"
     )
     mcp_call(url, pat, "room_post", {
@@ -522,7 +544,7 @@ def main() -> int:
     rooms = list(projects.keys())
     node_id = resolve_node_id(args.node_id)
     print(
-        f"[xingyu-relay v2.4] node={node_id} url={args.url} rooms={rooms} "
+        f"[xingyu-relay v2.5] node={node_id} url={args.url} rooms={rooms} "
         f"agents={agents} default_models={default_models} worktree={args.worktree} safe={args.safe}",
         flush=True,
     )
@@ -535,7 +557,7 @@ def main() -> int:
                 now = time.time()
                 if now - last_hb >= 25.0:
                     try:
-                        rmeta = collect_rooms_meta(projects)
+                        rmeta = collect_rooms_meta(projects, agents=agents)
                         send_heartbeat(args.url, args.pat, node_id, rooms, rmeta, agents, args.worktree, args.safe, "online")
                         last_hb = now
                     except Exception as exc:
