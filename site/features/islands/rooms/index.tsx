@@ -12,6 +12,35 @@ const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 
 type AdrItem = (Question & { git_commit?: string; pending?: boolean });
 
+function summarizeMarkdown(raw: string): { heading?: string; preview: string } {
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let heading: string | undefined;
+  const bodyLines: string[] = [];
+  for (const line of lines) {
+    if (!heading && /^#{1,3}\s+/.test(line)) {
+      heading = line.replace(/^#{1,3}\s+/, "").replace(/\*\*|`/g, "");
+      continue;
+    }
+    if (/^\|[\s:-]+\|$/.test(line) || /^---+$/.test(line)) continue;
+    const cleaned = line
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^[-*]\s+/, "• ")
+      .replace(/^\|(.*)\|$/, (_, inner: string) => inner.split("|").map(s => s.trim()).filter(Boolean).join(" · "))
+      .replace(/\*\*|__/g, "")
+      .replace(/`([^`]+)`/g, "$1");
+    if (cleaned) bodyLines.push(cleaned);
+  }
+  return { heading, preview: bodyLines.join("  ") || raw };
+}
+
+function CardBody({ text }: { text: string }) {
+  const { heading, preview } = summarizeMarkdown(text);
+  return <div className="st-stack" style={{ gap: 4 }}>
+    {heading && <strong style={{ fontSize: 14, color: "var(--tone)", lineHeight: 1.45 }}>{heading}</strong>}
+    <p className="rm-clamp">{preview}</p>
+  </div>;
+}
+
 function detectOptions(markdown: string): string[] {
   const found: string[] = [];
   for (const m of markdown.matchAll(/(?:方案\s*[A-D]|Option\s*[A-D])/gi)) {
@@ -485,7 +514,7 @@ export default function Rooms(props: StudioProps) {
                   </div>
                   <small className="st-muted">{time(msg.at, lang)}</small>
                 </div>
-                <p className="rm-clamp">{msg.body}</p>
+                <CardBody text={msg.body} />
                 {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
                   onClick={() => setReadingAdr({ ...msg, pending: true })}>
                   {t("展开完整方案并拍板", "Read & decide")}
@@ -509,7 +538,7 @@ export default function Rooms(props: StudioProps) {
                   </div>
                   <time className="st-muted" style={{ fontSize: 12 }}>{time(msg.at, lang)}</time>
                 </div>
-                <p className="rm-clamp">{msg.body}</p>
+                <CardBody text={msg.body} />
                 <div className="rm-between">
                   <div className="rm-event-meta">
                     {msg.session && <span className="rm-code">{msg.session}</span>}
@@ -543,7 +572,7 @@ export default function Rooms(props: StudioProps) {
                 </div>
                 <small className="st-muted">{time(q.at, lang)}</small>
               </div>
-              <p className="rm-event-body">{q.body}</p>
+              <CardBody text={q.body} />
               <div className="st-row">
                 <button type="button" className="st-btn" onClick={() => setReadingAdr({ ...q, pending: true })}>
                   <Icon name="eye" size={14} />{t("阅读全文", "Read")}
@@ -566,7 +595,7 @@ export default function Rooms(props: StudioProps) {
                 </div>
                 <small className="st-muted">{time(dec.at, lang)}</small>
               </div>
-              <p className="rm-event-body">{dec.body}</p>
+              <CardBody text={dec.body} />
               <div className="st-row">
                 <button type="button" className="st-btn" onClick={() => setReadingAdr(dec)}>
                   <Icon name="eye" size={14} />{t("阅读详情", "Read ADR")}
@@ -592,7 +621,7 @@ export default function Rooms(props: StudioProps) {
               <div className="rm-tags"><AgentBadge name={q.from_agent} /><strong>@{q.from_agent}</strong><span className="rm-tag">#{q.room}</span></div>
               <small className="st-muted">{time(q.at, lang)}</small>
             </div>
-            <p className="rm-clamp">{q.body}</p>
+            <CardBody text={q.body} />
             <button type="button" className="st-btn st-primary" disabled={!data.can_post}
               onClick={() => setReadingAdr({ ...q, pending: true })}>
               {t("展开方案并拍板", "Read & unblock")}
