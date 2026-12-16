@@ -21,6 +21,7 @@ engine/deploy/.env.prod
 # XINGYU local multi-agent relay worktrees & logs
 .xingyu-worktrees/
 .xingyu-relay-logs/
+.xingyu-context.md
 
 # Local machine agent rule files
 AGENTS.md

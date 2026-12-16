@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/memory"
 	"github.com/xingyu/engine/internal/rag"
@@ -135,6 +137,48 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 		}
 	}
 
+	// 4. Recent ADR Decisions (Decision Lineage from War Room)
+	recentDecisions := make([]map[string]any, 0)
+	if s.appPool != nil {
+		_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			rows, qerr := tx.Query(ctx, `
+				SELECT room, from_agent, body, metadata, created_at
+				FROM agent_room_messages
+				WHERE kind = 'decision'
+				  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+				ORDER BY created_at DESC
+				LIMIT 5
+			`)
+			if qerr != nil {
+				return qerr
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var room, fromA, body string
+				var metaBytes []byte
+				var ts time.Time
+				if rows.Scan(&room, &fromA, &body, &metaBytes, &ts) == nil {
+					var metaMap map[string]any
+					_ = json.Unmarshal(metaBytes, &metaMap)
+					item := map[string]any{
+						"room":       room,
+						"from_agent": fromA,
+						"body":       truncateRunes(strings.TrimSpace(body), 180),
+						"at":         ts.Format(time.RFC3339),
+					}
+					if gc, ok := metaMap["git_commit"].(string); ok && gc != "" {
+						item["git_commit"] = gc
+					}
+					if rej, ok := metaMap["rejected_alternatives"]; ok && rej != nil {
+						item["rejected_alternatives"] = rej
+					}
+					recentDecisions = append(recentDecisions, item)
+				}
+			}
+			return nil
+		})
+	}
+
 	estTok := usedChars / 3
 	if estTok < 1 && (len(packedChunks) > 0 || len(packedMemories) > 0) {
 		estTok = 1
@@ -149,8 +193,93 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 		"memories":         packedMemories,
 		"chunks":           packedChunks,
 		"relations":        packedRels,
-		"hint":             "Context packed in 1 call (hybrid search + memories + citation graph). Use document_get(mode='section') for more lines or document_patch to edit.",
+		"recent_decisions": recentDecisions,
+		"hint":             "Context packed in 1 call (hybrid search + memories + citation graph + ADR decision lineage). Use document_get(mode='section') for more lines or document_patch to edit.",
 	}, nil
+}
+
+func (s *Server) detectDriftedDocs(ctx context.Context, pc *domain.PrincipalContext, limit int) []map[string]any {
+	drifted := make([]map[string]any, 0)
+	if s.appPool == nil {
+		return drifted
+	}
+	changedFiles := make(map[string]bool)
+	_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT rooms_meta FROM agent_relay_nodes
+			WHERE last_seen_at > NOW() - INTERVAL '7 days'
+			ORDER BY last_seen_at DESC LIMIT 10
+		`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b []byte
+			if rows.Scan(&b) == nil {
+				var allMeta map[string]map[string]any
+				if json.Unmarshal(b, &allMeta) == nil {
+					for _, rm := range allMeta {
+						if arr, ok := rm["recent_changed_files"].([]any); ok {
+							for _, item := range arr {
+								if fp, ok := item.(string); ok {
+									fp = strings.TrimSpace(strings.ReplaceAll(fp, "\\", "/"))
+									if strings.Contains(fp, "/") {
+										changedFiles[fp] = true
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		rows.Close()
+
+		if len(changedFiles) == 0 {
+			return nil
+		}
+		// Inspect docs referencing changed files via content_relations or markdown mentions
+		drows, derr := tx.Query(ctx, `
+			SELECT d.id, d.title, d.updated_at, d.content_markdown,
+			       COALESCE((SELECT string_agg(r.target_uri, E'\n') FROM content_relations r WHERE r.source_document_id = d.id), '')
+			FROM documents d
+			WHERE d.deleted_at IS NULL
+			ORDER BY d.updated_at DESC
+			LIMIT 80
+		`)
+		if derr != nil {
+			return derr
+		}
+		defer drows.Close()
+		for drows.Next() {
+			if len(drifted) >= limit {
+				break
+			}
+			var id uuid.UUID
+			var title, md, relURIs string
+			var updatedAt time.Time
+			if drows.Scan(&id, &title, &updatedAt, &md, &relURIs) == nil {
+				matched := make([]string, 0)
+				for fp := range changedFiles {
+					if strings.Contains(relURIs, fp) || strings.Contains(md, fp) {
+						matched = append(matched, fp)
+					}
+				}
+				if len(matched) > 0 {
+					drifted = append(drifted, map[string]any{
+						"document_id":   id,
+						"title":         title,
+						"updated_at":    updatedAt.Format(time.RFC3339),
+						"changed_files": matched,
+						"status":        "drift_suspected",
+					})
+				}
+			}
+		}
+		return nil
+	})
+	return drifted
 }
 
 func (s *Server) buildKnowledgeHealth(ctx context.Context, pc *domain.PrincipalContext, limit int) (map[string]any, error) {
@@ -178,16 +307,20 @@ func (s *Server) buildKnowledgeHealth(ctx context.Context, pc *domain.PrincipalC
 		}
 	}
 
+	drifted := s.detectDriftedDocs(ctx, pc, limit)
+
 	return map[string]any{
 		"summary": map[string]int{
 			"open_proposals":  len(proposals),
 			"open_conflicts":  len(conflicts),
 			"stale_documents": staleCount,
+			"drifted_docs":    len(drifted),
 			"search_misses":   missCount,
 		},
 		"open_proposals":  proposals,
 		"open_conflicts":  conflicts,
 		"stale_documents": stale,
+		"drifted_docs":    drifted,
 		"search_misses":   misses,
 	}, nil
 }

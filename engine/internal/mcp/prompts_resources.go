@@ -169,10 +169,12 @@ XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi
   - If the chosen PC has older Git code than another online PC, XINGYU will pause and ask you to confirm with the user (confirm_stale=true).
 - Pass compact=true to room_read when a room grows long to fold old messages into a single checkpoint summary.
 
-### 6. Self-Growing Knowledge Flywheel (Work -> Knowledge)
+### 6. Self-Growing Knowledge Flywheel, Drift Radar & ADR Decision Lineage
 - Multi-agent War Room sessions naturally accumulate real architectural decisions, debugging trails, and verified fixes.
-- When a session reaches a milestone or checkpoint, proactively distill durable conclusions into the knowledge base using document_patch (update existing doc) or document_create (new doc), save reusable team/personal preferences via memory_remember, and link related docs via relation_create.
-- Next time any AI starts a task, context_pack automatically recalls those distilled docs and memories — the knowledge base grows itself from real work without manual wiki maintenance.
+- Record major technical choices with room_post(kind="decision", git_commit="<sha>", rejected_alternatives=["..."], body="..."). Future context_pack calls automatically return recent_decisions so new models inherit past rationale and avoid repeating rejected dead-ends.
+- Run knowledge_health to inspect drifted_docs (docs referencing code paths modified in recent Git commits reported by online relays) alongside open proposals, conflicts, and stale docs.
+- When a session reaches a milestone or checkpoint, distill durable conclusions into the knowledge base using document_patch or document_create, save project-scoped rules/pitfalls via memory_remember, and link related docs via relation_create.
+- Local Relay v2.6 compiles a compact, token-budgeted per-project brief (.xingyu-context.md <= 1600 chars) injected only on turn 1 of new CLI sessions, runs native CLIs non-interactively, and escalates true blocking choices via [NEED_DECISION] -> kind="question".
 `
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {

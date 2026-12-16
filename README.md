@@ -140,6 +140,9 @@ flowchart LR
 | **真相守卫 & 安全发布** | `knowledge_check_contradictions` + `SanitizeMarkdown`（支持 `auto_redact=true`） | 防止新决策与历史规范打架，杜绝密钥与内网信息误公开 |
 | **团队协同与治理** | `space_invite`、`document_propose`、PR 式 `proposal_review`、三方冲突解决、`knowledge_health` | 小团队共享 AI 知识库也能做到有审核、有版本、有审计 |
 | **多机多 Agent 作战室** | 电脑显式命名、Git 新鲜度防呆、原子抢单、多会话隔离 Worktree、单次指定 `--model` | 多台电脑同时在线不乱抢、不写错旧代码、并行开发不互相覆盖 |
+| **无卡顿非交互执行** | 官方非交互审批参数 + 仅首轮注入的本项目精简 Brief（`<= 1600` 字符）+ `[NEED_DECISION]` 自动升级为决策卡 | 彻底消除 CLI 弹窗卡住与反复追问，同时严格控住 Token 成本 |
+| **交叉评审 & 自动合流** | `xingyu_merge_gate.py` 跨模型家族只读 Diff 评审 + 自动跑测试 + 一键 squash-merge | Claude 审 Codex、Codex 审 Claude，补齐并行开发最后一公里 |
+| **漂移雷达 & ADR 因果链** | `knowledge_health` 自动比对近期 Git 改动标记 `drifted_docs`；`context_pack` 附带历史 `decision` 与否决方案 | 文档不再随代码变更静默腐烂，新模型零成本继承历史拍板原因 |
 | **硬租约防撞车** | `xingyu_lease_guard.py` 挂载 Claude Code `PreToolUse` Hook | 防止长上下文中模型遗忘软锁而硬写他人锁定文件 |
 | **已有会话复用 & 统一改名** | `xingyu_sessions.py` 扫描本机对话 + `[XY:<room>/<session>] <主题>` 原生改名 | 不必每次新开空白对话，彻底治理 AI 乱起标题的问题 |
 | **开放公共 MCP** | `/mcp/public`（`public_list` / `public_search` / `public_get`） | 任何人都能直接用 AI 检索阅读你公开的知识文章 |
@@ -163,7 +166,7 @@ flowchart LR
 | 目录 | 模块 | 说明 |
 | --- | --- | --- |
 | [`engine/`](engine/) | **XINGYU Go v2 Engine** | 主权知识引擎核心：OAuth 2.1、40 工具 MCP 服务、ParadeDB 混合 RAG、War Room、安全发布与数据库迁移 |
-| [`engine/scripts/`](engine/scripts/) | **Local Native CLI Relay** | `xingyu_relay.py`（多机多会话调度）、`xingyu_sessions.py`（已有会话发现与统一改名）、`xingyu_lease_guard.py`（PreToolUse 硬锁） |
+| [`engine/scripts/`](engine/scripts/) | **Local Native CLI Relay** | `xingyu_relay.py` v2.6（多机非交互调度）、`xingyu_context_sync.py`（本项目省 Token 规则同步）、`xingyu_sessions.py`（已有会话发现与统一改名）、`xingyu_merge_gate.py`（跨模型评审与合流）、`xingyu_lease_guard.py`（PreToolUse 硬锁） |
 | [`site/`](site/) | **XINGYU Edge Web** | Cloudflare Workers + Vinext 前端阅读站、管理后台与边缘 MCP/OAuth 代理 |
 | [`site/packages/xingyu-components/`](site/packages/xingyu-components/) | **XINGYU Components** | 自包含 AI 原生受校验文档组件库（26 个组件、注册表与独立测试） |
 | [`docs/`](docs/) | **文档与架构资产** | 设计记录、写作与组件指南、架构图资产 |

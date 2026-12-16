@@ -37,10 +37,11 @@ DEFAULT_MCP_URL = "https://zhangwansen.click/mcp"
 NODE_CONFIG_PATH = Path.home() / ".xingyu" / "relay-node.json"
 SESSIONS_PATH = Path.home() / ".xingyu" / "relay-sessions.json"
 NODE_INSTALL_ROOT = Path(r"D:\dev\mise\data\installs\node")
-UA = "XingyuRelay/2.5"
+UA = "XingyuRelay/2.6"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xingyu_sessions as xy_sess  # noqa: E402
+import xingyu_context_sync as xy_ctx  # noqa: E402
 
 OFFICIAL_AGENTS = {
     "agy": [r"D:\dev\tools\bin\agy.exe"],
@@ -106,6 +107,7 @@ def build_official_cli_cmd(
     timeout: int,
     safe: bool,
     unified_title: str = "",
+    auto_approve: bool = True,
 ) -> list[str]:
     base = resolve_agent_argv0(agent)
     m = model.strip()
@@ -117,7 +119,9 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         cmd += ["--print", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s"]
         if safe:
-            cmd.append("--sandbox")
+            cmd += ["--sandbox", "--mode", "plan"]
+        elif auto_approve:
+            cmd += ["--mode", "accept-edits", "--dangerously-skip-permissions"]
         return cmd
     if agent == "claude":
         cmd = [*base, "-p", prompt, "--output-format", "json"]
@@ -128,14 +132,18 @@ def build_official_cli_cmd(
         if native_session:
             cmd += ["--resume", native_session]
         if safe:
-            cmd += ["--tools", ""]
+            cmd += ["--tools", "", "--permission-mode", "plan"]
+        elif auto_approve:
+            cmd += ["--permission-mode", "bypassPermissions"]
         return cmd
     if agent == "codex":
-        tail = ["--json", "--skip-git-repo-check", "--color", "never"]
+        tail = ["--json", "--skip-git-repo-check", "--color", "never", "--trust", "always"]
         if m:
             tail += ["--model", m]
         if safe:
             tail += ["--sandbox", "read-only"]
+        elif auto_approve:
+            tail += ["--sandbox", "workspace-write", "--approve-for-me"]
         if native_session:
             return [*base, "exec", *tail, "resume", native_session, prompt]
         return [*base, "exec", *tail, prompt]
@@ -145,6 +153,10 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if native_session:
             cmd += ["--resume", native_session]
+        if safe:
+            cmd += ["--permission-mode", "plan"]
+        elif auto_approve:
+            cmd += ["--permission-mode", "acceptEdits", "--always-approve"]
         cmd += ["--single", prompt, "--output-format", "json"]
         return cmd
     if agent == "gemini":
@@ -214,8 +226,21 @@ def collect_rooms_meta(projects: dict[str, Path], agents: list[str] | None = Non
                         info["head_sha"] = parts[0]
                         info["head_ts"] = int(parts[1])
                 st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
+                changed: list[str] = []
                 if st.returncode == 0:
-                    info["dirty_files"] = len([ln for ln in st.stdout.splitlines() if ln.strip()])
+                    dirty_lines = [ln for ln in st.stdout.splitlines() if ln.strip()]
+                    info["dirty_files"] = len(dirty_lines)
+                    for ln in dirty_lines:
+                        fp = ln[3:].strip().replace("\\", "/")
+                        if fp and fp not in changed:
+                            changed.append(fp)
+                df = subprocess.run(["git", "diff", "--name-only", "HEAD~5..HEAD"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
+                if df.returncode == 0:
+                    for ln in df.stdout.splitlines():
+                        fp = ln.strip().replace("\\", "/")
+                        if fp and fp not in changed:
+                            changed.append(fp)
+                info["recent_changed_files"] = changed[:25]
             except Exception:
                 pass
         try:
@@ -363,7 +388,20 @@ def invoke_native_agent(
     )
     prev_sid = resolved.get("native_session_id")
     unified_title = resolved.get("unified_title", "")
-    cmd = build_official_cli_cmd(agent, prompt, prev_sid, model, timeout_sec, safe, unified_title=unified_title)
+    is_new_session = not bool(prev_sid)
+    project_brief = ""
+    if is_new_session:
+        try:
+            project_brief = xy_ctx.sync_project_brief(url, pat, room, repo_root)
+        except Exception:
+            project_brief = ""
+    wrapped_prompt = xy_ctx.build_dispatched_prompt(
+        prompt, is_new_session=is_new_session, project_brief=project_brief
+    )
+    cmd = build_official_cli_cmd(
+        agent, wrapped_prompt, prev_sid, model, timeout_sec, safe,
+        unified_title=unified_title, auto_approve=True,
+    )
     if enforce_lease_hook and agent == "claude":
         ensure_claude_lease_hook(cwd)
     env = os.environ.copy()
@@ -468,14 +506,25 @@ def execute_dispatch(
     log_file = log_dir / f"{mid}_{sanitize_slug(session_name)}_{agent}.json"
     log_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    text = (result.get("text") or result.get("error") or "(empty)").strip()
-    if len(text) > 1400:
-        text = text[:1360] + f"\n...[truncated; full log: {log_file.name}]"
+    diff_summary = ""
+    if use_worktree and (work_dir / ".git").exists():
+        try:
+            ds = subprocess.run(["git", "diff", "--stat"], cwd=str(work_dir), capture_output=True, text=True, timeout=5)
+            if ds.returncode == 0 and ds.stdout.strip():
+                diff_summary = "\n[worktree diff]\n" + ds.stdout.strip()[-400:]
+        except Exception:
+            pass
 
+    text = (result.get("text") or result.get("error") or "(empty)").strip()
+    if len(text) > 1300:
+        text = text[:1260] + f"\n...[truncated; full log: {log_file.name}]"
+
+    is_decision_gate = xy_ctx.needs_decision(text)
+    reply_kind = "question" if is_decision_gate else "result"
     card = (
         f"[ok={result.get('ok')} | agent={agent} | model={result.get('model')} | session={session_name} | "
         f"title={result.get('unified_title') or '-'} | mode={result.get('session_resolution') or '-'} | "
-        f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}"
+        f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}{diff_summary}"
     )
     mcp_call(url, pat, "room_post", {
         "room": room,
@@ -483,7 +532,7 @@ def execute_dispatch(
         "model": model,
         "from_agent": agent,
         "to_agent": sender,
-        "kind": "result",
+        "kind": reply_kind,
         "reply_to_id": mid,
         "body": card,
     })
@@ -544,7 +593,7 @@ def main() -> int:
     rooms = list(projects.keys())
     node_id = resolve_node_id(args.node_id)
     print(
-        f"[xingyu-relay v2.5] node={node_id} url={args.url} rooms={rooms} "
+        f"[xingyu-relay v2.6] node={node_id} url={args.url} rooms={rooms} "
         f"agents={agents} default_models={default_models} worktree={args.worktree} safe={args.safe}",
         flush=True,
     )

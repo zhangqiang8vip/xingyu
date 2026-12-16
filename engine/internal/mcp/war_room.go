@@ -31,21 +31,23 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	var in struct {
-		Room            string         `json:"room"`
-		Session         string         `json:"session"`
-		SessionTitle    string         `json:"session_title"`
-		NativeSessionID string         `json:"native_session_id"`
-		AutoAttach      bool           `json:"auto_attach"`
-		Model           string         `json:"model"`
-		FromAgent       string         `json:"from_agent"`
-		ToAgent         string         `json:"to_agent"`
-		TargetNode      string         `json:"target_node"`
-		ConfirmStale    bool           `json:"confirm_stale"`
-		Kind            string         `json:"kind"` // handoff | decision | question | status | review | dispatch | result
-		DocumentID      string         `json:"document_id"`
-		Body            string         `json:"body"`
-		ReplyToID       string         `json:"reply_to_id"`
-		Metadata        map[string]any `json:"metadata"`
+		Room                 string         `json:"room"`
+		Session              string         `json:"session"`
+		SessionTitle         string         `json:"session_title"`
+		NativeSessionID      string         `json:"native_session_id"`
+		AutoAttach           bool           `json:"auto_attach"`
+		Model                string         `json:"model"`
+		GitCommit            string         `json:"git_commit"`
+		RejectedAlternatives []string       `json:"rejected_alternatives"`
+		FromAgent            string         `json:"from_agent"`
+		ToAgent              string         `json:"to_agent"`
+		TargetNode           string         `json:"target_node"`
+		ConfirmStale         bool           `json:"confirm_stale"`
+		Kind                 string         `json:"kind"` // handoff | decision | question | status | review | dispatch | result
+		DocumentID           string         `json:"document_id"`
+		Body                 string         `json:"body"`
+		ReplyToID            string         `json:"reply_to_id"`
+		Metadata             map[string]any `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -101,6 +103,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		meta["model"] = mdl
+	}
+	if gc := strings.TrimSpace(in.GitCommit); gc != "" {
+		meta["git_commit"] = gc
+	}
+	if len(in.RejectedAlternatives) > 0 {
+		meta["rejected_alternatives"] = in.RejectedAlternatives
 	}
 	metaJSON, _ := json.Marshal(meta)
 
@@ -738,5 +746,124 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 		"holder_agent": agentName,
 		"expires_at":   expiresAt.Format(time.RFC3339),
 		"leased":       true,
+	}, nil
+}
+
+// WarRoomOverview returns a single compact Human-in-the-Loop snapshot: online PCs, pending [NEED_DECISION]
+// questions, active leases, recent ADR decisions, and knowledge health (including drifted docs).
+func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContext, room string) (map[string]any, error) {
+	if s.appPool == nil {
+		return map[string]any{"online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}}, nil
+	}
+	roomFilter := strings.TrimSpace(room)
+	onlineRelays := make([]map[string]any, 0)
+	pendingDecisions := make([]map[string]any, 0)
+	activeLeases := make([]map[string]any, 0)
+	recentDecisions := make([]map[string]any, 0)
+
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if rows, qerr := tx.Query(ctx, `
+			SELECT node_id, rooms, agents, rooms_meta, worktree_mode, safe_mode, last_seen_at
+			FROM agent_relay_nodes
+			WHERE status = 'online' AND last_seen_at > NOW() - INTERVAL '90 seconds'
+			ORDER BY last_seen_at DESC LIMIT 20
+		`); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var nid string
+				var rms, ags []string
+				var mb []byte
+				var wt, sf bool
+				var seen time.Time
+				if rows.Scan(&nid, &rms, &ags, &mb, &wt, &sf, &seen) == nil {
+					var rm map[string]any
+					_ = json.Unmarshal(mb, &rm)
+					onlineRelays = append(onlineRelays, map[string]any{
+						"node_id": nid, "rooms": rms, "agents": ags, "rooms_meta": rm,
+						"worktree_mode": wt, "safe_mode": sf, "last_seen_at": seen.Format(time.RFC3339),
+					})
+				}
+			}
+			rows.Close()
+		}
+		if rows, qerr := tx.Query(ctx, `
+			SELECT id, room, from_agent, to_agent, body, created_at
+			FROM agent_room_messages
+			WHERE kind = 'question' AND status = 'open'
+			  AND ($1 = '' OR room = $1)
+			ORDER BY created_at DESC LIMIT 20
+		`, roomFilter); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id uuid.UUID
+				var rm, fromA, toA, body string
+				var ts time.Time
+				if rows.Scan(&id, &rm, &fromA, &toA, &body, &ts) == nil {
+					pendingDecisions = append(pendingDecisions, map[string]any{
+						"id": id, "room": rm, "from_agent": fromA, "to_agent": toA,
+						"body": truncateRunes(body, 400), "at": ts.Format(time.RFC3339),
+					})
+				}
+			}
+			rows.Close()
+		}
+		if rows, qerr := tx.Query(ctx, `
+			SELECT room, resource_key, holder_agent, note, expires_at
+			FROM agent_resource_leases
+			WHERE expires_at > NOW() AND ($1 = '' OR room = $1)
+			ORDER BY updated_at DESC LIMIT 30
+		`, roomFilter); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var rm, rk, holder, note string
+				var exp time.Time
+				if rows.Scan(&rm, &rk, &holder, &note, &exp) == nil {
+					activeLeases = append(activeLeases, map[string]any{
+						"room": rm, "resource_key": rk, "holder_agent": holder, "note": note, "expires_at": exp.Format(time.RFC3339),
+					})
+				}
+			}
+			rows.Close()
+		}
+		if rows, qerr := tx.Query(ctx, `
+			SELECT id, room, from_agent, body, metadata, created_at
+			FROM agent_room_messages
+			WHERE kind = 'decision' AND ($1 = '' OR room = $1)
+			ORDER BY created_at DESC LIMIT 10
+		`, roomFilter); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id uuid.UUID
+				var rm, fromA, body string
+				var mb []byte
+				var ts time.Time
+				if rows.Scan(&id, &rm, &fromA, &body, &mb, &ts) == nil {
+					var mm map[string]any
+					_ = json.Unmarshal(mb, &mm)
+					item := map[string]any{"id": id, "room": rm, "from_agent": fromA, "body": truncateRunes(body, 220), "at": ts.Format(time.RFC3339)}
+					if gc, ok := mm["git_commit"].(string); ok && gc != "" {
+						item["git_commit"] = gc
+					}
+					if rej, ok := mm["rejected_alternatives"]; ok && rej != nil {
+						item["rejected_alternatives"] = rej
+					}
+					recentDecisions = append(recentDecisions, item)
+				}
+			}
+			rows.Close()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
+	return map[string]any{
+		"room_filter":       roomFilter,
+		"online_relays":     onlineRelays,
+		"pending_decisions": pendingDecisions,
+		"active_leases":     activeLeases,
+		"recent_decisions":  recentDecisions,
+		"knowledge_health":  health,
 	}, nil
 }
