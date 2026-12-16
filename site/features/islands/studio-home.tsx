@@ -28,19 +28,23 @@ async function loadDesk(demo: boolean, lang: StudioProps["locale"]["lang"]): Pro
   return { spaces, recent, templates: tplRes.slice(0, 3), partial: pages.some(page => page.status === "rejected") };
 }
 
+const DESK_CACHE = new Map<string, Desk>();
+
 export default function Home(props: StudioProps) {
   const { demo, user, locale: { lang, t } } = props;
-  const [data, setData] = useState<Desk>();
+  const cacheKey = `${demo ? "demo" : user.id}:${lang}`;
+  const [data, setData] = useState<Desk | undefined>(() => DESK_CACHE.get(cacheKey));
   const [failed, setFailed] = useState(false);
-  const [time, setTime] = useState<Date>();
+  const [time, setTime] = useState<Date>(() => new Date());
   useEffect(() => {
     let active = true;
     const now = new Date();
     loadDesk(demo, lang).then(result => {
+      DESK_CACHE.set(cacheKey, result);
       if (active) { setTime(now); setData(result); setFailed(false); }
-    }, () => { if (active) setFailed(true); });
+    }, () => { if (active && !DESK_CACHE.has(cacheKey)) setFailed(true); });
     return () => { active = false; };
-  }, [demo, lang]);
+  }, [cacheKey, demo, lang]);
   const hour = time?.getHours() ?? 12;
   const greeting = hour < 6 || hour >= 18 ? t("晚上好", "Good evening") : hour < 12 ? t("早上好", "Good morning") : t("下午好", "Good afternoon");
   const first = data?.recent[0];

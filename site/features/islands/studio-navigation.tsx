@@ -5,6 +5,17 @@ import { Icon, Wordmark, type SymbolName } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
 import { readSample } from "./community/shared";
 
+function prefetchView(view: string) {
+  if (view === "library" || view === "editor" || view === "publish") void import("./writing");
+  else if (view === "settings" || view === "notifications" || view === "team") void import("./community");
+  else if (view === "assets" || view === "ask" || view === "connections") void import("./tools");
+  else if (view === "rooms") void import("./rooms");
+  else if (view === "health") void import("./studio-health");
+  else if (view === "templates") void import("./studio-templates");
+  else if (view === "search") void import("./studio-search");
+  else if (view === "reviews") void import("./studio-reviews");
+}
+
 const items = [
   ["home", "home", "工作台", "Overview"],
   ["library", "folder", "知识空间", "Library"],
@@ -63,6 +74,7 @@ export function Sidebar(props: StudioProps & { close: () => void }) {
   const { demo, view, locale: { t } } = props;
   function link([key, icon, zh, en]: [string, SymbolName, string, string] | (typeof items)[number]) {
     return <a key={key} href={studioUrl(key, demo)} aria-current={view === key ? "page" : undefined}
+      onMouseEnter={() => prefetchView(key)} onFocus={() => prefetchView(key)}
       data-route-transition="none"><Icon name={icon} size={19} />{t(zh,en)}</a>;
   }
   return <aside className="st-sidebar">

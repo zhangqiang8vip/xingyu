@@ -30,6 +30,107 @@ function isMcpPath(pathname: string): boolean {
   return pathname === "/mcp" || pathname === "/mcp/" || pathname === "/mcp/public" || pathname === "/mcp/public/";
 }
 
+function isGoEngineBackend(env: Env): boolean {
+  return ((env as unknown as { XINGYU_BACKEND?: string }).XINGYU_BACKEND || "").toLowerCase() === "go";
+}
+
+function goEngineOrigin(env: Env): string {
+  return ((env as unknown as { GO_ENGINE_URL?: string }).GO_ENGINE_URL || "").replace(/\/+$/, "");
+}
+
+function isGoPublicHtmlPath(pathname: string): boolean {
+  return pathname === "/" || pathname === "/saas" || pathname === "/blog" || pathname.startsWith("/blog/");
+}
+
+function hasSessionCookie(request: Request): boolean {
+  const cookie = request.headers.get("cookie") || "";
+  return cookie.includes("xingyu_session=") || cookie.includes("xingyu_admin=");
+}
+
+function readLangCookie(request: Request): "zh" | "en" {
+  const cookie = request.headers.get("cookie") || "";
+  return /(?:^|;\s*)xingyu-language=en(?:;|$)/.test(cookie) ? "en" : "zh";
+}
+
+async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const origin = goEngineOrigin(env);
+  if (!origin) {
+    return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
+  const targetPath = url.pathname.slice("/api/engine".length) || "/";
+  const targetUrl = `${origin}${targetPath}${url.search}`;
+  const method = request.method.toUpperCase();
+  const isCacheablePublicGet =
+    env.APP_ENV !== "development" &&
+    method === "GET" &&
+    targetPath.startsWith("/public/v1/") &&
+    !request.headers.has("authorization") &&
+    !hasSessionCookie(request);
+
+  const apiCacheKey = isCacheablePublicGet
+    ? new Request(`https://cache.xingyu.internal/api-v1${targetPath}${url.search}`, { method: "GET" })
+    : null;
+
+  if (apiCacheKey) {
+    const hit = await edgeCache.match(apiCacheKey);
+    if (hit) {
+      const h = new Headers(hit.headers);
+      h.set("X-Xingyu-Cache", "HIT");
+      return new Response(hit.body, { status: hit.status, headers: h });
+    }
+  }
+
+  const fwdHeaders = new Headers();
+  for (const h of ["content-type", "accept", "accept-encoding", "cookie", "authorization", "mcp-session-id", "mcp-protocol-version", "mcp-method", "last-event-id"]) {
+    const val = request.headers.get(h);
+    if (val) fwdHeaders.set(h, val);
+  }
+  const hasBody = method !== "GET" && method !== "HEAD";
+  const started = performance.now();
+  try {
+    const upstream = await fetch(targetUrl, {
+      method,
+      headers: fwdHeaders,
+      body: hasBody ? request.body : undefined,
+    });
+    const outHeaders = new Headers();
+    for (const h of ["content-type", "content-encoding", "vary", "etag", "last-modified"]) {
+      const val = upstream.headers.get(h);
+      if (val) outHeaders.set(h, val);
+    }
+    const setCookies = typeof upstream.headers.getSetCookie === "function"
+      ? upstream.headers.getSetCookie()
+      : (upstream.headers.get("set-cookie") ? [upstream.headers.get("set-cookie")!] : []);
+    for (const sc of setCookies) outHeaders.append("Set-Cookie", sc);
+
+    const outCt = upstream.headers.get("content-type") || "";
+    if (outCt.includes("text/event-stream")) {
+      outHeaders.set("Cache-Control", "no-cache, no-transform");
+      outHeaders.set("X-Accel-Buffering", "no");
+      return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+    }
+
+    outHeaders.set("Server-Timing", `engine;dur=${(performance.now() - started).toFixed(1)}`);
+    if (apiCacheKey && upstream.ok && setCookies.length === 0) {
+      outHeaders.set("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=300");
+      outHeaders.set("X-Xingyu-Cache", "MISS");
+      const resp = new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+      const toCache = resp.clone();
+      toCache.headers.set("Cache-Control", "public, max-age=30");
+      ctx.waitUntil(edgeCache.put(apiCacheKey, toCache));
+      return resp;
+    }
+
+    outHeaders.set("Cache-Control", "no-store");
+    return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+  } catch {
+    return Response.json(
+      { error: "无法连接到 Go 引擎服务" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+}
+
 const edgeCache = (caches as CacheStorage & { default: Cache }).default;
 
 function addSecurityHeaders(response: Response, url: URL, publicDocument: boolean, revision: string | null, identityBearing: boolean, htmlDocument: boolean): Response {
@@ -96,51 +197,23 @@ async function readCspReport(request: Request, limit = 8192): Promise<unknown> {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const requestStartedAt = performance.now();
-    await ensureDatabase();
     const url = new URL(request.url);
-    const identityBearing=hasRequestIdentity(request);
-    if (url.pathname === CSP_REPORT_PATH && request.method === "POST") {
-      if (cspModeLabel(env.CSP_MODE) !== "off") {
-        const summary = summarizeCspReport(await readCspReport(request).catch(() => null));
-        if (summary) console.error(JSON.stringify({ event: "csp_violation", at: new Date().toISOString(), ...summary }));
-      }
-      return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
-    }
-    if (url.pathname === "/" && request.method === "POST") {
-      return addSecurityHeaders(new Response(null, {
-        status: 405,
-        headers: { "Allow": "GET, HEAD", "Cache-Control": "no-store" },
-      }), url, false, null, identityBearing, false);
-    }
-    const htmlDocument=isHtmlDocumentRequest(request);
-    const cacheable = env.APP_ENV !== "development" && isPublicDocumentRequest(request, url);
-    const revisionStartedAt=performance.now();
-    const category=cacheable?publicDocumentCategory(url):undefined;
-    const revision=cacheable?await readPublicContentRevision(env.DB,category??undefined):null;
-    const revisionDuration=performance.now()-revisionStartedAt;
-    const cacheKey=cacheable&&revision!==null?publicDocumentCacheKey(url,revision):null;
+    const goMode = isGoEngineBackend(env);
 
-    if (url.pathname === "/_vinext/image") {
-      const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];
-      return handleImageOptimization(request, {
-        fetchAsset: (path) => env.ASSETS.fetch(new Request(new URL(path, request.url))),
-        transformImage: async (body, { width, format, quality }) => {
-          const result = await env.IMAGES.input(body).transform(width > 0 ? { width } : {}).output({ format:normalizeImageOutputFormat(format), quality });
-          return result.response();
-        },
-      }, allowedWidths);
+    // Fast-path 1: Zero-copy streaming proxy for /api/engine/*, /mcp*, /oauth/* (skips D1 ensureDatabase & Vinext router)
+    if (url.pathname === "/api/engine" || url.pathname.startsWith("/api/engine/")) {
+      return handleDirectEngineProxy(request, url, env, ctx);
     }
 
     if (isOAuthPath(url.pathname)) {
-      const goEnv = env as unknown as { GO_ENGINE_URL?: string };
-      // Let GET /oauth/authorize render the Next.js consent UI page
+      const origin = goEngineOrigin(env);
       if (url.pathname !== "/oauth/authorize" || request.method.toUpperCase() !== "GET") {
-        if (!goEnv.GO_ENGINE_URL) {
+        if (!origin) {
           return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
         }
-        const target = `${goEnv.GO_ENGINE_URL.replace(/\/+$/, "")}${url.pathname}${url.search}`;
+        const target = `${origin}${url.pathname}${url.search}`;
         const fwdHeaders = new Headers();
-        for (const h of ["authorization", "content-type", "accept", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
+        for (const h of ["authorization", "content-type", "accept", "accept-encoding", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
           const val = request.headers.get(h);
           if (val) fwdHeaders.set(h, val);
         }
@@ -162,13 +235,13 @@ const worker = {
     }
 
     if (isMcpPath(url.pathname)) {
-      const goEnv = env as unknown as { GO_ENGINE_URL?: string };
-      if (!goEnv.GO_ENGINE_URL) {
+      const origin = goEngineOrigin(env);
+      if (!origin) {
         return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
       }
-      const target = `${goEnv.GO_ENGINE_URL.replace(/\/+$/, "")}${url.pathname}${url.search}`;
+      const target = `${origin}${url.pathname}${url.search}`;
       const fwdHeaders = new Headers();
-      for (const h of ["authorization", "content-type", "accept", "mcp-session-id", "mcp-protocol-version", "mcp-method", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
+      for (const h of ["authorization", "content-type", "accept", "accept-encoding", "mcp-session-id", "mcp-protocol-version", "mcp-method", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
         const val = request.headers.get(h);
         if (val) fwdHeaders.set(h, val);
       }
@@ -187,6 +260,92 @@ const worker = {
         headers: outHeaders,
       });
     }
+
+    if (url.pathname === "/_vinext/image") {
+      const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];
+      return handleImageOptimization(request, {
+        fetchAsset: (path) => env.ASSETS.fetch(new Request(new URL(path, request.url))),
+        transformImage: async (body, { width, format, quality }) => {
+          const result = await env.IMAGES.input(body).transform(width > 0 ? { width } : {}).output({ format:normalizeImageOutputFormat(format), quality });
+          return result.response();
+        },
+      }, allowedWidths);
+    }
+
+    // Fast-path 2: Go-mode public HTML edge cache for /, /saas, /blog/* (skips D1 ensureDatabase & revision query!)
+    const htmlDocument = isHtmlDocumentRequest(request);
+    const goPublicHtmlCacheable =
+      goMode &&
+      env.APP_ENV !== "development" &&
+      htmlDocument &&
+      request.method === "GET" &&
+      isGoPublicHtmlPath(url.pathname) &&
+      !request.headers.has("authorization") &&
+      !hasSessionCookie(request) &&
+      !request.headers.has("RSC") &&
+      !request.headers.has("Next-Router-State-Tree") &&
+      !url.searchParams.has("_rsc");
+
+    if (goPublicHtmlCacheable) {
+      const lang = readLangCookie(request);
+      const goHtmlKeyUrl = new URL(url);
+      goHtmlKeyUrl.searchParams.set("__xy_go_v", `1.${lang}`);
+      const goHtmlKey = new Request(goHtmlKeyUrl, { method: "GET" });
+      const cached = await edgeCache.match(goHtmlKey);
+      if (cached) {
+        const headers = new Headers(cached.headers);
+        applyCsp(headers, env, true);
+        headers.set("X-Xingyu-Cache", "HIT");
+        headers.set("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=600");
+        headers.set("Server-Timing", `edge-cache;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
+        return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
+      }
+      const appResponse = await handler.fetch(request, env, ctx);
+      const response = addSecurityHeaders(appResponse, url, true, "go", false, true);
+      applyCsp(response.headers, env, true);
+      response.headers.set("Server-Timing", `app;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
+      if (response.ok && !response.headers.has("Set-Cookie")) {
+        response.headers.set("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=600");
+        response.headers.delete("CDN-Cache-Control");
+        const toCache = response.clone();
+        toCache.headers.set("Cache-Control", "public, max-age=60");
+        toCache.headers.set("X-Xingyu-Cache", "HIT");
+        ctx.waitUntil(edgeCache.put(goHtmlKey, toCache));
+        response.headers.set("X-Xingyu-Cache", "MISS");
+      }
+      return response;
+    }
+
+    // Fast-path 3: Go-mode /studio* HTML doesn't use D1 at all — skip ensureDatabase()!
+    if (goMode && (url.pathname === "/studio" || url.pathname.startsWith("/studio/"))) {
+      const appResponse = await handler.fetch(request, env, ctx);
+      const response = addSecurityHeaders(appResponse, url, false, null, hasRequestIdentity(request), htmlDocument);
+      applyCsp(response.headers, env, htmlDocument);
+      response.headers.set("Server-Timing", `app;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
+      return response;
+    }
+
+    await ensureDatabase();
+    const identityBearing=hasRequestIdentity(request);
+    if (url.pathname === CSP_REPORT_PATH && request.method === "POST") {
+      if (cspModeLabel(env.CSP_MODE) !== "off") {
+        const summary = summarizeCspReport(await readCspReport(request).catch(() => null));
+        if (summary) console.error(JSON.stringify({ event: "csp_violation", at: new Date().toISOString(), ...summary }));
+      }
+      return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/" && request.method === "POST") {
+      return addSecurityHeaders(new Response(null, {
+        status: 405,
+        headers: { "Allow": "GET, HEAD", "Cache-Control": "no-store" },
+      }), url, false, null, identityBearing, false);
+    }
+    const cacheable = env.APP_ENV !== "development" && isPublicDocumentRequest(request, url);
+    const revisionStartedAt=performance.now();
+    const category=cacheable?publicDocumentCategory(url):undefined;
+    const revision=cacheable?await readPublicContentRevision(env.DB,category??undefined):null;
+    const revisionDuration=performance.now()-revisionStartedAt;
+    const cacheKey=cacheable&&revision!==null?publicDocumentCacheKey(url,revision):null;
 
     // Keep multipart workspace uploads out of Vinext's Server Action request
     // classifier. The shared handler still requires same-origin and membership.

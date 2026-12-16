@@ -69,9 +69,19 @@ export function parseRelayBody(raw: string): ParsedHeader {
   return out;
 }
 
+let activityEndpointSupported: boolean | null = null;
+const ROOM_SNAPSHOT_CACHE = new Map<string, Snapshot>();
+
 async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   const query = room ? "?room=" + encodeURIComponent(room) : "";
-  const overview = await request<Overview>("/api/v1/war-room/overview" + query, { signal });
+  const overviewPromise = request<Overview>("/api/v1/war-room/overview" + query, { signal });
+  const activityPromise = activityEndpointSupported === false
+    ? Promise.resolve<Activity | null>(null)
+    : request<Activity>("/api/v1/war-room/activity" + query, { signal })
+        .then(res => { activityEndpointSupported = true; return res; })
+        .catch(() => { activityEndpointSupported = false; return null; });
+
+  const [overview, directActivity] = await Promise.all([overviewPromise, activityPromise]);
   const discoveredRooms = new Set([
     ...overview.online_relays.flatMap(node => node.rooms ?? []),
     ...overview.active_leases.map(item => item.room),
@@ -80,19 +90,17 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   ].filter(Boolean));
 
   let activity: Activity;
-  try {
-    activity = await request<Activity>("/api/v1/war-room/activity" + query, { signal });
-  } catch {
-    // Graceful fallback when Go engine VPS has not yet rolled out /api/v1/war-room/activity:
-    // read live timeline messages via MCP room_read + merge overview decisions.
+  if (directActivity) {
+    activity = directActivity;
+  } else {
+    // Graceful parallel fallback when Go engine VPS has not yet rolled out /api/v1/war-room/activity
     const targetRooms = room ? [room] : [...discoveredRooms].slice(0, 3);
-    const fetched: Message[] = [];
-    for (const rName of targetRooms) {
+    const settled = await Promise.all(targetRooms.map(async (rName) => {
       try {
-        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 30, full: true });
-        for (const m of res.messages ?? []) {
+        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 20, full: true });
+        return (res.messages ?? []).map((m): Message => {
           const meta = (m.metadata && typeof m.metadata === "object" ? m.metadata : {}) as Record<string, unknown>;
-          fetched.push({
+          return {
             id: String(m.id ?? crypto.randomUUID()),
             room: String(m.room ?? rName),
             kind: String(m.kind ?? "status"),
@@ -108,11 +116,13 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
             model: meta.model ? String(meta.model) : undefined,
             reply_to_id: meta.reply_to_id ? String(meta.reply_to_id) : undefined,
             git_commit: meta.git_commit ? String(meta.git_commit) : undefined,
-          });
-        }
-      } catch { /* ignore individual room fallback errors */ }
-    }
-    // Merge overview decisions as fallback messages if room_read returned nothing
+          };
+        });
+      } catch {
+        return [] as Message[];
+      }
+    }));
+    const fetched = settled.flat();
     if (!fetched.length) {
       for (const q of overview.pending_decisions ?? []) {
         fetched.push({ ...q, kind: "question", status: "open" });
@@ -126,12 +136,14 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   }
 
   const rooms = new Set([...(activity.rooms ?? []), ...discoveredRooms]);
-  return { ...overview, ...activity, room, rooms: [...rooms], updated: new Date() };
+  const snap: Snapshot = { ...overview, ...activity, room, rooms: [...rooms], updated: new Date() };
+  ROOM_SNAPSHOT_CACHE.set(room, snap);
+  return snap;
 }
 
 /** 前台可见时定时刷新并接入 SSE 实时事件流；切换房间或离开后丢弃旧读请求。 */
 export function useRoom(room: string) {
-  const [data, setData] = useState<Snapshot>();
+  const [data, setData] = useState<Snapshot | undefined>(() => ROOM_SNAPSHOT_CACHE.get(room));
   const [failure, setFailure] = useState<{ room: string; reason: string }>();
   const [tick, setTick] = useState(0);
   const [live, setLive] = useState(false);

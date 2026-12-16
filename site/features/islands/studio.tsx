@@ -34,18 +34,57 @@ function Content(props: StudioProps) {
   return <Home {...props} />;
 }
 
-export default function Studio({ demo, language, view, account }: {
+export default function Studio({ demo, language, view: initialView, account }: {
   demo:boolean; language:Language; view:string; account:StudioUser | null;
 }) {
   const locale = useLanguage(language);
   const { t } = locale;
   const user = account ?? { name: t("林屿","Lin Yu"), email:"", role:"admin", id:"demo" };
+  const [view, setView] = useState(initialView);
+  const [navSeq, setNavSeq] = useState(0);
   const props = { user, demo, view, locale };
   const [open,setOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [readDocId, setReadDocId] = useState("");
   const mounted = useSyncExternalStore(subscribe, () => true, () => false);
   const title = viewTitle(view,locale);
+
+  useEffect(() => {
+    setView(initialView);
+  }, [initialView]);
+
+  // Client-side SPA navigation for /studio?... links (0ms view switching, preserves history & back/forward)
+  useEffect(() => {
+    function syncFromLocation() {
+      const sp = new URLSearchParams(window.location.search);
+      setView(sp.get("view") || "home");
+      setNavSeq(n => n + 1);
+      setOpen(false);
+    }
+    function onClick(e: MouseEvent) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const anchor = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+      let nextUrl: URL;
+      try { nextUrl = new URL(anchor.href, window.location.origin); } catch { return; }
+      if (nextUrl.origin !== window.location.origin || nextUrl.pathname !== "/studio") return;
+      const curDemo = new URLSearchParams(window.location.search).get("demo") === "1";
+      const nextDemo = nextUrl.searchParams.get("demo") === "1";
+      if (curDemo !== nextDemo) return;
+      e.preventDefault();
+      if (nextUrl.search !== window.location.search) {
+        window.history.pushState({}, "", nextUrl.pathname + nextUrl.search + nextUrl.hash);
+      }
+      syncFromLocation();
+    }
+    window.addEventListener("popstate", syncFromLocation);
+    document.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("popstate", syncFromLocation);
+      document.removeEventListener("click", onClick);
+    };
+  }, []);
+
   useEffect(() => {
     document.title = title + " · " + t("星屿","Xingyu");
     function handleKey(e: KeyboardEvent) {
@@ -79,7 +118,7 @@ export default function Studio({ demo, language, view, account }: {
     <div className="st-main" inert={open}>
       <Topbar {...props} open={() => setOpen(true)} openCommand={() => setCmdOpen(true)} />
       <main className="st-page" data-view={view}>
-        <Suspense fallback={loading}>{mounted ? <Content {...props} /> : loading}</Suspense>
+        <Suspense fallback={loading}>{mounted ? <Content key={`${view}:${navSeq}`} {...props} /> : loading}</Suspense>
       </main>
     </div>
     {cmdOpen && <CommandPalette demo={demo} locale={locale} close={() => setCmdOpen(false)} onReadDoc={id => setReadDocId(id)} />}

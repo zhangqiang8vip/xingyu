@@ -114,8 +114,18 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer recoverPanic(w, reqID, r.metrics)
 
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	var out http.ResponseWriter = sw
+	var gzw *gzipResponseWriter
+	if shouldGzipRequest(req) {
+		gzw = &gzipResponseWriter{ResponseWriter: sw}
+		out = gzw
+		defer gzw.Close()
+	}
+	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/public/v1/") {
+		out.Header().Set("Cache-Control", "public, max-age=30, stale-while-revalidate=300")
+	}
 	start := time.Now()
-	r.mux.ServeHTTP(sw, req)
+	r.mux.ServeHTTP(out, req)
 	dur := time.Since(start)
 	r.metrics.ObserveHTTP(sw.status, dur)
 	slog.Info("http", "method", req.Method, "path", req.URL.Path, "status", sw.status, "ms", dur.Milliseconds(), "req_id", reqID)

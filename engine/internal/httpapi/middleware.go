@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"bufio"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -170,4 +173,95 @@ func recoverPanic(w http.ResponseWriter, reqID string, metrics *Metrics) {
 		slog.Error("http handler panic recovered", "panic", rec, "req_id", reqID)
 		domain.WriteError(w, reqID, domain.NewError(http.StatusInternalServerError, domain.ErrInternal, "internal server error", nil))
 	}
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gz, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return gz
+	},
+}
+
+// gzipResponseWriter lazily compresses eligible JSON/HTML/text responses using a pooled gzip.Writer,
+// automatically bypassing SSE streams, already-encoded responses, and 204/304 empty bodies.
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	bypass      bool
+}
+
+func (g *gzipResponseWriter) decide(status int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	h := g.ResponseWriter.Header()
+	ct := strings.ToLower(h.Get("Content-Type"))
+	if status == http.StatusNoContent || status == http.StatusNotModified ||
+		h.Get("Content-Encoding") != "" ||
+		strings.Contains(ct, "text/event-stream") ||
+		strings.HasPrefix(ct, "image/") ||
+		strings.HasPrefix(ct, "video/") ||
+		strings.HasPrefix(ct, "audio/") {
+		g.bypass = true
+		g.ResponseWriter.WriteHeader(status)
+		return
+	}
+	h.Del("Content-Length")
+	h.Set("Content-Encoding", "gzip")
+	h.Add("Vary", "Accept-Encoding")
+	g.ResponseWriter.WriteHeader(status)
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(g.ResponseWriter)
+	g.gz = gz
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	g.decide(code)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		if g.ResponseWriter.Header().Get("Content-Type") == "" {
+			g.ResponseWriter.Header().Set("Content-Type", http.DetectContentType(b))
+		}
+		g.decide(http.StatusOK)
+	}
+	if g.bypass || g.gz == nil {
+		return g.ResponseWriter.Write(b)
+	}
+	return g.gz.Write(b)
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
+func shouldGzipRequest(req *http.Request) bool {
+	if req.Method == http.MethodHead || req.Header.Get("Upgrade") != "" {
+		return false
+	}
+	if !strings.Contains(req.Header.Get("Accept-Encoding"), "gzip") {
+		return false
+	}
+	if strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/event-stream") ||
+		strings.HasSuffix(req.URL.Path, "/events") {
+		return false
+	}
+	return true
 }

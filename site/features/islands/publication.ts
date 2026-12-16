@@ -55,25 +55,31 @@ function illustration(post: Snapshot) {
   return extractFirstImage(post.snapshot_markdown || post.fallback_markdown || "");
 }
 
+const BLOG_MEM_CACHE = new Map<string, { value: Publication; exp: number }>();
+const BLOG_CACHE_TTL_MS = 30_000;
+
 /** 只传递该站公开列表的展示字段。空站、站点不存在和服务异常分别处理。 */
 export async function loadBlog(base: string, handle: string): Promise<BlogResult> {
   if (!handle || /^\.{1,2}$|[/\\]/.test(handle)) return "missing";
+  const cacheKey = `${base}::${handle.toLowerCase()}`;
+  const hit = BLOG_MEM_CACHE.get(cacheKey);
+  if (hit && hit.exp > Date.now()) return hit.value;
   try {
     const response = await fetch(base + publicPath(handle) + "/posts", {
-      cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(6000),
+      cache: "no-store", headers: { Accept: "application/json", "Accept-Encoding": "gzip" }, signal: AbortSignal.timeout(6000),
     });
     if (response.status === 404) return "missing";
     if (!response.ok) return "unavailable";
     const { site, posts }: { site: Site; posts: Snapshot[] | null } = await response.json();
     if (site.status !== "active" || !site.handle || ![site.handle, site.custom_domain].includes(handle.toLowerCase())) return "missing";
     if (posts !== null && !Array.isArray(posts)) return "unavailable";
-    return {
+    const pub: Publication = {
       handle: site.handle,
       title: site.title || site.handle,
       subtitle: site.subtitle,
       cover: "coast",
       sample: false,
-      posts: (posts ?? []).filter(post => post.visibility === "public").map((post, index) => ({
+      posts: (posts ?? []).filter(post => post.visibility === "public").map((post) => ({
         slug: post.slug,
         title: post.title,
         summary: post.summary,
@@ -83,8 +89,10 @@ export async function loadBlog(base: string, handle: string): Promise<BlogResult
         image: illustration(post),
       })),
     };
+    BLOG_MEM_CACHE.set(cacheKey, { value: pub, exp: Date.now() + BLOG_CACHE_TTL_MS });
+    return pub;
   } catch {
-    return "unavailable";
+    return hit?.value ?? "unavailable";
   }
 }
 
