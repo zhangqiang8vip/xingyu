@@ -1,0 +1,173 @@
+package httpapi
+
+import (
+	"bufio"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+// Metrics provides lock-free Prometheus exposition metrics without external bloat.
+type Metrics struct {
+	HTTPRequestsTotal   atomic.Int64
+	HTTPRequests2xx     atomic.Int64
+	HTTPRequests4xx     atomic.Int64
+	HTTPRequests5xx     atomic.Int64
+	HTTPDurationMsSum   atomic.Int64
+	HTTPDurationLe10ms  atomic.Int64
+	HTTPDurationLe50ms  atomic.Int64
+	HTTPDurationLe250ms atomic.Int64
+	HTTPDurationLe1000  atomic.Int64
+	HTTPDurationGt1000  atomic.Int64
+	MCPRequestsTotal    atomic.Int64
+	RAGSearchesTotal    atomic.Int64
+	ActiveSSEStreams    atomic.Int64
+	ActiveWSSessions    atomic.Int64
+	PanicsRecovered     atomic.Int64
+	startedAt           time.Time
+}
+
+func NewMetrics() *Metrics {
+	return &Metrics{startedAt: time.Now()}
+}
+
+func (m *Metrics) ObserveHTTP(status int, d time.Duration) {
+	m.HTTPRequestsTotal.Add(1)
+	switch {
+	case status >= 200 && status < 400:
+		m.HTTPRequests2xx.Add(1)
+	case status >= 400 && status < 500:
+		m.HTTPRequests4xx.Add(1)
+	default:
+		m.HTTPRequests5xx.Add(1)
+	}
+	ms := d.Milliseconds()
+	m.HTTPDurationMsSum.Add(ms)
+	switch {
+	case ms <= 10:
+		m.HTTPDurationLe10ms.Add(1)
+	case ms <= 50:
+		m.HTTPDurationLe50ms.Add(1)
+	case ms <= 250:
+		m.HTTPDurationLe250ms.Add(1)
+	case ms <= 1000:
+		m.HTTPDurationLe1000.Add(1)
+	default:
+		m.HTTPDurationGt1000.Add(1)
+	}
+}
+
+func (m *Metrics) RenderPrometheus(appPool *db.Pool) string {
+	var b strings.Builder
+	b.WriteString("# HELP xingyu_up Engine liveness indicator\n# TYPE xingyu_up gauge\nxingyu_up 1\n")
+	fmt.Fprintf(&b, "# HELP xingyu_uptime_seconds Process uptime in seconds\n# TYPE xingyu_uptime_seconds gauge\nxingyu_uptime_seconds %.2f\n", time.Since(m.startedAt).Seconds())
+	fmt.Fprintf(&b, "# HELP xingyu_goroutines Number of active goroutines\n# TYPE xingyu_goroutines gauge\nxingyu_goroutines %d\n", runtime.NumGoroutine())
+
+	b.WriteString("# HELP xingyu_http_requests_total Total HTTP requests by status class\n# TYPE xingyu_http_requests_total counter\n")
+	fmt.Fprintf(&b, "xingyu_http_requests_total{class=\"2xx\"} %d\n", m.HTTPRequests2xx.Load())
+	fmt.Fprintf(&b, "xingyu_http_requests_total{class=\"4xx\"} %d\n", m.HTTPRequests4xx.Load())
+	fmt.Fprintf(&b, "xingyu_http_requests_total{class=\"5xx\"} %d\n", m.HTTPRequests5xx.Load())
+
+	le10 := m.HTTPDurationLe10ms.Load()
+	le50 := le10 + m.HTTPDurationLe50ms.Load()
+	le250 := le50 + m.HTTPDurationLe250ms.Load()
+	le1000 := le250 + m.HTTPDurationLe1000.Load()
+	inf := le1000 + m.HTTPDurationGt1000.Load()
+	b.WriteString("# HELP xingyu_http_request_duration_ms HTTP request latency histogram in ms\n# TYPE xingyu_http_request_duration_ms histogram\n")
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_bucket{le=\"10\"} %d\n", le10)
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_bucket{le=\"50\"} %d\n", le50)
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_bucket{le=\"250\"} %d\n", le250)
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_bucket{le=\"1000\"} %d\n", le1000)
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_bucket{le=\"+Inf\"} %d\n", inf)
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_sum %d\n", m.HTTPDurationMsSum.Load())
+	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_count %d\n", inf)
+
+	fmt.Fprintf(&b, "# HELP xingyu_mcp_requests_total Total MCP JSON-RPC requests\n# TYPE xingyu_mcp_requests_total counter\nxingyu_mcp_requests_total %d\n", m.MCPRequestsTotal.Load())
+	fmt.Fprintf(&b, "# HELP xingyu_rag_searches_total Total RAG hybrid/BM25 searches\n# TYPE xingyu_rag_searches_total counter\nxingyu_rag_searches_total %d\n", m.RAGSearchesTotal.Load())
+	fmt.Fprintf(&b, "# HELP xingyu_active_sse_streams Active SSE event streams\n# TYPE xingyu_active_sse_streams gauge\nxingyu_active_sse_streams %d\n", m.ActiveSSEStreams.Load())
+	fmt.Fprintf(&b, "# HELP xingyu_active_ws_sessions Active WebSocket CRDT connections\n# TYPE xingyu_active_ws_sessions gauge\nxingyu_active_ws_sessions %d\n", m.ActiveWSSessions.Load())
+	fmt.Fprintf(&b, "# HELP xingyu_panics_recovered_total Recovered HTTP handler panics\n# TYPE xingyu_panics_recovered_total counter\nxingyu_panics_recovered_total %d\n", m.PanicsRecovered.Load())
+
+	if appPool != nil {
+		st := appPool.Stat()
+		fmt.Fprintf(&b, "# HELP xingyu_db_pool_acquired_conns Acquired connections in app pool\n# TYPE xingyu_db_pool_acquired_conns gauge\nxingyu_db_pool_acquired_conns %d\n", st.AcquiredConns())
+		fmt.Fprintf(&b, "# HELP xingyu_db_pool_idle_conns Idle connections in app pool\n# TYPE xingyu_db_pool_idle_conns gauge\nxingyu_db_pool_idle_conns %d\n", st.IdleConns())
+		fmt.Fprintf(&b, "# HELP xingyu_db_pool_total_conns Total connections in app pool\n# TYPE xingyu_db_pool_total_conns gauge\nxingyu_db_pool_total_conns %d\n", st.TotalConns())
+	}
+	return b.String()
+}
+
+// statusWriter captures HTTP status code while preserving http.Flusher and http.Hijacker for SSE & WebSocket.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sw *statusWriter) WriteHeader(code int) {
+	sw.status = code
+	sw.ResponseWriter.WriteHeader(code)
+}
+
+func (sw *statusWriter) Flush() {
+	if f, ok := sw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (sw *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := sw.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, fmt.Errorf("hijacker not supported")
+}
+
+// applyCORS sets strict, frontend-ready CORS headers and handles OPTIONS preflight.
+func (r *Router) applyCORS(w http.ResponseWriter, req *http.Request) bool {
+	origin := req.Header.Get("Origin")
+	if origin != "" && r.isOriginAllowed(origin) {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, Mcp-Method, MCP-Protocol-Version, Idempotency-Key")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Max-Age", "600")
+	}
+	if req.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	return false
+}
+
+func (r *Router) isOriginAllowed(origin string) bool {
+	for _, allowed := range r.svc.CORSAllowedOrigins {
+		if allowed == "*" || strings.EqualFold(strings.TrimRight(allowed, "/"), strings.TrimRight(origin, "/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func applySecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+}
+
+func recoverPanic(w http.ResponseWriter, reqID string, metrics *Metrics) {
+	if rec := recover(); rec != nil {
+		metrics.PanicsRecovered.Add(1)
+		slog.Error("http handler panic recovered", "panic", rec, "req_id", reqID)
+		domain.WriteError(w, reqID, domain.NewError(http.StatusInternalServerError, domain.ErrInternal, "internal server error", nil))
+	}
+}

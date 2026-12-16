@@ -1,0 +1,138 @@
+package rag
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/xingyu/engine/internal/components"
+	"github.com/xingyu/engine/internal/security"
+)
+
+// Chunk is a structured, heading-aware, XCDP-extracted retrieval unit.
+type Chunk struct {
+	Index          int
+	BlockID        string
+	ASTPath        string
+	StartLine      int
+	EndLine        int
+	RawContent     string
+	ContextualText string
+	SearchTokens   string
+	TitleText      string
+	ContentSHA256  string
+}
+
+const targetChunkRunes = 650
+
+// ChunkDocument slices Markdown + XCDP blocks without splitting code fences, tables, or XCDP blocks.
+// L1/L2/L3 blocks are extracted into clean natural language (never executing JS).
+func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown string) []Chunk {
+	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+
+	// Pre-extract XCDP blocks indexed by start line
+	extracted, _ := catalog.ParseAndValidate(markdown)
+	blockByStart := make(map[int]components.ExtractedBlock, len(extracted))
+	for _, b := range extracted {
+		blockByStart[b.StartLine] = b
+	}
+
+	var chunks []Chunk
+	var headingStack []string
+	var curBuf strings.Builder
+	curStart := 1
+	inCode := false
+
+	emit := func(endLine int, blockID string, content string) {
+		content = strings.TrimSpace(content)
+		if content == "" {
+			return
+		}
+		astPath := strings.Join(headingStack, " > ")
+		prefix := fmt.Sprintf("[文档: %s", docTitle)
+		if spacePath != "" {
+			prefix += " | 空间: " + spacePath
+		}
+		if astPath != "" {
+			prefix += " | 章节: " + astPath
+		}
+		prefix += "]\n"
+		ctxText := prefix + content
+		chunks = append(chunks, Chunk{
+			Index:          len(chunks),
+			BlockID:        blockID,
+			ASTPath:        astPath,
+			StartLine:      curStart,
+			EndLine:        max(curStart, endLine),
+			RawContent:     content,
+			ContextualText: ctxText,
+			SearchTokens:   TokenizeForSearch(ctxText),
+			TitleText:      docTitle + " " + astPath,
+			ContentSHA256:  security.SHA256Hex(ctxText),
+		})
+	}
+
+	for i := 0; i < len(lines); i++ {
+		lineNum := i + 1
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+
+		// If this line starts an XCDP block, flush current prose and emit the block's semantic chunk
+		if blk, ok := blockByStart[lineNum]; ok && !inCode {
+			if curBuf.Len() > 0 {
+				emit(lineNum-1, "", curBuf.String())
+				curBuf.Reset()
+			}
+			curStart = blk.StartLine
+			emit(blk.EndLine, blk.BlockID, blk.SemanticText)
+			i = blk.EndLine - 1 // jump past closing fence
+			curStart = blk.EndLine + 1
+			continue
+		}
+
+		if strings.HasPrefix(trimmed, "```") {
+			inCode = !inCode
+		}
+
+		// Heading boundary outside code fence
+		if !inCode && strings.HasPrefix(trimmed, "#") {
+			lvl := 0
+			for lvl < len(trimmed) && trimmed[lvl] == '#' {
+				lvl++
+			}
+			if lvl >= 1 && lvl <= 4 && lvl < len(trimmed) && trimmed[lvl] == ' ' {
+				if curBuf.Len() > 0 {
+					emit(lineNum-1, "", curBuf.String())
+					curBuf.Reset()
+				}
+				hTitle := strings.TrimSpace(trimmed[lvl+1:])
+				if len(headingStack) >= lvl {
+					headingStack = headingStack[:lvl-1]
+				}
+				headingStack = append(headingStack, hTitle)
+				curStart = lineNum
+			}
+		}
+
+		if curBuf.Len() == 0 {
+			curStart = lineNum
+		}
+		curBuf.WriteString(line)
+		curBuf.WriteByte('\n')
+
+		// Flush on paragraph break when exceeding target size (never mid-code-fence)
+		if !inCode && trimmed == "" && len([]rune(curBuf.String())) >= targetChunkRunes {
+			emit(lineNum, "", curBuf.String())
+			curBuf.Reset()
+			curStart = lineNum + 1
+		}
+	}
+
+	if curBuf.Len() > 0 {
+		emit(len(lines), "", curBuf.String())
+	}
+	if len(chunks) == 0 && strings.TrimSpace(docTitle) != "" {
+		curStart = 1
+		emit(1, "", docTitle)
+	}
+	return chunks
+}

@@ -8,7 +8,27 @@ import { getSpacePath } from "./spaces";
 import { spacePathSql } from "./space-path-sql";
 import { CONTENT_LIMITS, DEFAULT_ABOUT_PAGE, DEFAULT_CONNECT_PAGE, DEFAULT_SITE_SETTINGS } from "@/domain/site/config";
 import { adminReaderSqlFilter, type AdminReaderContext } from "@/domain/reader/admin-reader-context";
+import { cookies } from "next/headers";
 import { createPublicReadSession, type PublicReadSession } from "./read-session";
+import {
+  goGetAdminStats,
+  goGetCategories,
+  goGetContentPage,
+  goGetPublicPost,
+  goGetSiteSettings,
+  goListAdminDocuments,
+  goListAllPublicPosts,
+  isGoEngineEnabled,
+} from "./go-engine";
+
+async function currentGoCookie(): Promise<string> {
+  try {
+    const token = (await cookies()).get("xingyu_session")?.value;
+    return token ? `xingyu_session=${token}` : "";
+  } catch {
+    return "";
+  }
+}
 
 export type PostFilters = {
   page?: number;
@@ -19,6 +39,26 @@ export type PostFilters = {
 };
 
 export async function listPosts(filters: PostFilters = {}) {
+  if (isGoEngineEnabled()) {
+    const page = Math.max(1, filters.page ?? 1);
+    const pageSize = Math.min(CONTENT_LIMITS.apiMaximum, Math.max(1, filters.pageSize ?? CONTENT_LIMITS.searchResults));
+    let all = await goListAllPublicPosts();
+    if (filters.category && filters.category !== "all") {
+      all = all.filter((p) => p.categorySlug === filters.category || p.categoryName === filters.category);
+    }
+    if (filters.query) {
+      const q = filters.query.trim().toLowerCase();
+      all = all.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.excerpt.toLowerCase().includes(q) ||
+          p.slug.toLowerCase().includes(q),
+      );
+    }
+    const total = all.length;
+    const rows = all.slice((page - 1) * pageSize, page * pageSize);
+    return { rows, total, page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)) };
+  }
   await ensureDatabase();
   const db = getDb();
   const page = Math.max(1, filters.page ?? 1);
@@ -55,12 +95,23 @@ export async function listPosts(filters: PostFilters = {}) {
 }
 
 export const getCategories = cache(async function getCategories() {
+  if (isGoEngineEnabled()) {
+    return goGetCategories();
+  }
   await ensureDatabase();
   return getDb().select({ id: categories.id, name: categories.name, slug: categories.slug, color: categories.color })
     .from(categories).where(eq(categories.workspaceId,1)).orderBy(categories.id);
 });
 
 export async function listHomePosts(category = "all", requestedLimit: number = CONTENT_LIMITS.homeDefault) {
+  if (isGoEngineEnabled()) {
+    const limit = Math.min(CONTENT_LIMITS.homeMaximum, Math.max(1, requestedLimit));
+    let all = await goListAllPublicPosts();
+    if (category !== "all") {
+      all = all.filter((p) => p.categorySlug === category || p.categoryName === category);
+    }
+    return all.slice(0, limit);
+  }
   await ensureDatabase();
   const limit = Math.min(CONTENT_LIMITS.homeMaximum, Math.max(1, requestedLimit));
   const conditions = [eq(posts.workspaceId,1),eq(posts.status, "published"),isNull(posts.spaceId)];
@@ -77,12 +128,18 @@ export async function listHomePosts(category = "all", requestedLimit: number = C
 }
 
 export const getSiteSettings = cache(async function getSiteSettings() {
+  if (isGoEngineEnabled()) {
+    return goGetSiteSettings();
+  }
   await ensureDatabase();
   const rows = await getDb().select().from(siteSettings).where(eq(siteSettings.id, 1)).limit(1);
   return rows[0] ?? { ...DEFAULT_SITE_SETTINGS, updatedAt: new Date(0).toISOString() };
 });
 
 export async function getContentPage(slug: string) {
+  if (isGoEngineEnabled()) {
+    return goGetContentPage(slug);
+  }
   await ensureDatabase();
   const rows = await getDb().select().from(contentPages).where(eq(contentPages.slug, slug)).limit(1);
   const fallback = slug === "about" ? DEFAULT_ABOUT_PAGE : slug === "connect" ? DEFAULT_CONNECT_PAGE : null;
@@ -90,6 +147,9 @@ export async function getContentPage(slug: string) {
 }
 
 export async function getAdminStats() {
+  if (isGoEngineEnabled()) {
+    return goGetAdminStats(await currentGoCookie());
+  }
   await ensureDatabase();
   const rows = await getDb().select({
     total: sql<number>`sum(case when ${posts.spaceId} is null then 1 else 0 end)`,
@@ -109,6 +169,20 @@ export async function getAdminStats() {
 }
 
 export async function getAdminPost(postId: number) {
+  if (isGoEngineEnabled()) {
+    const all = await goListAdminDocuments(await currentGoCookie());
+    const found = all.find((p) => p.id === postId);
+    if (!found) return null;
+    return {
+      ...found,
+      workspaceId: 1,
+      authorId: 1,
+      createdBy: 1,
+      sortOrder: 0,
+      createdAt: found.publishedAt || found.updatedAt,
+      spacePath: found.spacePath || "",
+    };
+  }
   await ensureDatabase();
   const rows = await getDb().select().from(posts).where(and(eq(posts.id, postId),eq(posts.workspaceId,1))).limit(1);
   if (!rows[0]) return null;
@@ -179,15 +253,24 @@ async function readPublicPostById(session: PublicReadSession, id: number) {
 }
 
 export async function getPostBySlug(slug: string, session?: PublicReadSession) {
+  if (isGoEngineEnabled()) {
+    return goGetPublicPost(slug);
+  }
   return readPublicPostBySlug(await getPublicReadSession(session), slug);
 }
 
 export async function getPostByPublicId(publicId: string, session?: PublicReadSession) {
+  if (isGoEngineEnabled()) {
+    return goGetPublicPost(publicId);
+  }
   return readPublicPostByPublicId(await getPublicReadSession(session), publicId);
 }
 
 /** Resolves current slugs, historical slugs, and bare public IDs for legacy links. */
 export async function resolvePublicPost(identifier: string, session?: PublicReadSession) {
+  if (isGoEngineEnabled()) {
+    return goGetPublicPost(identifier);
+  }
   const reader = await getPublicReadSession(session);
   const direct = await readPublicPostByPublicId(reader, identifier)
     ?? await readPublicPostBySlug(reader, identifier);
@@ -325,6 +408,23 @@ async function getAdjacentPublishedPost(
   direction: "older" | "newer",
   session?: PublicReadSession,
 ) {
+  if (isGoEngineEnabled()) {
+    const all = await goListAllPublicPosts();
+    const idx = all.findIndex((p) => p.id === id);
+    if (idx < 0) return null;
+    const neighbor = direction === "older" ? all[idx + 1] : all[idx - 1];
+    if (!neighbor) return null;
+    return {
+      id: neighbor.id,
+      publicId: neighbor.publicId,
+      title: neighbor.title,
+      slug: neighbor.slug,
+      excerpt: neighbor.excerpt,
+      publishedAt: neighbor.publishedAt,
+      categoryName: neighbor.categoryName,
+      categoryColor: neighbor.categoryColor,
+    };
+  }
   if (!publishedAt) return null;
   const reader = await getPublicReadSession(session);
   const older = direction === "older";
@@ -374,10 +474,54 @@ type CursorFilters = {
 };
 
 export async function listArchivePosts(filters: CursorFilters = {}) {
+  if (isGoEngineEnabled()) {
+    const limit = Math.min(CONTENT_LIMITS.apiMaximum, Math.max(1, filters.limit ?? CONTENT_LIMITS.archiveBatch));
+    let all = await goListAllPublicPosts();
+    if (filters.category && filters.category !== "all") {
+      all = all.filter((p) => p.categorySlug === filters.category || p.categoryName === filters.category);
+    }
+    const q = filters.query?.trim().toLowerCase() ?? "";
+    if (q) {
+      all = all.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.excerpt.toLowerCase().includes(q) ||
+          p.slug.toLowerCase().includes(q) ||
+          p.content.toLowerCase().includes(q),
+      );
+    }
+    const offset = filters.cursor ? Math.max(0, Number(filters.cursor) || 0) : 0;
+    const rows = all.slice(offset, offset + limit);
+    const hasMore = offset + limit < all.length;
+    return { rows, hasMore, nextCursor: hasMore ? String(offset + limit) : null };
+  }
   return listPostsByCursor({ ...filters, status: "published", sort: "published" });
 }
 
 export async function listAdminPosts(filters: CursorFilters = {}) {
+  if (isGoEngineEnabled()) {
+    const limit = Math.min(CONTENT_LIMITS.apiMaximum, Math.max(1, filters.limit ?? CONTENT_LIMITS.adminBatch));
+    let all = await goListAdminDocuments(await currentGoCookie());
+    if (filters.space === "public") all = all.filter((p) => p.spaceId === null);
+    if (filters.space === "private") all = all.filter((p) => p.spaceId !== null);
+    if (typeof filters.space === "number") all = all.filter((p) => p.spaceId === filters.space);
+    if (filters.category && filters.category !== "all") {
+      all = all.filter((p) => p.categorySlug === filters.category || p.categoryName === filters.category);
+    }
+    const q = filters.query?.trim().toLowerCase() ?? "";
+    if (q) {
+      all = all.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.excerpt.toLowerCase().includes(q) ||
+          p.slug.toLowerCase().includes(q),
+      );
+    }
+    const offset = filters.cursor ? Math.max(0, Number(filters.cursor) || 0) : 0;
+    const rows = all.slice(offset, offset + limit);
+    const hasMore = offset + limit < all.length;
+    return { rows, hasMore, nextCursor: hasMore ? String(offset + limit) : null };
+  }
   return listPostsByCursor({ ...filters, sort: "updated" });
 }
 

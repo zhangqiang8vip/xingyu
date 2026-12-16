@@ -36,6 +36,8 @@ export function isPublicDocumentRequest(request:Request,url:URL):boolean{
   if(hasRequestIdentity(request))return false;
   if(request.headers.has("Range")||request.headers.has("RSC"))return false;
   if(request.headers.has("Next-Router-State-Tree")||url.searchParams.has("_rsc"))return false;
+  // 独立博客与展示页采用 Go 发布快照，D1 的修订号无法感知撤稿。
+  if(/^\/(blog|saas|studio)(\/|$)/.test(url.pathname))return false;
   if(url.pathname.startsWith("/admin")||url.pathname.startsWith("/api")||url.pathname.startsWith("/oauth")||url.pathname.startsWith("/.well-known")||url.pathname.startsWith("/preview"))return false;
   if(url.searchParams.has("adminPreview"))return false;
   if(publicDocumentCategory(url)===null)return false;

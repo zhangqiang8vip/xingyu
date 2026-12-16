@@ -20,6 +20,9 @@ export default defineConfig(async ({ command, mode }) => {
       APP_ENV: appEnvironment,
       DB_SCHEMA_MODE: "migration-only",
       INSTANCE_ID: appEnvironment === "development" ? "development:local" : "production:local-preview",
+      XINGYU_BACKEND: process.env.XINGYU_BACKEND || "go",
+      GO_ENGINE_URL: process.env.GO_ENGINE_URL || "http://127.0.0.1:8080",
+      GO_ENGINE_HANDLE: process.env.GO_ENGINE_HANDLE || "xingyu",
     },
     d1_databases: d1
       ? [

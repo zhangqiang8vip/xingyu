@@ -12,3 +12,16 @@
 Thumbs.db
 *.log
 
+
+# Production data exports & secrets (never commit)
+engine/scripts/d1-export.json
+engine/scripts/d1-export.sql
+engine/deploy/.env.prod
+
+# XINGYU local multi-agent relay worktrees & logs
+.xingyu-worktrees/
+.xingyu-relay-logs/
+
+# Local machine agent rule files
+AGENTS.md
+GEMINI.md

@@ -6,6 +6,7 @@ import { mcpActivity, oauthAccessTokens, oauthClients, oauthConsents, oauthConne
 import { parseRedirectUris, parseScopeList, revokeConsent } from "./oauth";
 import { setConnectionNickname } from "./oauth-connection-registry";
 import { sessionLabel } from "@/worker/oauth/account-subject";
+import { isGoEngineEnabled } from "./go-engine";
 
 export type McpSession = {
   subject: string;
@@ -35,6 +36,9 @@ export type McpConnection = {
 export { sessionLabel };
 
 export async function listMcpConnections(): Promise<McpConnection[]> {
+  if (isGoEngineEnabled()) {
+    return [];
+  }
   await ensureDatabase();
   const now = Math.floor(Date.now() / 1000);
   const [legacyActivity] = await getDb().select({

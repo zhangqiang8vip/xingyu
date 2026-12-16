@@ -4,10 +4,23 @@ import {
   trackPostViewRequest,
   VIEWS_IDENTITY_SECRET_FALLBACK,
 } from "@/db/view-tracking";
+import { goEngineBaseUrl, isGoEngineEnabled } from "@/db/go-engine";
 
 export async function POST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const noStore = { "Cache-Control": "no-store" };
+  if (isGoEngineEnabled()) {
+    try {
+      const res = await fetch(`${goEngineBaseUrl()}/public/v1/views/${encodeURIComponent(slug)}`, {
+        method: "POST",
+      });
+      if (!res.ok) return Response.json({ counted: false }, { status: res.status, headers: noStore });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return Response.json({ counted: true, ...data }, { headers: noStore });
+    } catch {
+      return Response.json({ counted: false }, { status: 503, headers: noStore });
+    }
+  }
   const configuredSecret = env.VIEWS_IDENTITY_SECRET?.trim();
   if (env.APP_ENV === "production" && !configuredSecret) {
     return Response.json({ counted: false }, { status: 503, headers: noStore });

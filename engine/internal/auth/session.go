@@ -1,0 +1,189 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/security"
+)
+
+type LoginResult struct {
+	SessionToken string    `json:"session_token"`
+	CSRFToken    string    `json:"csrf_token"`
+	PrincipalID  uuid.UUID `json:"principal_id"`
+	TenantID     uuid.UUID `json:"tenant_id"`
+	Email        string    `json:"email"`
+	Handle       string    `json:"handle"`
+	DisplayName  string    `json:"display_name"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// LoginPassword authenticates a human user with Argon2id and creates a revocable auth_sessions record.
+func (s *Service) LoginPassword(ctx context.Context, email, password, userAgent, ip string) (*LoginResult, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || password == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email and password are required", nil)
+	}
+	var principalID, tenantID uuid.UUID
+	var handle, displayName, secretHash, status string
+	err := s.adminPool.QueryRow(ctx, `
+		SELECT p.id,
+		       COALESCE(c.tenant_id, (SELECT g.tenant_id FROM acl_grants g WHERE g.subject_id = p.id AND g.grant_status = 'active' ORDER BY g.created_at ASC LIMIT 1)),
+		       COALESCE(p.handle, ''), p.display_name, c.secret_hash, p.status
+		FROM principals p
+		JOIN principal_credentials c ON c.principal_id = p.id
+		WHERE p.email = $1 AND c.credential_type = 'password' AND c.revoked_at IS NULL
+		LIMIT 1
+	`, email).Scan(&principalID, &tenantID, &handle, &displayName, &secretHash, &status)
+	if errors.Is(err, pgx.ErrNoRows) || !security.VerifyPassword(password, secretHash) {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "invalid email or password", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != "active" {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "account is disabled", nil)
+	}
+
+	rawSess := "xy_sess_" + domain.RandomHex(24)
+	csrf := domain.RandomHex(16)
+	exp := time.Now().UTC().Add(7 * 24 * time.Hour)
+	_, err = s.adminPool.Exec(ctx, `
+		INSERT INTO auth_sessions (id, principal_id, tenant_id, session_hash, csrf_token_hash, user_agent, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`, domain.NewID(), principalID, tenantID, security.SHA256Hex(rawSess), security.SHA256Hex(csrf), userAgent, exp)
+	if err != nil {
+		return nil, err
+	}
+	return &LoginResult{
+		SessionToken: rawSess,
+		CSRFToken:    csrf,
+		PrincipalID:  principalID,
+		TenantID:     tenantID,
+		Email:        email,
+		Handle:       handle,
+		DisplayName:  displayName,
+		ExpiresAt:    exp,
+	}, nil
+}
+
+// AuthenticateSession validates a session token (Bearer or Cookie) and returns PrincipalContext.
+func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) (*domain.PrincipalContext, error) {
+	var principalID, tenantID uuid.UUID
+	var status string
+	var authEpoch int64
+	err := s.adminPool.QueryRow(ctx, `
+		SELECT s.principal_id, s.tenant_id, p.status, p.authorization_epoch
+		FROM auth_sessions s
+		JOIN principals p ON p.id = s.principal_id
+		WHERE s.session_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()
+	`, security.SHA256Hex(sessionToken)).Scan(&principalID, &tenantID, &status, &authEpoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "session invalid or expired", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != "active" {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "account is disabled", nil)
+	}
+	_, _ = s.adminPool.Exec(ctx, `UPDATE auth_sessions SET last_seen_at = NOW() WHERE session_hash = $1`, security.SHA256Hex(sessionToken))
+	return &domain.PrincipalContext{
+		TenantID:     tenantID,
+		ActorID:      principalID,
+		ActorType:    "user",
+		ToolProfiles: []string{"reader", "writer", "publisher", "admin"},
+		Scopes: map[string]bool{
+			"knowledge:read":      true,
+			"knowledge:write":     true,
+			"publication:publish": true,
+			"admin:manage":        true,
+		},
+	}, nil
+}
+
+// LogoutSession revokes a human session token.
+func (s *Service) LogoutSession(ctx context.Context, sessionToken string) error {
+	_, err := s.adminPool.Exec(ctx, `
+		UPDATE auth_sessions SET revoked_at = NOW() WHERE session_hash = $1 AND revoked_at IS NULL
+	`, security.SHA256Hex(sessionToken))
+	return err
+}
+
+type PATSummary struct {
+	ID           uuid.UUID  `json:"id"`
+	Label        string     `json:"label"`
+	Scopes       []string   `json:"scopes"`
+	ToolProfiles []string   `json:"tool_profiles"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func (s *Service) ListPATs(ctx context.Context, pc *domain.PrincipalContext) ([]PATSummary, error) {
+	rows, err := s.adminPool.Query(ctx, `
+		SELECT id, label, scopes, tool_profiles, last_used_at, expires_at, created_at
+		FROM principal_credentials
+		WHERE principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat' AND revoked_at IS NULL
+		ORDER BY created_at DESC
+	`, pc.EffectiveUserID(), pc.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PATSummary
+	for rows.Next() {
+		var p PATSummary
+		if rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt) == nil {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
+type ACLGrantSummary struct {
+	ID           uuid.UUID  `json:"id"`
+	SubjectType  string     `json:"subject_type"`
+	SubjectID    *uuid.UUID `json:"subject_id,omitempty"`
+	ResourceType string     `json:"resource_type"`
+	ResourceID   uuid.UUID  `json:"resource_id"`
+	Role         string     `json:"role"`
+	Effect       string     `json:"effect"`
+	GrantSource  string     `json:"grant_source"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func (s *Service) ListResourceACL(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID) ([]ACLGrantSummary, error) {
+	if resourceType == "space" {
+		if _, err := s.AuthorizeSpace(ctx, pc, resourceID, "admin"); err != nil {
+			return nil, err
+		}
+	}
+	var out []ACLGrantSummary
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source, created_at
+			FROM acl_grants
+			WHERE resource_type = $1 AND resource_id = $2 AND grant_status = 'active' AND revoked_at IS NULL
+			ORDER BY created_at DESC
+		`, resourceType, resourceID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var g ACLGrantSummary
+			if rows.Scan(&g.ID, &g.SubjectType, &g.SubjectID, &g.ResourceType, &g.ResourceID, &g.Role, &g.Effect, &g.GrantSource, &g.CreatedAt) == nil {
+				out = append(out, g)
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
+}

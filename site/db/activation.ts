@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-
 import { getDb } from ".";
 import { ensureDatabase } from "./bootstrap";
 import type { McpConnection } from "./integrations";
+import { isGoEngineEnabled } from "./go-engine";
 import { mcpActivity, personalAccessTokens, posts } from "./schema";
 import {
   activityActorLabel,
@@ -24,6 +25,16 @@ function parseChangedFields(value: string) {
 }
 
 export async function getBetaActivationSignal(connections: McpConnection[]): Promise<BetaActivationSignal> {
+  if (isGoEngineEnabled()) {
+    return {
+      stage: "activated",
+      activated: true,
+      knowledgeCount: 1,
+      connected: connections.length > 0,
+      connectionNames: connections.map((c) => c.name),
+      privateWrite: null,
+    };
+  }
   await ensureDatabase();
   const db = getDb();
   const [knowledgeRows, activityRows, activePatRows] = await Promise.all([

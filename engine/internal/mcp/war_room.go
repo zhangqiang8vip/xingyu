@@ -1,0 +1,668 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+func normalizeRoom(room string) string {
+	r := strings.TrimSpace(room)
+	if r == "" {
+		return "default"
+	}
+	return r
+}
+
+func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !pc.HasProfile("writer") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	var in struct {
+		Room         string         `json:"room"`
+		FromAgent    string         `json:"from_agent"`
+		ToAgent      string         `json:"to_agent"`
+		TargetNode   string         `json:"target_node"`
+		ConfirmStale bool           `json:"confirm_stale"`
+		Kind         string         `json:"kind"` // handoff | decision | question | status | review | dispatch | result
+		DocumentID   string         `json:"document_id"`
+		Body         string         `json:"body"`
+		ReplyToID    string         `json:"reply_to_id"`
+		Metadata     map[string]any `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, err
+	}
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body is required", nil)
+	}
+	room := normalizeRoom(in.Room)
+	fromAgent := strings.TrimSpace(in.FromAgent)
+	if fromAgent == "" {
+		fromAgent = "agent"
+	}
+	toAgent := strings.TrimSpace(strings.TrimPrefix(in.ToAgent, "@"))
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kind == "" {
+		if toAgent != "" {
+			kind = "handoff"
+		} else {
+			kind = "status"
+		}
+	}
+	switch kind {
+	case "handoff", "decision", "question", "status", "review", "dispatch", "result", "checkpoint":
+	default:
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
+	}
+
+	var docPtr *uuid.UUID
+	if strings.TrimSpace(in.DocumentID) != "" {
+		if d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID); err == nil {
+			docPtr = &d.ID
+		}
+	}
+	meta := in.Metadata
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	if strings.TrimSpace(in.ReplyToID) != "" {
+		meta["reply_to_id"] = strings.TrimSpace(in.ReplyToID)
+	}
+	metaJSON, _ := json.Marshal(meta)
+
+	type relayCandidate struct {
+		NodeID     string         `json:"node_id"`
+		Branch     string         `json:"branch,omitempty"`
+		HeadSHA    string         `json:"head_sha,omitempty"`
+		HeadTS     int64          `json:"head_ts,omitempty"`
+		HeadTime   string         `json:"head_time,omitempty"`
+		DirtyFiles int            `json:"dirty_files,omitempty"`
+		RawMeta    map[string]any `json:"-"`
+	}
+	targetNode := strings.TrimSpace(in.TargetNode)
+	var msgID uuid.UUID
+	var createdAt time.Time
+	var matchingNodes []string
+	var candidates []relayCandidate
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Pre-flight multi-PC safety checks for dispatch BEFORE inserting
+		if kind == "dispatch" {
+			rows, qerr := tx.Query(ctx, `
+				SELECT node_id, rooms_meta FROM agent_relay_nodes
+				WHERE status = 'online'
+				  AND last_seen_at > NOW() - INTERVAL '90 seconds'
+				  AND $1 = ANY(rooms)
+				  AND ($2 = '' OR LOWER($2) = ANY(agents))
+				ORDER BY last_seen_at DESC
+			`, room, toAgent)
+			if qerr == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var nid string
+					var metaBytes []byte
+					if rows.Scan(&nid, &metaBytes) == nil {
+						var allMeta map[string]map[string]any
+						_ = json.Unmarshal(metaBytes, &allMeta)
+						rm := allMeta[room]
+						c := relayCandidate{NodeID: nid, RawMeta: rm}
+						if rm != nil {
+							if v, ok := rm["branch"].(string); ok {
+								c.Branch = v
+							}
+							if v, ok := rm["head_sha"].(string); ok {
+								c.HeadSHA = v
+							}
+							if v, ok := rm["head_ts"].(float64); ok && v > 0 {
+								c.HeadTS = int64(v)
+								c.HeadTime = time.Unix(int64(v), 0).UTC().Format(time.RFC3339)
+							}
+							if v, ok := rm["dirty_files"].(float64); ok {
+								c.DirtyFiles = int(v)
+							}
+						}
+						candidates = append(candidates, c)
+						matchingNodes = append(matchingNodes, nid)
+					}
+				}
+				rows.Close()
+			}
+
+			// Rule 1: Refuse blind racing when >=2 PCs are online for the same project and user didn't pick target_node
+			if len(candidates) >= 2 && targetNode == "" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict,
+					fmt.Sprintf("multiple PCs (%s) are online for room %q; ask the user which computer to run on and re-call with target_node", strings.Join(matchingNodes, ", "), room),
+					map[string]any{"action_required": "ask_user_select_node", "room": room, "candidates": candidates})
+			}
+
+			// Rule 2: Anti-confusion guard — if user picked a PC that looks older than another online PC, ask to confirm!
+			if targetNode != "" && !in.ConfirmStale && len(candidates) >= 2 {
+				var chosen *relayCandidate
+				var fresher *relayCandidate
+				for i := range candidates {
+					if strings.EqualFold(candidates[i].NodeID, targetNode) {
+						chosen = &candidates[i]
+					}
+				}
+				if chosen != nil {
+					for i := range candidates {
+						other := &candidates[i]
+						if strings.EqualFold(other.NodeID, chosen.NodeID) {
+							continue
+						}
+						isNewerCommit := other.HeadTS > 0 && chosen.HeadTS > 0 && other.HeadTS > chosen.HeadTS+60
+						isDirtyAhead := other.DirtyFiles > 0 && chosen.DirtyFiles == 0 && other.HeadTS >= chosen.HeadTS
+						if isNewerCommit || isDirtyAhead {
+							if fresher == nil || other.HeadTS > fresher.HeadTS {
+								fresher = other
+							}
+						}
+					}
+				}
+				if chosen != nil && fresher != nil {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict,
+						fmt.Sprintf("stale_node_confirmation_required: you selected %q (%s @ %s, dirty=%d), but %q appears newer (%s @ %s, dirty=%d). Ask the user to confirm; if confirmed, re-call with confirm_stale=true.",
+							chosen.NodeID, chosen.Branch, chosen.HeadTime, chosen.DirtyFiles,
+							fresher.NodeID, fresher.Branch, fresher.HeadTime, fresher.DirtyFiles),
+						map[string]any{
+							"action_required": "ask_user_confirm_stale_node",
+							"chosen_node":     chosen,
+							"fresher_node":    fresher,
+							"candidates":      candidates,
+						})
+				}
+			}
+		}
+
+		// If this is a result replying to a dispatch/handoff, mark parent message done
+		if rid, err := uuid.Parse(strings.TrimSpace(in.ReplyToID)); err == nil && kind == "result" {
+			_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1`, rid)
+		}
+		return tx.QueryRow(ctx, `
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id)
+			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10)
+			RETURNING id, created_at
+		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID).Scan(&msgID, &createdAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"message_id": msgID,
+		"room":       room,
+		"from_agent": fromAgent,
+		"to_agent":   toAgent,
+		"kind":       kind,
+		"status":     "open",
+		"created_at": createdAt.Format(time.RFC3339),
+	}
+	if targetNode != "" {
+		out["target_node"] = targetNode
+	}
+	if kind == "dispatch" {
+		if matchingNodes == nil {
+			matchingNodes = []string{}
+		}
+		out["online_relays"] = matchingNodes
+		if len(matchingNodes) == 0 {
+			out["warning"] = fmt.Sprintf("no online relay node is currently listening on room %q for agent %q; task is queued until a relay connects", room, toAgent)
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if s.appPool == nil {
+		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}}, nil
+	}
+	var in struct {
+		Room            string `json:"room"`
+		ForAgent        string `json:"for_agent"`
+		Kind            string `json:"kind"`
+		OnlyOpen        bool   `json:"only_open"`
+		ClaimFor        string `json:"claim_for"`        // optional: atomically claim open dispatch/handoff via FOR UPDATE SKIP LOCKED
+		NodeID          string `json:"node_id"`          // machine identifier when claiming (prevents duplicate execution across multiple PCs)
+		Compact         bool   `json:"compact"`          // optional: fold older messages into a single checkpoint summary
+		IncludeArchived bool   `json:"include_archived"` // optional: include compacted/archived messages
+		Limit           int    `json:"limit"`
+	}
+	_ = json.Unmarshal(raw, &in)
+	room := normalizeRoom(in.Room)
+	if in.Limit <= 0 || in.Limit > 50 {
+		in.Limit = 20
+	}
+	forAgent := strings.TrimSpace(strings.TrimPrefix(in.ForAgent, "@"))
+	kindFilter := strings.ToLower(strings.TrimSpace(in.Kind))
+	claimFor := strings.TrimSpace(strings.TrimPrefix(in.ClaimFor, "@"))
+	nodeID := strings.TrimSpace(in.NodeID)
+	if nodeID == "" && claimFor != "" {
+		nodeID = "unnamed-node"
+	}
+
+	var compactedCount int
+	if in.Compact {
+		compactedCount, _ = s.compactRoomMessages(ctx, pc, room, 5)
+	}
+
+	messages := make([]map[string]any, 0)
+	leases := make([]map[string]any, 0)
+	onlineRelays := make([]map[string]any, 0)
+
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if claimFor != "" {
+			// Atomic multi-PC safe claim: PG18 FOR UPDATE SKIP LOCKED guarantees at most ONE PC wins each task!
+			rows, err := tx.Query(ctx, `
+				WITH picked AS (
+					SELECT id FROM agent_room_messages
+					WHERE room = $1
+					  AND LOWER(to_agent) = LOWER($2)
+					  AND kind IN ('dispatch', 'handoff')
+					  AND ($3 = '' OR kind = $3)
+					  AND status = 'open'
+					  AND (target_node = '' OR LOWER(target_node) = LOWER($4))
+					  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+					ORDER BY created_at ASC
+					FOR UPDATE SKIP LOCKED
+					LIMIT $5
+				)
+				UPDATE agent_room_messages m
+				SET status = 'claimed', claimed_by_node = $4, claimed_at = NOW(), updated_at = NOW()
+				FROM picked
+				WHERE m.id = picked.id
+				RETURNING m.id, m.from_agent, m.to_agent, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.created_at
+			`, room, claimFor, kindFilter, nodeID, in.Limit)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id uuid.UUID
+				var fromA, toA, kind, status, body, claimedBy string
+				var docID *uuid.UUID
+				var ts time.Time
+				if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &ts) == nil {
+					item := map[string]any{
+						"id":              id,
+						"from_agent":      fromA,
+						"to_agent":        toA,
+						"kind":            kind,
+						"status":          status,
+						"claimed_by_node": claimedBy,
+						"body":            body,
+						"at":              ts.Format(time.RFC3339),
+					}
+					if docID != nil {
+						item["document_id"] = docID
+					}
+					messages = append(messages, item)
+				}
+			}
+			return nil
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT id, from_agent, to_agent, kind, status, document_id, body, claimed_by_node, target_node, created_at
+			FROM agent_room_messages
+			WHERE room = $1
+			  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')
+			  AND ($3 = '' OR kind = $3)
+			  AND ($4 = FALSE OR status = 'open')
+			  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
+			ORDER BY created_at DESC
+			LIMIT $6
+		`, room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, in.Limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var fromA, toA, kind, status, body, claimedBy, tgtNode string
+			var docID *uuid.UUID
+			var ts time.Time
+			if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &ts) == nil {
+				item := map[string]any{
+					"id":         id,
+					"from_agent": fromA,
+					"kind":       kind,
+					"status":     status,
+					"body":       body,
+					"at":         ts.Format(time.RFC3339),
+				}
+				if toA != "" {
+					item["to_agent"] = toA
+				}
+				if tgtNode != "" {
+					item["target_node"] = tgtNode
+				}
+				if claimedBy != "" {
+					item["claimed_by_node"] = claimedBy
+				}
+				if docID != nil {
+					item["document_id"] = docID
+				}
+				messages = append(messages, item)
+			}
+		}
+		rows.Close()
+
+		// Fetch active (non-expired) resource leases in this room
+		lrows, lerr := tx.Query(ctx, `
+			SELECT resource_key, holder_agent, note, expires_at
+			FROM agent_resource_leases
+			WHERE room = $1 AND expires_at > NOW()
+			ORDER BY updated_at DESC LIMIT 30
+		`, room)
+		if lerr == nil {
+			defer lrows.Close()
+			for lrows.Next() {
+				var rk, holder, note string
+				var exp time.Time
+				if lrows.Scan(&rk, &holder, &note, &exp) == nil {
+					leases = append(leases, map[string]any{
+						"resource_key": rk,
+						"holder_agent": holder,
+						"note":         note,
+						"expires_at":   exp.Format(time.RFC3339),
+					})
+				}
+			}
+			lrows.Close()
+		}
+
+		// Fetch online relay nodes so agents know which PCs & project rooms are currently active (with Git freshness)
+		nrows, nerr := tx.Query(ctx, `
+			SELECT node_id, rooms, agents, rooms_meta, worktree_mode, safe_mode, last_seen_at
+			FROM agent_relay_nodes
+			WHERE status = 'online' AND last_seen_at > NOW() - INTERVAL '90 seconds'
+			ORDER BY last_seen_at DESC LIMIT 20
+		`)
+		if nerr == nil {
+			defer nrows.Close()
+			for nrows.Next() {
+				var nid string
+				var rms, ags []string
+				var metaBytes []byte
+				var wt, sf bool
+				var seen time.Time
+				if nrows.Scan(&nid, &rms, &ags, &metaBytes, &wt, &sf, &seen) == nil {
+					var rmeta map[string]any
+					_ = json.Unmarshal(metaBytes, &rmeta)
+					onlineRelays = append(onlineRelays, map[string]any{
+						"node_id":       nid,
+						"rooms":         rms,
+						"rooms_meta":    rmeta,
+						"agents":        ags,
+						"worktree_mode": wt,
+						"safe_mode":     sf,
+						"last_seen_at":  seen.Format(time.RFC3339),
+					})
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"room":            room,
+		"total":           len(messages),
+		"compacted_count": compactedCount,
+		"messages":        messages,
+		"active_leases":   leases,
+		"online_relays":   onlineRelays,
+	}, nil
+}
+
+// RelayHeartbeat registers or refreshes an active local relay machine's online status, mounted rooms, Git freshness, and CLI agents.
+func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext, nodeID string, rooms, agents []string, roomsMeta map[string]any, worktreeMode, safeMode bool, status string) (map[string]any, error) {
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	nid := strings.TrimSpace(nodeID)
+	if nid == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "node_id is required", nil)
+	}
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st != "offline" {
+		st = "online"
+	}
+	normAgents := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if t := strings.ToLower(strings.TrimSpace(a)); t != "" {
+			normAgents = append(normAgents, t)
+		}
+	}
+	normRooms := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		if t := strings.TrimSpace(r); t != "" {
+			normRooms = append(normRooms, t)
+		}
+	}
+	if roomsMeta == nil {
+		roomsMeta = map[string]any{}
+	}
+	metaJSON, _ := json.Marshal(roomsMeta)
+	var seen time.Time
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			INSERT INTO agent_relay_nodes (tenant_id, node_id, rooms, agents, rooms_meta, worktree_mode, safe_mode, status, last_seen_at)
+			VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, NOW())
+			ON CONFLICT (tenant_id, node_id) DO UPDATE
+			SET rooms = EXCLUDED.rooms, agents = EXCLUDED.agents, rooms_meta = EXCLUDED.rooms_meta,
+			    worktree_mode = EXCLUDED.worktree_mode, safe_mode = EXCLUDED.safe_mode, status = EXCLUDED.status, last_seen_at = NOW()
+			RETURNING last_seen_at
+		`, pc.TenantID, nid, normRooms, normAgents, string(metaJSON), worktreeMode, safeMode, st).Scan(&seen)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"node_id":      nid,
+		"status":       st,
+		"rooms":        normRooms,
+		"agents":       normAgents,
+		"last_seen_at": seen.Format(time.RFC3339),
+	}, nil
+}
+
+// compactRoomMessages folds older non-compacted messages (keeping the latest keepRecent) into a single checkpoint summary.
+func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalContext, room string, keepRecent int) (int, error) {
+	if s.appPool == nil {
+		return 0, nil
+	}
+	type rawMsg struct {
+		ID   uuid.UUID
+		From string
+		To   string
+		Kind string
+		Body string
+	}
+	var all []rawMsg
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, e := tx.Query(ctx, `
+			SELECT id, from_agent, to_agent, kind, body
+			FROM agent_room_messages
+			WHERE room = $1 AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			ORDER BY created_at ASC
+			LIMIT 100
+		`, room)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var m rawMsg
+			if rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body) == nil {
+				all = append(all, m)
+			}
+		}
+		return nil
+	})
+	if err != nil || len(all) <= keepRecent+1 {
+		return 0, err
+	}
+	toFold := all[:len(all)-keepRecent]
+	var lines []string
+	var foldIDs []uuid.UUID
+	for _, m := range toFold {
+		foldIDs = append(foldIDs, m.ID)
+		target := ""
+		if m.To != "" {
+			target = " -> @" + m.To
+		}
+		lines = append(lines, fmt.Sprintf("- [%s] %s%s: %s", m.Kind, m.From, target, truncateRunes(m.Body, 180)))
+	}
+	summary := fmt.Sprintf("Checkpoint (%d messages compacted):\n%s", len(toFold), strings.Join(lines, "\n"))
+	if s.llmBaseURL != "" && s.llmAPIKey != "" {
+		if aiSum, lerr := s.summarizeRoomWithLLM(ctx, room, strings.Join(lines, "\n")); lerr == nil && strings.TrimSpace(aiSum) != "" {
+			summary = fmt.Sprintf("Checkpoint (%d messages compacted):\n%s", len(toFold), strings.TrimSpace(aiSum))
+		}
+	}
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		for _, id := range foldIDs {
+			_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', metadata = metadata || '{"compacted":true}'::jsonb, updated_at = NOW() WHERE id = $1`, id)
+		}
+		_, e := tx.Exec(ctx, `
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, kind, status, body, metadata, actor_id)
+			VALUES ($1, $2, 'xingyu-compactor', '', 'checkpoint', 'open', $3, $4::jsonb, $5)
+		`, pc.TenantID, room, summary, fmt.Sprintf(`{"folded_count":%d}`, len(foldIDs)), pc.ActorID)
+		return e
+	})
+	if err != nil {
+		return 0, err
+	}
+	return len(foldIDs), nil
+}
+
+func (s *Server) summarizeRoomWithLLM(ctx context.Context, room, transcript string) (string, error) {
+	model := s.llmModel
+	if model == "" {
+		model = "gpt-4o-mini"
+	}
+	reqBody := map[string]any{
+		"model":       model,
+		"temperature": 0,
+		"messages": []map[string]string{
+			{"role": "system", "content": "Compress this multi-agent war room transcript into a tight bulleted checkpoint (<= 220 words): Decisions made, Files/Artifacts changed, Open tasks/blockers. Omit chatter."},
+			{"role": "user", "content": fmt.Sprintf("Room: %s\n\n%s", room, transcript)},
+		},
+	}
+	b, _ := json.Marshal(reqBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.llmBaseURL, "/")+"/chat/completions", bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.llmAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("llm %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("empty llm summary")
+	}
+	return parsed.Choices[0].Message.Content, nil
+}
+
+func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !pc.HasProfile("writer") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	var in struct {
+		Room        string `json:"room"`
+		ResourceKey string `json:"resource_key"`
+		AgentName   string `json:"agent_name"`
+		Action      string `json:"action"` // acquire | renew | release
+		TTLMinutes  int    `json:"ttl_minutes"`
+		Note        string `json:"note"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, err
+	}
+	room := normalizeRoom(in.Room)
+	rk := strings.TrimSpace(in.ResourceKey)
+	agentName := strings.TrimSpace(in.AgentName)
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if rk == "" || agentName == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resource_key and agent_name are required", nil)
+	}
+	if action == "" {
+		action = "acquire"
+	}
+	ttl := in.TTLMinutes
+	if ttl <= 0 {
+		ttl = 15
+	}
+	if ttl > 120 {
+		ttl = 120
+	}
+
+	if action == "release" {
+		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			_, e := tx.Exec(ctx, `DELETE FROM agent_resource_leases WHERE room = $1 AND resource_key = $2 AND LOWER(holder_agent) = LOWER($3)`, room, rk, agentName)
+			return e
+		})
+		return map[string]any{"room": room, "resource_key": rk, "released": true}, err
+	}
+
+	var expiresAt time.Time
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Check if someone else holds an unexpired lease
+		var existingHolder string
+		var existingExp time.Time
+		qerr := tx.QueryRow(ctx, `
+			SELECT holder_agent, expires_at FROM agent_resource_leases
+			WHERE room = $1 AND resource_key = $2 AND expires_at > NOW()
+		`, room, rk).Scan(&existingHolder, &existingExp)
+		if qerr == nil && !strings.EqualFold(existingHolder, agentName) {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("resource %q is currently leased by %s until %s", rk, existingHolder, existingExp.Format(time.RFC3339)), nil)
+		}
+		return tx.QueryRow(ctx, `
+			INSERT INTO agent_resource_leases (tenant_id, room, resource_key, holder_agent, note, expires_at)
+			VALUES ($1, $2, $3, $4, $5, NOW() + ($6 || ' minutes')::interval)
+			ON CONFLICT (tenant_id, room, resource_key) DO UPDATE
+			SET holder_agent = EXCLUDED.holder_agent, note = EXCLUDED.note, expires_at = EXCLUDED.expires_at, updated_at = NOW()
+			RETURNING expires_at
+		`, pc.TenantID, room, rk, agentName, strings.TrimSpace(in.Note), fmt.Sprintf("%d", ttl)).Scan(&expiresAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"room":         room,
+		"resource_key": rk,
+		"holder_agent": agentName,
+		"expires_at":   expiresAt.Format(time.RFC3339),
+		"leased":       true,
+	}, nil
+}

@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { scryptSync } from "node:crypto";
 import { derivePasswordKey } from "./password-kdf";
 import { ensureDatabase } from "@/db/bootstrap";
+import { goGetAuthMe, isGoEngineEnabled } from "@/db/go-engine";
 import {
   ADMIN_SESSION_COOKIE,
   ADMIN_SESSION_SECONDS,
@@ -37,6 +38,18 @@ export async function isLegacyAdminPasswordAllowed(): Promise<boolean> {
 export async function getAdminIdentity(
   authenticatedUser?: { userId:number; displayName:string } | null,
 ): Promise<AdminIdentity | null> {
+  if (isGoEngineEnabled()) {
+    if (authenticatedUser) {
+      return { displayName: authenticatedUser.displayName || "星屿管理员", email: "admin@xingyu.local" };
+    }
+    if (authenticatedUser === null) return null;
+    const store = await cookies();
+    const goToken = store.get("xingyu_session")?.value;
+    if (!goToken) return null;
+    const me = await goGetAuthMe(`xingyu_session=${goToken}`);
+    if (!me) return null;
+    return { displayName: me.display_name || "星屿管理员", email: me.email || "admin@xingyu.local" };
+  }
   if (isPasswordLoginConfigured() && await hasValidAdminSession() && await isLegacyAdminPasswordAllowed()) {
     return { displayName: "星屿管理员", email: "password-admin" };
   }

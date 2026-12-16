@@ -1,0 +1,94 @@
+services:
+  paradedb:
+    image: paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+    container_name: xingyu-paradedb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-xingyu_migrator}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-xingyu_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-xingyu}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - xingyu_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-xingyu_migrator} -d ${POSTGRES_DB:-xingyu}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: xingyu-migrator
+    command: ["migrate"]
+    depends_on:
+      paradedb:
+        condition: service_healthy
+    environment:
+      DATABASE_MIGRATOR_URL: postgres://${POSTGRES_USER:-xingyu_migrator}:${POSTGRES_PASSWORD:-xingyu_dev_pass}@paradedb:5432/${POSTGRES_DB:-xingyu}?sslmode=disable
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-xingyu_app_dev}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-xingyu_worker_dev}
+    restart: "no"
+
+  engine:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: xingyu-engine
+    restart: unless-stopped
+    command: ["serve"]
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    ports:
+      - "${ENGINE_PORT:-8080}:8080"
+    environment:
+      HTTP_ADDR: ":8080"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:8080}
+      DATABASE_APP_URL: postgres://xingyu_app:${APP_DB_PASSWORD:-xingyu_app_dev}@paradedb:5432/${POSTGRES_DB:-xingyu}?sslmode=disable
+      DATABASE_WORKER_URL: postgres://xingyu_worker:${WORKER_DB_PASSWORD:-xingyu_worker_dev}@paradedb:5432/${POSTGRES_DB:-xingyu}?sslmode=disable
+      DATABASE_MIGRATOR_URL: postgres://${POSTGRES_USER:-xingyu_migrator}:${POSTGRES_PASSWORD:-xingyu_dev_pass}@paradedb:5432/${POSTGRES_DB:-xingyu}?sslmode=disable
+      BLOB_STORAGE_DIR: /data/blobs
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      RERANK_BASE_URL: ${RERANK_BASE_URL:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_MODEL: ${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      DOCLING_URL: ${DOCLING_URL:-}
+    volumes:
+      - xingyu_blobs:/data/blobs
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/xingyu-engine", "doctor", "--quiet"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: xingyu-ollama
+    profiles: ["ai"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - xingyu_ollama:/root/.ollama
+
+  docling:
+    image: quay.io/docling-project/docling-serve:latest
+    container_name: xingyu-docling
+    profiles: ["docling"]
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+
+volumes:
+  xingyu_pgdata:
+  xingyu_blobs:
+  xingyu_ollama:

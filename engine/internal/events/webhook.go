@@ -1,0 +1,208 @@
+package events
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/security"
+)
+
+// WebhookService manages HMAC-SHA256 signed outbound webhooks (SSRF-safe) and in-app notifications.
+type WebhookService struct {
+	appPool    *db.Pool
+	workerPool *db.Pool
+	httpClient *http.Client
+}
+
+func NewWebhookService(appPool, workerPool *db.Pool) *WebhookService {
+	return &WebhookService{
+		appPool:    appPool,
+		workerPool: workerPool,
+		httpClient: security.NewSSRFSafeClient(10 * time.Second),
+	}
+}
+
+// CreateWebhook registers an outbound webhook after validating target_url against SSRF.
+func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.PrincipalContext, name, targetURL string, subscribed []string) (uuid.UUID, string, error) {
+	if _, err := security.ValidateExternalURL(targetURL); err != nil {
+		return uuid.Nil, "", err
+	}
+	if len(subscribed) == 0 {
+		subscribed = []string{"document.updated", "publication.published"}
+	}
+	id := domain.NewID()
+	secret := "whsec_" + domain.RandomHex(24)
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO webhooks (id, tenant_id, name, target_url, secret_hash, signing_secret, subscribed_events, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`, id, pc.TenantID, name, targetURL, security.SHA256Hex(secret), secret, subscribed, pc.EffectiveUserID())
+		return err
+	})
+	return id, secret, err
+}
+
+// ComputeHMACSignature returns "sha256=<hex>" for X-XingYu-Signature verification.
+func ComputeHMACSignature(secret, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// DeliverEvent fans out an Outbox event to all matching enabled webhooks for that tenant.
+func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvelope) error {
+	type hook struct {
+		id     uuid.UUID
+		url    string
+		secret string
+		fails  int
+	}
+	var hooks []hook
+	err := w.workerPool.WithTenantTx(ctx, env.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, target_url, signing_secret, consecutive_failures
+			FROM webhooks
+			WHERE enabled = TRUE AND ($1 = ANY(subscribed_events) OR '*' = ANY(subscribed_events))
+		`, env.EventType)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h hook
+			if rows.Scan(&h.id, &h.url, &h.secret, &h.fails) == nil {
+				hooks = append(hooks, h)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil || len(hooks) == 0 {
+		return err
+	}
+
+	body, _ := json.Marshal(env)
+	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+
+	for _, h := range hooks {
+		sig := ComputeHMACSignature(h.secret, ts, body)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-XingYu-Event", env.EventType)
+		req.Header.Set("X-XingYu-Timestamp", ts)
+		req.Header.Set("X-XingYu-Signature", sig)
+
+		resp, callErr := w.httpClient.Do(req)
+		status := "succeeded"
+		httpCode := 0
+		excerpt := ""
+		if callErr != nil {
+			status = "failed"
+			excerpt = callErr.Error()
+		} else {
+			httpCode = resp.StatusCode
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			_ = resp.Body.Close()
+			excerpt = string(raw)
+			if httpCode >= 300 {
+				status = "failed"
+			}
+		}
+
+		_ = w.workerPool.WithTenantTx(ctx, env.TenantID, func(tx pgx.Tx) error {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO webhook_deliveries (id, tenant_id, webhook_id, event_id, http_status, status, response_excerpt)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
+			`, domain.NewID(), env.TenantID, h.id, env.EventID, httpCode, status, excerpt)
+			if status == "succeeded" {
+				_, _ = tx.Exec(ctx, `UPDATE webhooks SET consecutive_failures = 0 WHERE id = $1`, h.id)
+			} else {
+				// Circuit breaker: disable after 10 consecutive failures
+				_, _ = tx.Exec(ctx, `
+					UPDATE webhooks
+					SET consecutive_failures = consecutive_failures + 1,
+					    enabled = CASE WHEN consecutive_failures + 1 >= 10 THEN FALSE ELSE enabled END
+					WHERE id = $1
+				`, h.id)
+			}
+			return nil
+		})
+	}
+	return nil
+}
+
+// Notify creates an in-app notification for a recipient inside a tenant.
+func (w *WebhookService) Notify(ctx context.Context, tenantID, recipientID uuid.UUID, eventType, title, body, resType string, resID *uuid.UUID) error {
+	return w.workerPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO notifications (id, tenant_id, recipient_id, event_type, title, body, resource_type, resource_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`, domain.NewID(), tenantID, recipientID, eventType, title, body, resType, resID)
+		return err
+	})
+}
+
+type Notification struct {
+	ID           uuid.UUID  `json:"id"`
+	EventType    string     `json:"event_type"`
+	Title        string     `json:"title"`
+	Body         string     `json:"body"`
+	ResourceType string     `json:"resource_type"`
+	ResourceID   *uuid.UUID `json:"resource_id,omitempty"`
+	IsRead       bool       `json:"is_read"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func (w *WebhookService) ListNotifications(ctx context.Context, pc *domain.PrincipalContext, unreadOnly bool) ([]Notification, error) {
+	var out []Notification
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, event_type, title, body, resource_type, resource_id, is_read, created_at
+			FROM notifications
+			WHERE recipient_id = $1 AND ($2 = FALSE OR is_read = FALSE)
+			ORDER BY created_at DESC LIMIT 50
+		`, pc.EffectiveUserID(), unreadOnly)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n Notification
+			if rows.Scan(&n.ID, &n.EventType, &n.Title, &n.Body, &n.ResourceType, &n.ResourceID, &n.IsRead, &n.CreatedAt) == nil {
+				out = append(out, n)
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (w *WebhookService) MarkRead(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID) error {
+	return w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE notifications SET is_read = TRUE WHERE id = $1 AND recipient_id = $2`, id, pc.EffectiveUserID())
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("notification not found")
+		}
+		return nil
+	})
+}

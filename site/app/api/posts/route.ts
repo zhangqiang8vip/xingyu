@@ -2,6 +2,7 @@ import { listAdminPosts } from "@/db/queries";
 import { createPostRecord, PostWriteError } from "@/db/post-write";
 import { isAdminRequest, unauthorized } from "@/server/auth/admin-auth";
 import { parsePostPayload } from "@/domain/posts/post-input";
+import { goEngineBaseUrl, goListSpaces, isGoEngineEnabled } from "@/db/go-engine";
 
 export async function GET(request: Request) {
   if (!(await isAdminRequest(request))) return unauthorized();
@@ -21,6 +22,26 @@ export async function POST(request: Request) {
   if (!(await isAdminRequest(request))) return unauthorized();
   const payload = await request.json() as Record<string, unknown>;
   const input = parsePostPayload(payload);
+  if (isGoEngineEnabled()) {
+    const cookie = request.headers.get("cookie") || "";
+    const spaces = await goListSpaces(cookie);
+    const spaceId = spaces[0]?.id;
+    if (!spaceId) return Response.json({ error: "请先在知识空间创建至少一个空间" }, { status: 400 });
+    const res = await fetch(`${goEngineBaseUrl()}/api/v1/documents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) },
+      body: JSON.stringify({
+        space_id: spaceId,
+        title: input.title,
+        slug: input.slug || `post-${Date.now().toString(36)}`,
+        summary: input.excerpt || "",
+        content_markdown: input.content || "",
+      }),
+    });
+    if (!res.ok) return Response.json({ error: "文章创建失败" }, { status: res.status });
+    const created = await res.json();
+    return Response.json({ post: created }, { status: 201 });
+  }
   try {
     const post = await createPostRecord(input);
     return Response.json({ post }, { status: 201 });

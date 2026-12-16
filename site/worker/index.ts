@@ -1,12 +1,10 @@
 /** Cloudflare Worker entry point for the vinext-starter template. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
-import { handleBlogMcpRequest, isBlogMcpPath } from "./blog-mcp";
 import { handleWorkspaceUpload } from "@/server/workspace-upload";
 import { handleAttachmentUpload } from "@/server/attachment-upload";
 import { identityFromRequest } from "@/server/auth/identity-session";
 import { adminRuntimeEnv, requestHasAdminSession, validSessionSecret } from "@/db/admin-session";
-import { handleOAuthRequest, isOAuthPath } from "./oauth";
 import { enqueueExpiredUnboundAttachments, UNBOUND_ATTACHMENT_RETENTION_DAYS } from "@/db/attachment-cleanup";
 import { cleanupExpiredPostViews, POST_VIEWS_RETENTION_DAYS } from "@/db/view-tracking";
 import { compactDocumentRevisions } from "@/db/revision-compaction";
@@ -16,6 +14,21 @@ import { collectSiteHealth } from "@/db/health";
 import { cspHeaderFor, cspModeLabel, summarizeCspReport, CSP_REPORT_PATH } from "@/domain/security/csp";
 import { hasRequestIdentity, isHtmlDocumentRequest, isPublicDocumentRequest, publicDocumentCacheControl, publicDocumentCacheKey, publicDocumentCategory, publicDocumentStorageCacheControl, readPublicContentRevision, responseAllowsPublicStorage } from "./public-document-cache";
 import { normalizeImageOutputFormat } from "@/domain/media/image-transform";
+
+function isOAuthPath(pathname: string): boolean {
+  return pathname === "/.well-known/oauth-authorization-server"
+    || pathname === "/.well-known/openid-configuration"
+    || pathname === "/.well-known/oauth-protected-resource"
+    || pathname === "/.well-known/oauth-protected-resource/mcp"
+    || pathname === "/oauth/authorize"
+    || pathname === "/oauth/token"
+    || pathname === "/oauth/revoke"
+    || pathname === "/oauth/register";
+}
+
+function isMcpPath(pathname: string): boolean {
+  return pathname === "/mcp" || pathname === "/mcp/" || pathname === "/mcp/public" || pathname === "/mcp/public/";
+}
 
 const edgeCache = (caches as CacheStorage & { default: Cache }).default;
 
@@ -119,11 +132,60 @@ const worker = {
     }
 
     if (isOAuthPath(url.pathname)) {
-      return handleOAuthRequest(request);
+      const goEnv = env as unknown as { GO_ENGINE_URL?: string };
+      // Let GET /oauth/authorize render the Next.js consent UI page
+      if (url.pathname !== "/oauth/authorize" || request.method.toUpperCase() !== "GET") {
+        if (!goEnv.GO_ENGINE_URL) {
+          return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+        }
+        const target = `${goEnv.GO_ENGINE_URL.replace(/\/+$/, "")}${url.pathname}${url.search}`;
+        const fwdHeaders = new Headers();
+        for (const h of ["authorization", "content-type", "accept", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
+          const val = request.headers.get(h);
+          if (val) fwdHeaders.set(h, val);
+        }
+        const method = request.method.toUpperCase();
+        const hasBody = method !== "GET" && method !== "HEAD";
+        const upstream = await fetch(target, {
+          method,
+          headers: fwdHeaders,
+          body: hasBody ? request.body : undefined,
+        });
+        const outHeaders = new Headers(upstream.headers);
+        outHeaders.set("Cache-Control", "no-store");
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: outHeaders,
+        });
+      }
     }
 
-    if (isBlogMcpPath(url.pathname)) {
-      return handleBlogMcpRequest(request, env, ctx);
+    if (isMcpPath(url.pathname)) {
+      const goEnv = env as unknown as { GO_ENGINE_URL?: string };
+      if (!goEnv.GO_ENGINE_URL) {
+        return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
+      const target = `${goEnv.GO_ENGINE_URL.replace(/\/+$/, "")}${url.pathname}${url.search}`;
+      const fwdHeaders = new Headers();
+      for (const h of ["authorization", "content-type", "accept", "mcp-session-id", "mcp-protocol-version", "mcp-method", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
+        const val = request.headers.get(h);
+        if (val) fwdHeaders.set(h, val);
+      }
+      const method = request.method.toUpperCase();
+      const hasBody = method !== "GET" && method !== "HEAD";
+      const upstream = await fetch(target, {
+        method,
+        headers: fwdHeaders,
+        body: hasBody ? request.body : undefined,
+      });
+      const outHeaders = new Headers(upstream.headers);
+      outHeaders.set("Cache-Control", "no-store");
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: outHeaders,
+      });
     }
 
     // Keep multipart workspace uploads out of Vinext's Server Action request

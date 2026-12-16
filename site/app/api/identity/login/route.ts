@@ -1,4 +1,6 @@
+import { cookies } from "next/headers";
 import { clearSuccessfulLoginLimits, identityRateLimit, normalizeEmail, signInWithEmail, type LoginPerformance } from "@/server/auth/identity";
+import { goEngineBaseUrl, isGoEngineEnabled } from "@/db/go-engine";
 
 const ms = (value: number) => Math.round(value * 10) / 10;
 export async function POST(request: Request) {
@@ -9,6 +11,29 @@ export async function POST(request: Request) {
   const email = typeof data.email === "string" ? normalizeEmail(data.email) : null;
   const password = typeof data.password === "string" ? data.password : "";
   if (!email || password.length > 256) return Response.json({ error: "邮箱或密码错误" }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  if (isGoEngineEnabled()) {
+    try {
+      const upstream = await fetch(`${goEngineBaseUrl()}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      if (!upstream.ok) {
+        return Response.json({ error: "邮箱或密码错误" }, { status: 401, headers: { "Cache-Control": "no-store" } });
+      }
+      const loginData = (await upstream.json().catch(() => ({}))) as { session_token?: string };
+      const resHeaders = new Headers({ "Cache-Control": "no-store" });
+      if (loginData.session_token) {
+        resHeaders.append(
+          "Set-Cookie",
+          `xingyu_session=${encodeURIComponent(loginData.session_token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`,
+        );
+      }
+      return Response.json({ ok: true }, { headers: resHeaders });
+    } catch {
+      return Response.json({ error: "无法连接认证引擎" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
+  }
   const rateStart = performance.now();
   const rate = await identityRateLimit(request, email);
   const rateMs = ms(performance.now() - rateStart);

@@ -32,6 +32,13 @@ test("only public HTML documents receive a revisioned cache key",()=>{
   assert.equal(isPublicDocumentRequest(authorizedRequest,new URL(authorizedRequest.url)),false);
 });
 
+test("Go publication pages never share the D1 revision cache",()=>{
+  for(const path of ["/blog","/blog/xingyu","/blog/sample/lin","/saas","/saas/","/studio","/studio/preview"]){
+    const request=new Request("https://example.com"+path,{headers:{Accept:"text/html"}});
+    assert.equal(isPublicDocumentRequest(request,new URL(request.url)),false,path);
+  }
+});
+
 test("public storage rejects responses that carry identity state",()=>{
   assert.equal(responseAllowsPublicStorage(new Response("ok")),true);
   assert.equal(responseAllowsPublicStorage(new Response("login",{headers:{"Set-Cookie":"session=private"}})),false);

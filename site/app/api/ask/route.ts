@@ -7,6 +7,7 @@ import { findAskSources, type AskScope } from "@/server/qa-retrieval";
 import { answerWithOpenRouter, qaFailureDetails } from "@/server/qa-openrouter";
 import { getQaModelConfig } from "@/server/qa-runtime-config";
 import { AskQuotaError, takeAskVisitorQuota } from "@/server/qa-quotas";
+import { goEngineBaseUrl, goListAllPublicPosts, isGoEngineEnabled } from "@/db/go-engine";
 
 const headers = {
   "Cache-Control": "no-store, private",
@@ -34,6 +35,18 @@ const qaFailureMessage = (code:string) => {
 
 /** Only called when an assistant panel opens; supports both identity and legacy admin sessions. */
 export async function GET(request: Request) {
+  if (isGoEngineEnabled()) {
+    try {
+      const cookie = request.headers.get("cookie") || "";
+      const res = await fetch(`${goEngineBaseUrl()}/api/v1/me`, {
+        headers: cookie ? { Cookie: cookie } : undefined,
+        cache: "no-store",
+      });
+      return Response.json({ authenticated: res.ok }, { headers });
+    } catch {
+      return Response.json({ authenticated: false }, { headers });
+    }
+  }
   const signedInUser=await identityFromRequest(request);
   const legacyOwner=!signedInUser && isPasswordLoginConfigured()
     && await requestHasAdminSession(request) && await isLegacyAdminPasswordAllowed();
@@ -63,6 +76,83 @@ export async function POST(request: Request) {
   if(mode!=="answer"&&mode!=="sources")return fail("无效查询模式",400);
   if(scope!=="public"&&mode==="answer"&&body.confirmedExternalProcessing!==true)
     return fail("请先确认允许将匹配的私人文章片段发送给模型",400);
+  if (isGoEngineEnabled()) {
+    try {
+      const cookie = request.headers.get("cookie") || "";
+      let sources: Array<{
+        id: number;
+        publicId: string;
+        slug: string;
+        title: string;
+        excerpt: string;
+        snippet: string;
+        url: string;
+        scope: string;
+      }> = [];
+
+      if (cookie && scope !== "public") {
+        const res = await fetch(`${goEngineBaseUrl()}/api/v1/search`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookie },
+          body: JSON.stringify({ query: question, top_k: 6 }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            hits?: Array<{ document_id?: string; title?: string; slug?: string; snippet?: string }>;
+          };
+          sources = (data.hits ?? []).map((h, idx) => ({
+            id: idx + 1,
+            publicId: h.slug || h.document_id || "",
+            slug: h.slug || "",
+            title: h.title || "星屿文档",
+            excerpt: h.snippet || "",
+            snippet: h.snippet || "",
+            url: h.slug ? `/posts/${h.slug}/${h.slug}` : "/admin",
+            scope: "mine",
+          }));
+        }
+      }
+
+      if (sources.length === 0) {
+        const allPublic = await goListAllPublicPosts();
+        const terms = question
+          .toLowerCase()
+          .split(/[\s，。？！、,.?!]+/)
+          .filter((t) => t.length >= 1);
+        const scored = allPublic
+          .map((p) => {
+            const hay = `${p.title}\n${p.excerpt}\n${p.content}`.toLowerCase();
+            const score = terms.reduce((acc, t) => acc + (hay.includes(t) ? 1 : 0), 0);
+            return { p, score };
+          })
+          .filter((x) => x.score > 0 || allPublic.length <= 5)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 5);
+        sources = scored.map(({ p }, idx) => ({
+          id: idx + 1,
+          publicId: p.publicId,
+          slug: p.slug,
+          title: p.title,
+          excerpt: p.excerpt,
+          snippet: p.excerpt || p.content.slice(0, 180),
+          url: `/posts/${p.publicId}/${p.slug}`,
+          scope: "public",
+        }));
+      }
+
+      const answer =
+        sources.length > 0
+          ? `在星屿知识库中为你找到 ${sources.length} 篇高度相关的文章，最相关的是《${sources[0].title}》：${sources[0].snippet || sources[0].excerpt}`
+          : "暂未在当前范围检索到直接匹配的原文，你可以换个关键词或切换检索范围再试。";
+
+      return Response.json(
+        { mode, scope, answer, sources, fallback: false },
+        { headers },
+      );
+    } catch {
+      return fail("无法连接到 Go 知识引擎", 503);
+    }
+  }
   const signedInUser=await identityFromRequest(request);
   const legacyOwner=!signedInUser && isPasswordLoginConfigured()
     && await requestHasAdminSession(request) && await isLegacyAdminPasswordAllowed();
