@@ -1,14 +1,19 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { estimateReadingMinutes } from "@/app/content-utils";
 import { Icon } from "../icons";
 import { request, studioUrl } from "../studio-kit";
+import { Kbd, SelectMenu, TagPillsInput } from "../ui-kit";
 import type { Writer } from "./api";
-import type { Draft, Space } from "./demo";
+import { EDITOR_BLOCKS, extractOutline, type EditorBlockCategory, type EditorBlockItem } from "./blocks-catalog";
 import { Pending, useRead, useTask } from "./common";
+import type { Draft, Space } from "./demo";
 import { PublishDialog } from "./publish";
 import { HistoryDialog, ReviewDialog } from "./review";
+import type { VditorSurfaceHandle } from "./vditor-surface";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
+const VditorSurface = lazy(() => import("./vditor-surface"));
 
 export function Editor({ api, docId, spaceId }: { api: Writer; docId: string; spaceId: string }) {
   const { t, get, spaces: getSpaces } = api;
@@ -16,9 +21,154 @@ export function Editor({ api, docId, spaceId }: { api: Writer; docId: string; sp
     const [spaces, draft] = await Promise.all([getSpaces(), docId ? get(docId) : undefined]);
     return { spaces, draft };
   }, [getSpaces, get, docId]));
-  if (!state.data) return <Pending state={state} t={t}/>;
-  if (!state.data.spaces.length && !state.data.draft) return <p className="wr-empty">{t("请联系管理员分配空间后开始写作。", "Ask your administrator for a space before writing.")}</p>;
+  if (!state.data) return <Pending state={state} t={t} />;
+  if (!state.data.spaces.length && !state.data.draft) {
+    return <p className="wr-empty">{t("请联系管理员分配空间后开始写作。", "Ask your administrator for a space before writing.")}</p>;
+  }
   return <Workspace api={api} spaceId={spaceId} {...state.data} />;
+}
+
+function BlockPalettePopover({
+  anchor,
+  host,
+  t,
+  lang,
+  onPick,
+  onClose,
+}: {
+  anchor: { top: number; left: number };
+  host: HTMLElement;
+  t: Writer["t"];
+  lang: "zh" | "en";
+  onPick: (block: EditorBlockItem) => void;
+  onClose: () => void;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [cat, setCat] = useState<"all" | EditorBlockCategory>("all");
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return EDITOR_BLOCKS.filter(item => {
+      if (cat !== "all" && item.category !== cat) return false;
+      if (!needle) return true;
+      return [item.id, ...item.aliases, item.zhTitle, item.enTitle, item.zhDesc, item.enDesc]
+        .some(field => field.toLowerCase().includes(needle));
+    });
+  }, [query, cat]);
+
+  useEffect(() => {
+    requestAnimationFrame(() => inputRef.current?.focus());
+    function onPointer(event: PointerEvent) {
+      if (boxRef.current && !boxRef.current.contains(event.target as Node)) onClose();
+    }
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [onClose]);
+
+  const categories: readonly [typeof cat, string][] = [
+    ["all", t("全部", "All")],
+    ["typography", t("基础排版", "Basic")],
+    ["advanced", t("专业内容", "Rich")],
+    ["xingyu", t("星屿组件", "Interactive")],
+  ];
+
+  const safeIdx = filtered.length ? Math.min(activeIdx, filtered.length - 1) : 0;
+
+  return createPortal(
+    <div
+      ref={boxRef}
+      role="dialog"
+      aria-label={t("插入内容块", "Insert content block")}
+      className="wr-block-popover"
+      style={{
+        top: Math.min(anchor.top, window.innerHeight - 430),
+        left: Math.max(12, Math.min(anchor.left, window.innerWidth - 356)),
+      }}
+      onKeyDown={e => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        } else if (e.key === "ArrowDown" && filtered.length) {
+          e.preventDefault();
+          const next = (safeIdx + 1) % filtered.length;
+          setActiveIdx(next);
+          requestAnimationFrame(() => {
+            boxRef.current?.querySelector<HTMLElement>(`[data-blk-idx="${next}"]`)?.scrollIntoView({ block: "nearest" });
+          });
+        } else if (e.key === "ArrowUp" && filtered.length) {
+          e.preventDefault();
+          const next = (safeIdx - 1 + filtered.length) % filtered.length;
+          setActiveIdx(next);
+          requestAnimationFrame(() => {
+            boxRef.current?.querySelector<HTMLElement>(`[data-blk-idx="${next}"]`)?.scrollIntoView({ block: "nearest" });
+          });
+        } else if (e.key === "Enter" && filtered[safeIdx]) {
+          e.preventDefault();
+          onPick(filtered[safeIdx]!);
+        }
+      }}
+    >
+      <div className="wr-block-search">
+        <Icon name="search" size={15} />
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          placeholder={t("搜索标题、表格、流程图、指标卡…", "Filter blocks (table, diagram, callout…)")}
+          aria-label={t("搜索内容块", "Filter blocks")}
+          onChange={e => {
+            setQuery(e.target.value);
+            setActiveIdx(0);
+          }}
+        />
+        <Kbd>Esc</Kbd>
+      </div>
+      <div className="wr-block-cats" role="tablist">
+        {categories.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={cat === id}
+            onClick={() => {
+              setCat(id);
+              setActiveIdx(0);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="wr-block-list" role="listbox">
+        {filtered.length === 0 && (
+          <p className="wr-block-empty">{t("没有匹配的区块模板", "No matching blocks")}</p>
+        )}
+        {filtered.map((item, idx) => (
+          <button
+            key={item.id}
+            type="button"
+            role="option"
+            data-blk-idx={idx}
+            aria-selected={idx === safeIdx}
+            className="wr-block-item"
+            onMouseEnter={() => setActiveIdx(idx)}
+            onClick={() => onPick(item)}
+          >
+            <span className="wr-block-glyph" data-cat={item.category}>{item.glyph}</span>
+            <span className="wr-block-copy">
+              <strong>{lang === "zh" ? item.zhTitle : item.enTitle}</strong>
+              <small>{lang === "zh" ? item.zhDesc : item.enDesc}</small>
+            </span>
+            <code className="wr-block-slash">/{item.aliases[0]}</code>
+          </button>
+        ))}
+      </div>
+    </div>,
+    host,
+  );
 }
 
 function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space[]; draft?: Draft; spaceId: string }) {
@@ -26,28 +176,50 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [saved, setSaved] = useState(draft);
   const [title, setTitle] = useState(draft?.title ?? "");
   const [text, setText] = useState(draft?.content_markdown ?? "");
-  const [summary, setSummary] = useState("");
-  const [tags, setTags] = useState("");
-  const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id));
-  const [mode, setMode] = useState<"write" | "preview" | "split">("write");
+  const [summary, setSummary] = useState(draft?.summary ?? "");
+  const [tagList, setTagList] = useState<string[]>(() => draft?.tags ?? []);
+  const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id ?? ""));
+  const [mode, setMode] = useState<"write" | "split" | "preview">("write");
+  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [paletteState, setPaletteState] = useState<{ anchor: { top: number; left: number }; host: HTMLElement } | null>(null);
   const [dialog, setDialog] = useState<"history" | "review" | "publish">();
   const [rtSession, setRtSession] = useState("");
   const [notice, setNotice] = useState("");
+
+  const task = useTask(t);
+  const surfaceRef = useRef<VditorSurfaceHandle>(null);
+  const previewPaneRef = useRef<HTMLElement>(null);
+  const insertBtnRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLInputElement>(null);
+
+  const metaEditable = !saved || demo;
+  const dirty =
+    title !== (saved?.title ?? "") ||
+    text !== (saved?.content_markdown ?? "") ||
+    (metaEditable && (summary !== (saved?.summary ?? "") || tagList.join("\u0000") !== (saved?.tags ?? []).join("\u0000")));
+
+  const preview = useDeferredValue(text);
+  const headings = useMemo(() => extractOutline(preview), [preview]);
+  const charCount = useMemo(() => Array.from(text.replace(/\s/g, "")).length, [text]);
+  const paraCount = useMemo(
+    () => (text.trim() ? text.trim().split(/\n\s*\n/).filter(Boolean).length : 0),
+    [text],
+  );
 
   async function toggleRealtime() {
     if (!saved) return;
     await task.run(async () => {
       if (!rtSession) {
         if (demo) {
-          setRtSession("rt-demo-" + saved.id.slice(0, 6));
-          setNotice(t("实时协作会话已开启（演示）", "Realtime session started (demo)"));
+          setRtSession("rt-" + saved.id.slice(0, 6));
+          setNotice(t("实时协同会话已开启", "Realtime collaboration active"));
         } else {
           const res = await request<{ id: string }>("/api/v1/realtime/sessions", {
             method: "POST",
             body: JSON.stringify({ document_id: saved.id }),
           });
           setRtSession(res.id);
-          setNotice(t("实时协作会话已开启", "Realtime session started"));
+          setNotice(t("实时协同会话已开启", "Realtime collaboration active"));
         }
       } else {
         if (!demo) {
@@ -57,21 +229,18 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           });
         }
         setRtSession("");
-        setNotice(t("协作会话已落盘为新版本", "Realtime session flushed to version"));
+        setNotice(t("协同会话已落盘为新版本", "Realtime session flushed to version"));
       }
     });
   }
-  const task = useTask(t);
-  const body = useRef<HTMLTextAreaElement>(null);
-  const heading = useRef<HTMLInputElement>(null);
-  const dirty = title !== (saved?.title ?? "") || text !== (saved?.content_markdown ?? "") || (!saved && !!(summary || tags));
-  const preview = useDeferredValue(text);
-  const count = Array.from(text.replace(/\s/g, "")).length;
 
   function accept(doc: Draft) {
     setSaved(doc);
     setTitle(doc.title);
     setText(doc.content_markdown);
+    setSummary(doc.summary ?? "");
+    setTagList(doc.tags ?? []);
+    surfaceRef.current?.setMarkdown(doc.content_markdown);
     setDialog(undefined);
     task.clear();
     setNotice(t("已保存", "Saved") + " · v" + doc.head_version);
@@ -80,31 +249,79 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
 
   function save(after?: "publish") {
     if (!title.trim()) {
-      setNotice(t("请先填写标题。", "Add a title first."));
-      heading.current?.focus();
+      setNotice(t("请先填写文章标题。", "Add a title first."));
+      headingRef.current?.focus();
       return;
     }
-    if (saved && !dirty) { if (after) setDialog(after); return; }
+    if (saved && !dirty) {
+      if (after) setDialog(after);
+      return;
+    }
     setNotice("");
     void task.run(async () => {
       const next = await api.save({
-        title: title.trim(), space_id: selected, content_markdown: text, summary: summary.trim(),
-        tags: tags.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+        title: title.trim(),
+        space_id: selected,
+        content_markdown: text,
+        summary: summary.trim(),
+        tags: tagList,
       }, saved);
       accept(next);
       if (after) setDialog(after);
     });
   }
 
-  const saveShortcut = useEffectEvent(() => { if (!dialog && !task.busy) save(); });
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
-      event.preventDefault();
-      saveShortcut();
+  function openBlockPalette() {
+    if (paletteState) {
+      setPaletteState(null);
+      return;
     }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    const rect = insertBtnRef.current?.getBoundingClientRect();
+    const host = insertBtnRef.current?.closest<HTMLElement>(".is-shell") ?? document.body;
+    setPaletteState({
+      anchor: rect ? { top: rect.bottom + 8, left: rect.left } : { top: 160, left: 280 },
+      host,
+    });
+  }
+
+  function insertChosenBlock(block: EditorBlockItem) {
+    setPaletteState(null);
+    if (mode === "preview") {
+      setMode("write");
+      const sep = text && !text.endsWith("\n") ? "\n\n" : "";
+      setText(text + sep + block.snippet.trim() + "\n");
+      return;
+    }
+    surfaceRef.current?.insertBlock(block.snippet);
+  }
+
+  function jumpToOutline(headingText: string, index: number) {
+    if (mode !== "write" && previewPaneRef.current) {
+      const nodes = Array.from(previewPaneRef.current.querySelectorAll<HTMLElement>("h1, h2, h3"));
+      const target = nodes[index] ?? nodes.find(n => n.textContent?.trim() === headingText);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+    }
+    surfaceRef.current?.scrollToHeading(headingText, index);
+  }
+
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey)) return;
+    const lower = event.key.toLowerCase();
+    if (lower === "s") {
+      event.preventDefault();
+      if (!dialog && !task.busy) save();
+    } else if (event.key === "/") {
+      event.preventDefault();
+      openBlockPalette();
+    }
+  });
+
+  useEffect(() => {
+    document.addEventListener("keydown", onShortcut);
+    return () => document.removeEventListener("keydown", onShortcut);
   }, []);
 
   useEffect(() => {
@@ -117,90 +334,295 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     return () => window.removeEventListener("beforeunload", protect);
   }, [dirty]);
 
-  function insert(prefix: string, suffix: string, placeholder: string) {
-    const input = body.current;
-    if (!input) return;
-    const start = input.selectionStart;
-    const end = input.selectionEnd;
-    const selectedText = text.slice(start, end) || placeholder;
-    const lead = prefix.startsWith("\n") && (!start || text[start-1] === "\n") ? prefix.slice(1) : prefix;
-    setText(text.slice(0, start) + lead + selectedText + suffix + text.slice(end));
-    requestAnimationFrame(() => {
-      input.focus();
-      input.setSelectionRange(start + lead.length, start + lead.length + selectedText.length);
-    });
-  }
+  const spaceOptions = useMemo(() => {
+    const items = spaces.map(s => ({
+      value: s.id,
+      label: s.name,
+      description: s.description || undefined,
+      icon: "layers" as const,
+    }));
+    if (saved && !spaces.some(s => s.id === selected)) {
+      items.push({ value: selected, label: t("当前空间", "Current space"), description: undefined, icon: "layers" as const });
+    }
+    return items;
+  }, [spaces, saved, selected, t]);
 
-  const tools = [
-    ["H2", t("小标题", "Heading"), "\n## ", ""],
-    ["B", t("粗体", "Bold"), "**", "**"],
-    ["I", t("斜体", "Italic"), "*", "*"],
-    ["❞", t("引用", "Quote"), "\n> ", ""],
-    ["list", t("无序列表", "List"), "\n- ", ""],
-    ["link", t("链接", "Link"), "[", "](https://)"],
-    ["</>", t("行内代码", "Code"), "`", "`"],
-  ];
-  const modes = { write: t("写作", "Write"), split: t("分屏", "Split"), preview: t("预览", "Preview") };
+  const modes = {
+    write: t("即时创作", "Instant"),
+    split: t("源码分屏", "Split"),
+    preview: t("成稿预览", "Preview"),
+  };
+
   return <div className="wr-work">
     <div className="wr-between wr-wrap wr-top">
       <div className="wr-actions">
-        <a className="is-icon wr-back" href={studioUrl("library", demo, { space: selected })} data-route-transition="none" aria-label={t("返回文档列表", "Back to library")}><Icon name="arrow"/></a>
-        <select className="st-field" aria-label={t("所属空间", "Space")} disabled={!!saved || task.busy} value={selected} onChange={e => setSelected(e.target.value)}>
-          {spaces.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
-          {saved && !spaces.some(s => s.id === selected) && <option value={selected}>{t("当前空间", "Current space")}</option>}
-        </select>
+        <a
+          className="is-icon wr-back"
+          href={studioUrl("library", demo, { space: selected })}
+          data-route-transition="none"
+          aria-label={t("返回文档列表", "Back to library")}
+        >
+          <Icon name="arrow" />
+        </a>
+        <SelectMenu
+          ariaLabel={t("所属空间", "Space")}
+          disabled={!!saved || task.busy}
+          value={selected}
+          options={spaceOptions}
+          onChange={setSelected}
+        />
+        <span
+          className={
+            "wr-status-pill" +
+            (rtSession ? " is-live" : dirty ? " is-dirty" : saved ? " is-saved" : "")
+          }
+          role="status"
+        >
+          <i aria-hidden="true" />
+          {rtSession
+            ? t("实时协同中", "Live sync")
+            : dirty
+              ? t("未保存更改", "Unsaved edits")
+              : saved
+                ? `${t("已同步", "Synced")} · v${saved.head_version}`
+                : t("新文档草稿", "New draft")}
+        </span>
       </div>
       <div className="wr-actions">
-        {saved && <button className="st-btn" type="button" disabled={task.busy} onClick={() => void toggleRealtime()}
-          title={t("开启或落盘实时协作会话", "Start or flush realtime collaboration session")}>
-          <Icon name="users" size={16} />{rtSession ? t("落盘协同", "Flush live") : t("实时协同", "Live")}
-        </button>}
-        {saved && <button className="is-icon" title={t("版本历史", "Version history")} aria-label={t("版本历史", "Version history")} disabled={dirty || task.busy} onClick={() => setDialog("history")}><Icon name="clock"/></button>}
-        {saved && <button className="is-icon" title={t("审阅链接", "Review links")} aria-label={t("审阅链接", "Review links")} disabled={dirty || task.busy} onClick={() => setDialog("review")}><Icon name="link"/></button>}
-        <button className="st-btn" disabled={task.busy || (!!saved && !dirty)} onClick={() => save()}>{task.busy ? t("保存中…", "Saving…") : t("保存", "Save")}</button>
-        <button className="st-btn st-primary" disabled={task.busy} onClick={() => save("publish")}>{t("发布", "Publish")}<Icon name="arrow" size={16}/></button>
+        <button
+          type="button"
+          className="st-btn wr-outline-toggle"
+          aria-pressed={outlineOpen}
+          onClick={() => setOutlineOpen(v => !v)}
+          title={t("显示或收起章节大纲", "Toggle document outline")}
+        >
+          <Icon name="list" size={15} />
+          {t("大纲", "Outline")}
+          {headings.length > 0 && <span className="wr-count-pill">{headings.length}</span>}
+        </button>
+        {saved && (
+          <button
+            className="st-btn"
+            type="button"
+            disabled={task.busy}
+            onClick={() => void toggleRealtime()}
+            title={t("开启或落盘实时协作会话", "Start or flush realtime collaboration session")}
+          >
+            <Icon name="users" size={16} />
+            {rtSession ? t("落盘协同", "Flush live") : t("实时协同", "Co-edit")}
+          </button>
+        )}
+        {saved && (
+          <button
+            className="is-icon"
+            title={t("版本历史", "Version history")}
+            aria-label={t("版本历史", "Version history")}
+            disabled={dirty || task.busy}
+            onClick={() => setDialog("history")}
+          >
+            <Icon name="clock" />
+          </button>
+        )}
+        {saved && (
+          <button
+            className="is-icon"
+            title={t("审阅链接", "Review links")}
+            aria-label={t("审阅链接", "Review links")}
+            disabled={dirty || task.busy}
+            onClick={() => setDialog("review")}
+          >
+            <Icon name="link" />
+          </button>
+        )}
+        <button className="st-btn" disabled={task.busy || (!!saved && !dirty)} onClick={() => save()}>
+          {task.busy ? t("保存中…", "Saving…") : t("保存", "Save")}
+        </button>
+        <button className="st-btn st-primary" disabled={task.busy} onClick={() => save("publish")}>
+          {t("发布", "Publish")}
+          <Icon name="arrow" size={16} />
+        </button>
       </div>
     </div>
+
     {task.error && <p className="wr-alert" role="alert">{task.error}</p>}
+
     <div className="wr-paper">
       <div className="wr-between wr-wrap wr-toolbar">
-        <div className="wr-formats">
-          {tools.map(([symbol, label, prefix, suffix]) => <button key={symbol} disabled={mode === "preview" || task.busy}
-            title={label} aria-label={label} onClick={() => insert(prefix, suffix, label)}>
-            {symbol === "list" || symbol === "link" ? <Icon name={symbol} size={16}/> : symbol}
-          </button>)}
+        <div className="wr-ribbon-left">
+          <button
+            ref={insertBtnRef}
+            type="button"
+            className="wr-insert-btn"
+            aria-expanded={paletteState !== null}
+            aria-haspopup="dialog"
+            disabled={task.busy}
+            onClick={openBlockPalette}
+          >
+            <Icon name="plus" size={15} />
+            <span>{t("插入内容块", "Insert block")}</span>
+            <Kbd>/</Kbd>
+          </button>
+          <span className="wr-slash-tip">
+            {t("正文中键入 / 随时唤起命令菜单 · 支持粘贴或拖拽上传图片", "Type / anywhere for commands · Paste or drop images")}
+          </span>
         </div>
-        <div className="wr-modes">
-          {(["write", "split", "preview"] as const).map(key => <button type="button" key={key} aria-pressed={mode === key}
-            onClick={() => setMode(key)}>{modes[key]}</button>)}
-        </div>
-      </div>
-      <div className="wr-sheet" data-mode={mode}>
-        <input ref={heading} className="wr-doctitle" value={title} disabled={task.busy} placeholder={t("给文章起个标题", "Your title")}
-          aria-label={t("文章标题", "Document title")} onChange={e => setTitle(e.target.value)} />
-        {!saved && <details className="wr-meta">
-          <summary>{t("摘要与标签（可选，创建时设置）", "Summary and tags (optional, set on creation)")} <Icon name="down" size={14}/></summary>
-          <input className="st-field" value={summary} placeholder={t("摘要", "Summary")} disabled={task.busy}
-            aria-label={t("摘要", "Summary")} onChange={e => setSummary(e.target.value)}/>
-          <input className="st-field" value={tags} disabled={task.busy} placeholder={t("标签，用逗号分隔", "Tags, comma separated")}
-            aria-label={t("标签", "Tags")} onChange={e => setTags(e.target.value)}/>
-        </details>}
-        {saved && saved.tags.length > 0 && <p className="wr-desc">{saved.tags.map(tag => "#" + tag).join("　")}</p>}
-        <div className="wr-pages">
-          {mode !== "preview" && <textarea ref={body} disabled={task.busy} aria-label={t("Markdown 正文", "Markdown content")}
-            placeholder={t("从一句想写的话开始…", "Begin with a thought…")} value={text} onChange={e => setText(e.target.value)}/>}
-          {mode !== "write" && <article className="markdown-body">
-            {preview ? <Suspense fallback="…"><Markdown>{preview}</Markdown></Suspense> : <p>{t("写些内容后，在这里预览。", "Your preview will appear here.")}</p>}
-          </article>}
+        <div className="wr-modes" role="group" aria-label={t("视图模式", "Editor view mode")}>
+          {(["write", "split", "preview"] as const).map(key => (
+            <button type="button" key={key} aria-pressed={mode === key} onClick={() => setMode(key)}>
+              {modes[key]}
+            </button>
+          ))}
         </div>
       </div>
+
+      <div className="wr-stage" data-mode={mode} data-outline={outlineOpen ? "open" : "closed"}>
+        <div className="wr-main-col">
+          <div className="wr-doc-head">
+            <input
+              ref={headingRef}
+              className="wr-doctitle"
+              value={title}
+              disabled={task.busy}
+              placeholder={t("输入文章标题…", "Untitled document…")}
+              aria-label={t("文章标题", "Document title")}
+              onChange={e => setTitle(e.target.value)}
+            />
+            <div className="wr-meta-bar">
+              {(metaEditable || summary) && (
+                <div className="wr-summary-line">
+                  <span className="wr-meta-label">{t("导语", "Lead")}</span>
+                  {metaEditable ? (
+                    <input
+                      type="text"
+                      className="wr-summary-input"
+                      value={summary}
+                      disabled={task.busy}
+                      aria-label={t("文章摘要", "Document summary")}
+                      placeholder={t("补充一句话摘要，用于列表与站点卡片展示（选填）…", "Add a one-line summary for cards and feeds (optional)…")}
+                      onChange={e => setSummary(e.target.value)}
+                    />
+                  ) : (
+                    <p className="wr-summary-static">{summary}</p>
+                  )}
+                </div>
+              )}
+              {(metaEditable || tagList.length > 0) && (
+                <div className="wr-tags-line">
+                  <span className="wr-meta-label">{t("标签", "Tags")}</span>
+                  <TagPillsInput
+                    tags={tagList}
+                    onChange={setTagList}
+                    disabled={!metaEditable || task.busy}
+                    ariaLabel={t("文章标签", "Document tags")}
+                    placeholder={t("输入标签后按回车确认…", "Type a tag and press Enter…")}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="wr-pages" data-mode={mode}>
+            {mode !== "preview" && (
+              <Suspense fallback={<div className="wr-editor-loading">{t("正在初始化创作画布…", "Initializing writing studio…")}</div>}>
+                <VditorSurface
+                  ref={surfaceRef}
+                  initialValue={text}
+                  editorMode={mode === "split" ? "sv" : "ir"}
+                  lang={api.lang}
+                  demo={demo}
+                  disabled={task.busy}
+                  placeholder={t(
+                    "从第一句话开始创作…\n键入 / 插入标题、待办清单、数据表格、Mermaid 流程图或星屿交互组件",
+                    "Begin writing…\nType / to insert headings, checklists, tables, Mermaid diagrams, or interactive blocks",
+                  )}
+                  onChange={setText}
+                  onUploadError={msg => setNotice(msg)}
+                />
+              </Suspense>
+            )}
+            {mode !== "write" && (
+              <article ref={previewPaneRef} className="wr-preview-pane markdown-body">
+                {preview ? (
+                  <Suspense fallback="…"><Markdown>{preview}</Markdown></Suspense>
+                ) : (
+                  <p className="wr-preview-empty">
+                    {t("在编辑器中撰写内容或插入区块后，这里会实时呈现最终发布排版。", "Start writing or insert a block to preview the published layout.")}
+                  </p>
+                )}
+              </article>
+            )}
+          </div>
+        </div>
+
+        {outlineOpen && (
+          <aside className="wr-outline" aria-label={t("章节大纲", "Document outline")}>
+            <div className="wr-outline-head">
+              <strong>{t("章节大纲", "Outline")}</strong>
+              <span>{headings.length ? `${headings.length} ${t("节", "sec")}` : "H1–H3"}</span>
+            </div>
+            {headings.length === 0 ? (
+              <div className="wr-outline-empty">
+                <p>{t("使用 # 标题语法或插入块菜单建立文章结构，大纲将在此实时同步。", "Add # headings or use /h2 to structure your article and navigate sections.")}</p>
+                {mode !== "preview" && (
+                  <button
+                    type="button"
+                    className="st-btn"
+                    onClick={() => insertChosenBlock(EDITOR_BLOCKS[1]!)}
+                  >
+                    <Icon name="plus" size={14} />{t("插入二级标题", "Add H2 heading")}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <nav className="wr-outline-list">
+                {headings.map((h, idx) => (
+                  <button
+                    key={`${h.line}-${h.text}`}
+                    type="button"
+                    data-level={h.level}
+                    className="wr-outline-item"
+                    onClick={() => jumpToOutline(h.text, idx)}
+                  >
+                    <span className="wr-outline-tag">H{h.level}</span>
+                    <span className="wr-outline-text">{h.text}</span>
+                  </button>
+                ))}
+              </nav>
+            )}
+          </aside>
+        )}
+      </div>
+
       <div className="wr-between wr-foot wr-wrap">
-        <span>{count}{t(" 字", " characters")} · {estimateReadingMinutes(text)}{t(" 分钟阅读", " min read")}</span>
-        <span role="status">{!title.trim() && notice ? t("请先填写标题。", "Add a title first.") : dirty ? t("尚未保存", "Unsaved") : notice || (saved ? "v" + saved.head_version : "Markdown")}</span>
+        <div className="wr-foot-stats">
+          <span><strong>{charCount.toLocaleString()}</strong> {t("字", "chars")}</span>
+          <i>·</i>
+          <span><strong>{paraCount}</strong> {t("段", "paragraphs")}</span>
+          <i>·</i>
+          <span>{t("预计", "Est.")} <strong>{estimateReadingMinutes(text)}</strong> {t("分钟阅读", "min read")}</span>
+          {notice && <><i>·</i><span className="wr-foot-notice" role="status">{notice}</span></>}
+        </div>
+        <div className="wr-foot-hints" aria-hidden="true">
+          <span><Kbd>/</Kbd> {t("斜杠块", "Slash menu")}</span>
+          <span><Kbd>Ctrl</Kbd><Kbd>/</Kbd> {t("组件面板", "Block picker")}</span>
+          <span><Kbd>Ctrl</Kbd><Kbd>B</Kbd> {t("加粗", "Bold")}</span>
+          <span><Kbd>Ctrl</Kbd><Kbd>S</Kbd> {t("保存", "Save")}</span>
+        </div>
       </div>
     </div>
-    {saved && dialog === "publish" && <PublishDialog api={api} doc={saved} close={() => setDialog(undefined)}/>}
-    {saved && dialog === "review" && <ReviewDialog api={api} doc={saved} close={() => setDialog(undefined)}/>}
-    {saved && dialog === "history" && <HistoryDialog api={api} doc={saved} close={() => setDialog(undefined)} accept={accept}/>}
+
+    {paletteState && (
+      <BlockPalettePopover
+        anchor={paletteState.anchor}
+        host={paletteState.host}
+        t={t}
+        lang={api.lang}
+        onPick={insertChosenBlock}
+        onClose={() => setPaletteState(null)}
+      />
+    )}
+    {saved && dialog === "publish" && <PublishDialog api={api} doc={saved} close={() => setDialog(undefined)} />}
+    {saved && dialog === "review" && <ReviewDialog api={api} doc={saved} close={() => setDialog(undefined)} />}
+    {saved && dialog === "history" && <HistoryDialog api={api} doc={saved} close={() => setDialog(undefined)} accept={accept} />}
   </div>;
 }

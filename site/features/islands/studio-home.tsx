@@ -60,11 +60,20 @@ export default function Home(props: StudioProps) {
   const editor = (doc: Summary) => studioUrl("editor", demo, { doc: doc.id, space: doc.space_id });
   return <div className="st-home">
     <section className="st-banner">
-      <p>{time?.toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { month: "long", day: "numeric", weekday: "long" })}</p>
+      <p>{time ? (lang === "zh"
+        ? `${time.toLocaleDateString("zh-CN", { month: "long", day: "numeric" })} · ${time.toLocaleDateString("zh-CN", { weekday: "long" })}`
+        : time.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })) : ""}</p>
       <h1>{greeting}{t("，", ", ")}{user.name}</h1>
-      <a className="st-btn st-primary" data-route-transition="none" href={first ? editor(first) : studioUrl("editor", demo)}>
-        <Icon name="pen" size={16} />{first ? t("继续写作", "Resume writing") : t("开始写作", "Start writing")}<Icon name="arrow" size={16} />
-      </a>
+      <div className="st-row" style={{ gap: 10 }}>
+        <a className="st-btn st-primary" data-route-transition="none" href={first ? editor(first) : studioUrl("editor", demo)}>
+          <Icon name="pen" size={16} />{first ? t("继续写作", "Resume writing") : t("开始写作", "Start writing")}<Icon name="arrow" size={16} />
+        </a>
+        {first && (
+          <a className="st-btn" style={{ background: "color-mix(in srgb, var(--paper) 88%, transparent)", backdropFilter: "blur(8px)" }} data-route-transition="none" href={studioUrl("editor", demo)}>
+            <Icon name="plus" size={16} />{t("新建文档", "New document")}
+          </a>
+        )}
+      </div>
     </section>
     <div className="st-home-body">
       <section className="st-panel">
@@ -116,9 +125,12 @@ export default function Home(props: StudioProps) {
         </a>
       </p>
     </section> : <div className="st-starters">
-      {(data?.templates ?? []).map((tpl, i) => <a key={tpl.id} href={studioUrl("templates", demo, { pick: String(i) })} data-route-transition="none" className="st-tpl-card">
-        <strong>{tpl.name}<Icon name="external" size={16} /></strong>
-        {tpl.description && <p className="st-muted">{tpl.description}</p>}
+      {(data?.templates ?? []).map((tpl, i) => <a key={tpl.id} href={studioUrl("templates", demo, { pick: String(i) })} data-route-transition="none">
+        <img src={"/images/islands/" + ["notebook", "forest", "window"][i % 3] + ".webp"} alt="" />
+        <div className="st-tpl-card">
+          <strong>{tpl.name}<Icon name="arrow" size={16} /></strong>
+          {tpl.description && <p className="st-muted">{tpl.description}</p>}
+        </div>
       </a>)}
     </div>}
   </div>;

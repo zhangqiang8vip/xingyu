@@ -46,7 +46,7 @@ export default function Account({ language, initial, unavailable }: { language: 
         return;
       }
       if (forgot) {
-        show("reset-password", t("重置请求已提交。当前服务不发送邮件，请向管理员获取有效重置码。", "Request received. Email delivery is unavailable. Ask your administrator for a valid reset code."));
+        show("reset-password", t("重置申请已记录。请联系空间管理员获取一次性重置码。", "Reset request recorded. Contact your workspace administrator for a one-time reset code."));
       } else if (reset) {
         show("login", t("密码已更新，请重新登录。", "Password changed. Please sign in."));
       } else {
@@ -96,7 +96,7 @@ export default function Account({ language, initial, unavailable }: { language: 
           {forgot && <button disabled={busy} type="button" onClick={() => show("reset-password")}>{t("已有重置码", "I have a code")}</button>}
         </div>
         <a className="ac-demo" href="/studio?demo=1" data-route-transition="none"><Icon name="compass" size={17} />
-          {t("免登录体验工作台", "Try the studio without signing in")}<Icon name="external" size={15} /></a>
+          {t("进入本地工作台", "Open local workspace")}<Icon name="external" size={15} /></a>
       </div>
     </main>
   </div>;

@@ -22,13 +22,19 @@ export function writingApi(demo: boolean, lang: Language) {
     if (!doc || doc.id !== id) throw missing();
     return { ...doc, tags: doc.tags ?? [], content_markdown: doc.content_markdown ?? "" };
   }
-  function commit(doc: Draft, title: string, text: string) {
+  function commit(doc: Draft, change: Change) {
     const state = local();
     const current = state.documents.find(d => d.id === doc.id);
     if (current?.head_version_id !== doc.head_version_id) throw stale();
     const updated: Draft = {
-      ...doc, title, content_markdown: text, head_version: doc.head_version + 1,
-      updated_at: new Date().toISOString(), head_version_id: crypto.randomUUID(),
+      ...doc,
+      title: change.title,
+      content_markdown: change.content_markdown,
+      summary: change.summary,
+      tags: change.tags,
+      head_version: doc.head_version + 1,
+      updated_at: new Date().toISOString(),
+      head_version_id: crypto.randomUUID(),
     };
     state.documents = [updated, ...state.documents.filter(d => d.id !== doc.id)];
     state.revisions[doc.id].unshift(revision(updated));
@@ -74,7 +80,7 @@ export function writingApi(demo: boolean, lang: Language) {
         const created = await request<Draft>("/api/v1/documents", send(change));
         return { ...created, content_markdown: created.content_markdown ?? "", tags: created.tags ?? [] };
       }
-      if (demo) return commit(doc, change.title, change.content_markdown);
+      if (demo) return commit(doc, change);
       // Go 更新只保存标题与正文；摘要和标签在创建时确定。
       const result = await request<Update>(docPath(doc.id), send({
         title: change.title, content_markdown: change.content_markdown, base_version: doc.head_version,
@@ -95,7 +101,13 @@ export function writingApi(demo: boolean, lang: Language) {
     async rollback(doc: Draft, version: Revision) {
       if (demo) {
         if (version.content === undefined) throw missing();
-        return commit(doc, doc.title, version.content);
+        return commit(doc, {
+          title: doc.title,
+          content_markdown: version.content,
+          summary: doc.summary,
+          tags: doc.tags,
+          space_id: doc.space_id,
+        });
       }
       if ((await get(doc.id)).head_version_id !== doc.head_version_id) throw stale();
       const result = await request<Update>(docPath(doc.id) + "/rollback", send({ target_version: version.version }));
@@ -115,7 +127,7 @@ export function writingApi(demo: boolean, lang: Language) {
       return link;
     },
     async sites(): Promise<Site[]> {
-      if (demo) return [{ id: "demo", title: t("海边手记", "Coastal diary"), handle: "demo", status: "active" }];
+      if (demo) return [{ id: "linyu", title: t("海边手记", "Coastal diary"), handle: "linyu", status: "active" }];
       return ((await request<{ sites: Site[] }>("/api/v1/sites")).sites ?? []).filter(s => s.status === "active");
     },
     async posts(site: Site) {

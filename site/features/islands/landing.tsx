@@ -56,8 +56,12 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
             <Icon name="external" size={19} />
           </div>
         </a>)}
-      </div> : <div className="is-empty" style={{ padding: "36px 0", color: "var(--faint)" }}>
-        {t("暂未发布公开文章。登录工作台即可写下并发布第一篇。", "No public posts yet. Sign in to Studio to publish your first article.")}
+      </div> : <div className="is-empty" style={{ padding: "32px 28px", borderRadius: 20, border: "1px solid var(--rule)", background: "var(--paper)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+        <div>
+          <strong style={{ display: "block", fontSize: 16, color: "var(--tone)", marginBottom: 4 }}>{t("暂未发布公开文章", "No public posts yet")}</strong>
+          <span style={{ color: "var(--faint)", fontSize: 14 }}>{t("在工作台写下第一篇笔记并一键发布，公开博客会自动呈现到这里。", "Write your first note in Studio and publish it to appear here.")}</span>
+        </div>
+        <a className="is-btn" href="/studio" data-route-transition="none">{t("前往工作台", "Open Studio")}<Icon name="arrow" size={17} /></a>
       </div>}
     </div>
   </section>;

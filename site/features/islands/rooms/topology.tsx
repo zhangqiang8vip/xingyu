@@ -1,3 +1,4 @@
+import { Icon } from "../icons";
 import type { Snapshot, Translate } from "./api";
 import { AgentIcon, brandOf } from "./agent-icons";
 
@@ -15,6 +16,7 @@ export default function Topology({ data, room, maxHeadByRoom, live, t, onDispatc
   const activeRoom = room || data.rooms[0] || "default";
   const pendingCount = data.pending_decisions.length;
   const leaseCount = data.active_leases.length;
+  const totalAgents = relays.reduce((sum, n) => sum + n.agents.length, 0);
 
   return <section className="rm-dock" aria-label={t("在线工作站", "Online Workstations")}>
     <div className="rm-dock-hub">
@@ -30,19 +32,22 @@ export default function Topology({ data, room, maxHeadByRoom, live, t, onDispatc
           <span className="rm-sonar" data-live={live} />
           <strong>#{activeRoom}</strong>
         </div>
-        <span className="rm-meta-quiet">
-          {relays.length} {t("台在线", "online")}
-          {leaseCount > 0 ? ` · ${leaseCount} ${t("锁", "locks")}` : ""}
-          {pendingCount > 0 ? ` · ${pendingCount} ${t("待拍板", "pending")}` : ""}
-        </span>
+        <div className="rm-dock-kpis">
+          <span>{relays.length} {t("台设备在线", "devices")}</span>
+          <i>·</i>
+          <span>{totalAgents} {t("个终端智能体", "CLI agents")}</span>
+          {leaseCount > 0 && <><i>·</i><span>{leaseCount} {t("项文件锁", "locks")}</span></>}
+          {pendingCount > 0 && <><i>·</i><span className="rm-arch-warn">{pendingCount} {t("项待确认", "pending")}</span></>}
+        </div>
       </div>
     </div>
 
     <div className="rm-dock-divider" aria-hidden="true" />
 
     {!relays.length ? <div className="rm-dock-empty">
-      <span>{t("暂无在线设备，本地运行", "No device online — run")}</span>
+      <span>{t("暂无在线设备，在项目终端运行", "No device online — run")}</span>
       <code>xingyu up</code>
+      <span>{t("即可自动接入多端协作总线", "to connect your local CLI tools")}</span>
     </div> : <div className="rm-dock-nodes">
       {relays.map(node => {
         const entries = Object.entries(node.rooms_meta ?? {});
@@ -52,16 +57,19 @@ export default function Topology({ data, room, maxHeadByRoom, live, t, onDispatc
         const sessionCount = meta?.sessions?.length ?? 0;
         return <div className="rm-dock-node" key={node.node_id}>
           <div className="rm-between">
-            <div className="rm-tags" style={{ gap: 8 }}>
+            <div className="rm-tags" style={{ gap: 7 }}>
+              <span className="rm-node-icon"><Icon name="system" size={14} /></span>
               <strong className="rm-arch-name">{node.node_id}</strong>
-              {meta && <span className="rm-meta-quiet">
-                {meta.branch || "main"}{meta.head_sha ? ` · ${meta.head_sha.slice(0, 7)}` : ""}
-              </span>}
+              {meta && (
+                <span className="rm-branch-pill">
+                  {meta.branch || "main"}{meta.head_sha ? ` · ${meta.head_sha.slice(0, 7)}` : ""}
+                </span>
+              )}
             </div>
-            <div className="rm-tags" style={{ gap: 8 }}>
-              {sessionCount > 0 && <span className="rm-meta-quiet">{sessionCount} {t("会话", "sessions")}</span>}
-              <span className="rm-arch-state" data-fresh={isFresh}>
-                {isFresh ? t("最新", "Fresh") : t("滞后", "Behind")}
+            <div className="rm-tags" style={{ gap: 6 }}>
+              {sessionCount > 0 && <span className="rm-meta-pill">{sessionCount} {t("活跃会话", "sessions")}</span>}
+              <span className="rm-state-pill" data-fresh={isFresh}>
+                {isFresh ? t("最新", "Synced") : t("滞后", "Behind")}
               </span>
             </div>
           </div>
@@ -70,9 +78,10 @@ export default function Topology({ data, room, maxHeadByRoom, live, t, onDispatc
               disabled={!data.can_post}
               style={{ ["--agent-color" as string]: brandOf(a).color }}
               onClick={() => onDispatchAgent(node.node_id, a, metaRoom)}
-              title={t(`点击向 ${node.node_id} 的 @${a} 派单`, `Dispatch to @${a} on ${node.node_id}`)}>
+              title={t(`点击向 ${node.node_id} 上的 @${a} 指派任务`, `Click to assign task to @${a} on ${node.node_id}`)}>
               <AgentIcon name={a} size={15} />
               <span>{a}</span>
+              <small className="rm-agent-cta">{t("指派", "Assign")}</small>
             </button>)}
           </div>
         </div>;

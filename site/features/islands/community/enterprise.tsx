@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { request } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import { Copy } from "../tools/shared";
 import { Line, useAction, type SectionProps } from "./shared";
 
@@ -10,8 +11,9 @@ export function Enterprise({ demo, locale }: SectionProps) {
   const { t } = locale;
   const action = useAction(locale);
   const [providers, setProviders] = useState<Provider[]>(() => demo ? [
-    { id: "oidc-demo-1", name: "Okta / Google Workspace", protocol: "oidc", issuer_url: "https://accounts.google.com", allowed_domains: ["xingyu.example"] },
+    { id: "oidc-1", name: "Google Workspace", protocol: "oidc", issuer_url: "https://accounts.google.com", allowed_domains: ["xingyu.space"] },
   ] : []);
+  const [adding, setAdding] = useState(false);
   const [protocol, setProtocol] = useState("oidc");
   const [name, setName] = useState("");
   const [issuer, setIssuer] = useState("");
@@ -46,8 +48,8 @@ export function Enterprise({ demo, locale }: SectionProps) {
         });
         setProviders(prev => [res, ...prev]);
       }
-      setName(""); setIssuer(""); setClientId(""); setSecret(""); setDomains("");
-    }, t("SSO 身份提供商已注册。", "SSO provider registered."));
+      setName(""); setIssuer(""); setClientId(""); setSecret(""); setDomains(""); setAdding(false);
+    }, t("SSO 身份提供商已保存。", "SSO provider saved."));
   }
 
   function testLoginUrl(id: string) {
@@ -63,48 +65,59 @@ export function Enterprise({ demo, locale }: SectionProps) {
 
   return <>
     <section className="st-panel st-stack">
-      <h2 className="st-title">{t("企业单点登录 (OIDC / SAML SSO)", "Enterprise SSO (OIDC / SAML)")}</h2>
-      <p className="st-muted">{t("接入企业身份提供商（Google Workspace、Okta、Entra ID 等），实现统一身份认证与域名绑定。", "Connect your corporate identity provider (Google Workspace, Okta, Entra ID) for single sign-on.")}</p>
-      <form className="st-stack" onSubmit={registerProvider}>
-        <div className="st-row">
-          <label style={{ flex: 1, minWidth: 180 }}>{t("提供商名称", "Provider name")}
-            <input className="st-field" required value={name} onChange={e => setName(e.target.value)} placeholder="Google Workspace / Okta" />
-          </label>
-          <label style={{ width: 150 }}>{t("协议", "Protocol")}
-            <select className="st-field" value={protocol} onChange={e => setProtocol(e.target.value)}>
-              <option value="oidc">OIDC</option>
-              <option value="saml">SAML 2.0</option>
-            </select>
-          </label>
+      <div className="cm-between">
+        <div>
+          <h2 className="st-title">{t("企业单点登录 (OIDC / SAML)", "Enterprise SSO (OIDC / SAML)")}</h2>
+          <p className="st-muted" style={{ marginTop: 4 }}>{t("接入企业身份提供商（Google Workspace、Okta、Entra ID 等），实现统一身份认证与邮箱域名绑定。", "Connect your corporate identity provider (Google Workspace, Okta, Entra ID) for single sign-on.")}</p>
         </div>
-        <label>Issuer URL
+        <button type="button" className={adding ? "st-btn" : "st-btn st-primary"} onClick={() => setAdding(v => !v)}>
+          <Icon name={adding ? "close" : "plus"} size={16} />{adding ? t("取消", "Cancel") : t("添加提供商", "Add provider")}
+        </button>
+      </div>
+      {adding && <form className="cm-form" onSubmit={registerProvider}>
+        <label className="cm-label">{t("提供商名称", "Provider name")}
+          <input className="st-field" required value={name} onChange={e => setName(e.target.value)} placeholder="Google Workspace / Okta" />
+        </label>
+        <label className="cm-label">{t("协议", "Protocol")}
+          <SelectMenu
+            ariaLabel={t("协议", "Protocol")}
+            value={protocol}
+            options={[
+              { value: "oidc", label: "OIDC (OpenID Connect)" },
+              { value: "saml", label: "SAML 2.0" },
+            ]}
+            onChange={setProtocol}
+          />
+        </label>
+        <label className="cm-label">Issuer URL
           <input className="st-field" type="url" required value={issuer} onChange={e => setIssuer(e.target.value)} placeholder="https://accounts.google.com" />
         </label>
-        <div className="st-row">
-          <label style={{ flex: 1, minWidth: 200 }}>Client ID
-            <input className="st-field" required value={clientId} onChange={e => setClientId(e.target.value)} />
-          </label>
-          <label style={{ flex: 1, minWidth: 200 }}>Client Secret
-            <input className="st-field" type="password" value={secret} onChange={e => setSecret(e.target.value)} />
-          </label>
-        </div>
-        <label>{t("允许的企业邮箱域名（逗号分隔）", "Allowed email domains (comma-separated)")}
-          <input className="st-field" value={domains} onChange={e => setDomains(e.target.value)} placeholder="acme.com, acme.io" />
+        <label className="cm-label">{t("允许的企业邮箱域名", "Allowed domains")}
+          <input className="st-field" value={domains} onChange={e => setDomains(e.target.value)} placeholder="xingyu.space" />
         </label>
-        <button type="submit" className="st-btn st-primary" disabled={action.busy}>
-          <Icon name="plus" size={16} />{t("注册 SSO 提供商", "Register SSO provider")}
-        </button>
-      </form>
+        <label className="cm-label">Client ID
+          <input className="st-field" required value={clientId} onChange={e => setClientId(e.target.value)} />
+        </label>
+        <label className="cm-label">Client Secret
+          <input className="st-field" type="password" value={secret} onChange={e => setSecret(e.target.value)} />
+        </label>
+        <div>
+          <button type="submit" className="st-btn st-primary" disabled={action.busy}>
+            {t("保存提供商", "Save provider")}
+          </button>
+        </div>
+      </form>}
       {action.feedback}
       {authUrl && <div className="st-row"><code>{authUrl}</code><Copy value={authUrl} t={t} /></div>}
-      {providers.map(p => <div className="cm-person" key={p.id}>
-        <span className="cm-icon"><Icon name="users" /></span>
-        <div className="cm-main">
-          <h3>{p.name} <small>{p.protocol.toUpperCase()}</small></h3>
-          <p>{p.issuer_url}{p.allowed_domains?.length ? " · " + p.allowed_domains.join(", ") : ""}</p>
-        </div>
-        <button type="button" className="st-btn" onClick={() => testLoginUrl(p.id)}>{t("获取登录链接", "Login URL")}</button>
-      </div>)}
+      {!providers.length ? <p className="st-muted">{t("暂未绑定企业单点登录提供商。", "No enterprise SSO providers configured yet.")}</p> :
+        providers.map(p => <div className="cm-person" key={p.id}>
+          <span className="cm-icon"><Icon name="users" /></span>
+          <div className="cm-main">
+            <h3>{p.name} <small>{p.protocol.toUpperCase()}</small></h3>
+            <p>{p.issuer_url}{p.allowed_domains?.length ? " · " + p.allowed_domains.join(", ") : ""}</p>
+          </div>
+          <button type="button" className="st-btn" onClick={() => testLoginUrl(p.id)}>{t("获取登录链接", "Login URL")}</button>
+        </div>)}
     </section>
 
     <section className="st-panel st-stack">

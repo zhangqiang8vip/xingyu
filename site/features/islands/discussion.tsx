@@ -57,7 +57,7 @@ export default function Discussion({ handle, slug, local, locale: { t, lang } }:
         onChange={e=>{setBody(e.target.value);setSent(false);}} />
       {task.error && <p role="alert">{task.error}</p>}
       <div><span role="status">{sent ? t("已提交，等待审核。","Submitted for review.") : local ?
-        t("体验留言仅保存在此浏览器。","Demo comments stay in this browser.") : t("审核后公开显示。","Published after review.")}</span>
+        t("留言提交后将展示在文章下方。","Your comment will appear below.") : t("审核后公开显示。","Published after review.")}</span>
         <button className="is-btn is-primary" disabled={task.busy || !body.trim()}>{t("提交留言","Submit")}</button></div>
     </form>
   </section>;

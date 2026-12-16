@@ -42,7 +42,7 @@ export default function Studio({ demo, language, view: initialView, account, ini
 }) {
   const locale = useLanguage(language);
   const { t } = locale;
-  const user = account ?? { name: t("林屿","Lin Yu"), email:"", role:"admin", id:"demo" };
+  const user = account ?? { name: t("林屿","Lin Yu"), email:"linyu@xingyu.space", role:"admin", id:"usr_01j8xingyu9k" };
   if (initialHome && !demo) {
     seedHomeDesk(`${user.id}:${language}`, initialHome);
   }

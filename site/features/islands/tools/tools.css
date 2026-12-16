@@ -2,10 +2,12 @@
 .xt :is(strong,label) { font-weight: 600; color: var(--tone); }
 .xt label { font-size: 14px; }
 .xt .st-title small, .xt-line small, .xt-file small { font-weight: 400; font-size: 13px; color: var(--faint); }
-.xt-tabs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.xt-tabs button { color: var(--body); font-size: 14px; padding: 8px 16px; border-radius: 24px; font-weight: 550; }
-.xt-tabs button:hover { color: var(--sea); }
-.xt-tabs button[aria-pressed=true] { background: var(--tone); color: var(--paper); }
+.xt-tabs { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; background: color-mix(in srgb, var(--rule) 55%, var(--paper)); padding: 4px; border-radius: 13px; width: fit-content; max-width: 100%; }
+.xt-tabs button { color: var(--body); font-size: 13.5px; padding: 7px 15px; border-radius: 10px; font-weight: 540; }
+.xt-tabs button:hover { color: var(--tone); }
+.xt-tabs button[aria-pressed=true] { background: var(--paper); color: var(--sea); font-weight: 620; box-shadow: 0 1px 3px rgba(16, 41, 69, .08); }
+[data-theme="dark"] .xt-tabs { background: rgba(6, 16, 31, .6); border: 1px solid var(--rule); }
+[data-theme="dark"] .xt-tabs button[aria-pressed=true] { background: #172b46; color: #8cc4ff; box-shadow: 0 1px 4px rgba(0, 0, 0, .38); }
 .xt-between, .xt-line { display: flex; align-items: center; gap: 14px; justify-content: space-between; min-width: 0; }
 .xt-between .st-field { max-width: min(45%, 265px); }
 .xt-between :is(.st-btn,.is-icon), .xt-line .st-btn { flex-shrink: 0; }
@@ -30,20 +32,20 @@
 .xt-endpoint .xt-between { background: var(--paper); border: 1px solid var(--rule); padding: 6px 6px 6px 14px; border-radius: 12px; }
 .xt-endpoint code { color: var(--sea); font: 14px/1.5 ui-monospace,Consolas,monospace; }
 .xt-chat { display: flex; flex-direction: column; gap: 18px; }
-.xt-chat .xt-between select { max-width: min(60%, 270px); font-size: 14px; text-overflow: ellipsis; }
+.xt-chat .xt-between :is(select, .ui-select) { max-width: min(62%, 300px); font-size: 14px; text-overflow: ellipsis; }
 .xt-log { min-height: 280px; height: clamp(320px,calc(100svh - 490px),650px); overflow-y: auto; overscroll-behavior: contain; padding-inline: 6px; }
 .xt-welcome { min-height: 100%; display: flex; align-items: center; flex-direction: column; justify-content: center; text-align: center; padding: 8px; }
 .xt-beacon { width: 146px; height: 98px; background: center / contain no-repeat url("/images/islands/island.webp"); }
 [data-theme="dark"] .xt-beacon { background-image: url("/images/islands/night.webp"); border-radius: 20px; }
 .xt-welcome h2 { margin: 13px 0 6px; font-size: 25px; letter-spacing: -.03em; }
 .xt-prompts { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 21px; }
-.xt-prompts button { border: 1px solid var(--rule); padding: 9px 13px; border-radius: 14px; color: var(--body); display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.xt-prompts button:hover { color: var(--sea); background: var(--hint); }
+.xt-prompts button { border: 1px solid var(--rule); background: var(--paper); padding: 10px 15px; border-radius: 14px; color: var(--body); display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 520; box-shadow: 0 1px 3px rgba(16, 41, 69, .04); transition: border-color .15s ease, background-color .15s ease, transform .15s ease; }
+.xt-prompts button:hover { color: var(--sea); background: var(--hint); border-color: color-mix(in srgb, var(--sea) 30%, transparent); transform: translateY(-1px); }
 .xt-prompts svg { color: var(--sea); }
 .xt-composer { border: 1px solid var(--rule); box-shadow: 0 4px 20px #12356009; padding: 15px; border-radius: 16px; }
 .xt-composer:focus-within { border-color: var(--sea); box-shadow: 0 0 0 3px var(--hint); }
-.xt-composer textarea { display: block; width: 100%; border: 0; min-height: 72px; max-height: 38svh; outline: 0; line-height: 1.6; resize: vertical; margin-bottom: 8px; color: var(--tone); }
-.xt-composer select { color: var(--body); background: var(--wash); padding: 8px; border-radius: 10px; }
+.xt-composer textarea { display: block; width: 100%; border: 0; min-height: 76px; max-height: 38svh; outline: 0; line-height: 1.65; resize: none; margin-bottom: 10px; color: var(--tone); background: transparent; }
+.xt-composer select { color: var(--body); background: var(--wash); border: 1px solid var(--rule); padding: 7px 12px; border-radius: 10px; font-size: 13.5px; }
 .xt-question { white-space: pre-wrap; width: fit-content; max-width: 84%; margin-left: auto; background: var(--hint); color: var(--tone); padding: 10px 17px; border-radius: 16px 16px 3px 16px; }
 .xt-reply { display: flex; gap: 13px; padding: 22px 0 28px; font-size: 15px; line-height: 1.85; }
 .xt-reply > svg { color: var(--sea); margin-top: 4px; }

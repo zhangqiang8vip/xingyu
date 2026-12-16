@@ -67,8 +67,8 @@ function Diagnostics(props: SectionProps) {
   const data = result.data;
   return <section className="st-panel">
     <div className="cm-between cm-inbox-top">
-      <h2 className="st-title">{demo ? t("系统诊断示例", "Sample diagnostics") : t("系统诊断", "Diagnostics")}</h2>
-      {!demo && <button type="button" className="cm-action" onClick={result.refresh}>{t("重新检查", "Refresh")}<Icon name="arrow" size={15} /></button>}
+      <h2 className="st-title">{t("系统运行诊断", "System diagnostics")}</h2>
+      <button type="button" className="cm-action" onClick={result.refresh}>{t("重新检查", "Refresh")}<Icon name="arrow" size={15} /></button>
     </div>
     {result.status}
     {data && <>

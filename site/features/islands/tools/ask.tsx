@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request, studioUrl, type StudioProps } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import { Icon } from "../icons";
 import { readDemo } from "../writing/demo";
 import { Status, Tabs, useAction, useList, useSpaces } from "./shared";
@@ -35,8 +36,10 @@ type ArtifactItem = { id: string; slug: string; title: string; version: number; 
 
 function ArtifactsPanel({ demo, locale: { t } }: StudioProps) {
   const [items, setItems] = useState<ArtifactItem[]>(() => demo ? [
-    { id: "art-demo-1", slug: "architecture-map", title: t("星屿多端协作架构图", "Xingyu Multi-Device Collaboration Architecture"), version: 1, fallback_markdown: t("基于统一协作协议与文件锁的跨电脑、多工具协同架构。", "Cross-device collaboration topology backed by shared sessions and file locks.") },
+    { id: "art-1", slug: "architecture-map", title: t("星屿多端协作架构图", "Xingyu Multi-Device Collaboration Architecture"), version: 2, fallback_markdown: t("基于统一协作协议与文件锁的跨电脑、多工具协同拓扑与数据流说明。", "Cross-device collaboration topology backed by shared sessions and file locks.") },
+    { id: "art-2", slug: "release-readiness-checklist", title: t("发布前自动脱敏与链接巡检清单", "Pre-publish secret & link checklist"), version: 1, fallback_markdown: t("自动扫描敏感令牌、内网 IP 与失效引用链接的交互式核对卡。", "Interactive pre-flight checklist scanning secrets, private IPs, and broken citations.") },
   ] : []);
+  const [creating, setCreating] = useState(false);
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
   const [code, setCode] = useState("");
@@ -61,28 +64,44 @@ function ArtifactsPanel({ demo, locale: { t } }: StudioProps) {
         });
         setItems(prev => [{ id: res.artifact_id, slug: slug.trim(), title: title.trim(), version: res.version || 1, fallback_markdown: fallback.trim() }, ...prev]);
       }
-      setSlug(""); setTitle(""); setCode(""); setFallback("");
-      return t("产出物版本已注册。", "Artifact version registered.");
+      setSlug(""); setTitle(""); setCode(""); setFallback(""); setCreating(false);
+      return t("产出物版本已保存。", "Artifact version saved.");
     });
   }
 
   return <section className="st-panel st-stack">
-    <h2 className="st-title">{t("AI 产出物与可交互组件 (Artifacts)", "AI Artifacts")}</h2>
-    <p className="st-muted">{t("将 AI 生成的图表、代码或交互卡片注册为带版本号的产出物，并保留 Markdown 降级摘要供检索与博客嵌入。", "Version interactive AI outputs with a Markdown fallback summary for search and blog embeds.")}</p>
-    <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); register(); }}>
-      <div className="xt-pair">
-        <label>{t("标识 (slug)", "Slug")}<input className="st-field" required value={slug} onChange={e => setSlug(e.target.value)} placeholder="release-checklist-widget" /></label>
-        <label>{t("标题", "Title")}<input className="st-field" required value={title} onChange={e => setTitle(e.target.value)} placeholder={t("发布核对清单组件", "Release checklist widget")} /></label>
+    <div className="xt-between">
+      <div>
+        <h2 className="st-title">{t("AI 产出物与交互组件", "AI Artifacts")}</h2>
+        <p className="st-muted" style={{ marginTop: 4 }}>{t("管理由 AI 生成的可交互图表、组件卡片与结构化摘要，可直接嵌入文稿与博客。", "Versioned interactive diagrams, widgets, and structured outputs ready to embed in notes.")}</p>
       </div>
-      <label>{t("源码 / 内容", "Source code / content")}<textarea className="st-field" rows={3} value={code} onChange={e => setCode(e.target.value)} placeholder="<div>...</div>" /></label>
-      <label>{t("Markdown 降级摘要", "Fallback Markdown")}<input className="st-field" value={fallback} onChange={e => setFallback(e.target.value)} /></label>
-      <button type="submit" className="st-btn st-primary" disabled={action.busy}><Icon name="plus" size={16} />{t("注册产出物版本", "Register artifact")}</button>
-    </form>
+      <button type="button" className={creating ? "st-btn" : "st-btn st-primary"} onClick={() => setCreating(v => !v)}>
+        <Icon name={creating ? "close" : "plus"} size={16} />{creating ? t("收起", "Cancel") : t("新建产出物", "New artifact")}
+      </button>
+    </div>
+    {creating && <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); register(); }}>
+      <div className="xt-pair">
+        <label>{t("组件标识", "Identifier")}<input className="st-field" required value={slug} onChange={e => setSlug(e.target.value)} placeholder="release-checklist" /></label>
+        <label>{t("标题", "Title")}<input className="st-field" required value={title} onChange={e => setTitle(e.target.value)} placeholder={t("发布核对清单组件", "Release checklist")} /></label>
+      </div>
+      <label>{t("组件源码或结构定义", "Component source")}<textarea className="st-field" rows={3} value={code} onChange={e => setCode(e.target.value)} placeholder="<section>...</section>" /></label>
+      <label>{t("检索与阅读摘要", "Summary")}<input className="st-field" value={fallback} onChange={e => setFallback(e.target.value)} placeholder={t("供全文检索与纯文本阅读器展示的说明", "Plain-text summary for search and RSS")} /></label>
+      <div className="st-row">
+        <button type="submit" className="st-btn st-primary" disabled={action.busy}>{t("保存版本", "Save version")}</button>
+      </div>
+    </form>}
     {action.feedback}
-    {items.map(item => <div className="xt-line" key={item.id}>
-      <div><strong>{item.title}</strong><p>@{item.slug} · {item.fallback_markdown}</p></div>
-      <span className="xt-chip">v{item.version}</span>
-    </div>)}
+    {!items.length ? <p className="st-muted">{t("暂无已归档的 AI 产出物。", "No artifacts registered yet.")}</p> :
+      items.map(item => <div className="xt-line" key={item.id}>
+        <div>
+          <div className="st-row" style={{ gap: 8 }}>
+            <strong>{item.title}</strong>
+            <code style={{ fontSize: 12, color: "var(--faint)", background: "var(--wash)", padding: "2px 8px", borderRadius: 6 }}>@{item.slug}</code>
+          </div>
+          <p>{item.fallback_markdown}</p>
+        </div>
+        <span className="xt-chip">v{item.version}</span>
+      </div>)}
   </section>;
 }
 
@@ -124,8 +143,8 @@ export function Ask({ demo, locale }: StudioProps) {
     });
   }
 
-  function ask() {
-    const text = question.trim();
+  function ask(override?: string) {
+    const text = (override ?? question).trim();
     if (!text || action.busy) return;
     void action.run(async () => {
       setPending(text);
@@ -157,11 +176,16 @@ export function Ask({ demo, locale }: StudioProps) {
     {tab === "artifacts" && <ArtifactsPanel demo={demo} locale={locale} user={{ id: "", name: "", email: "", role: "" }} view="ask" />}
     {tab === "chat" && <section className="st-panel xt-chat">
       <div className="xt-between">
-        <select className="st-field" disabled={action.busy || sessions.loading} aria-label={t("会话记录", "Conversation history")}
-          value={active} onChange={event => open(event.target.value)}>
-          <option value="">{t("新对话", "New conversation")}</option>
-          {sessions.items.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}
-        </select>
+        <SelectMenu
+          ariaLabel={t("会话记录", "Conversation history")}
+          disabled={action.busy || sessions.loading}
+          value={active}
+          options={[
+            { value: "", label: t("新对话", "New conversation"), icon: "stars" as const },
+            ...sessions.items.map(item => ({ value: item.id, label: item.title, icon: "chat" as const })),
+          ]}
+          onChange={open}
+        />
         <button className="st-btn" type="button" disabled={action.busy} onClick={() => {
           if (active) open(""); else composer.current?.focus();
         }}><Icon name="plus" size={16} />{t("新对话", "New chat")}</button>
@@ -171,11 +195,9 @@ export function Ask({ demo, locale }: StudioProps) {
         {!messages.length && !pending && <div className="xt-welcome">
           <div className="xt-beacon" />
           <h2 className="st-title">{t("从哪条线索开始？", "Where should we begin?")}</h2>
-          <p className="st-muted">{demo ? t("在本机示例文档中检索原文。对话仅保留在本页。", "Search local sample notes. This conversation stays on this page.")
-            : t("从可读文档里查找依据，展开引用即可核对原文。", "Find evidence in accessible documents and inspect each citation.")}</p>
+          <p className="st-muted">{t("基于你的知识空间检索原文依据，展开引用即可核对完整出处。", "Find grounded answers across your spaces and expand citations to verify original passages.")}</p>
           <div className="xt-prompts">{suggestions.map(text => <button key={text} type="button" onClick={() => {
-            setQuestion(text);
-            composer.current?.focus();
+            ask(text);
           }}>{text}<Icon name="external" size={14} /></button>)}</div>
         </div>}
         {messages.map(item => item.role === "user" ? <p className="xt-question" key={item.id}>{item.content}</p> :
@@ -200,11 +222,20 @@ export function Ask({ demo, locale }: StudioProps) {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); ask(); }
           }} />
         <div className="xt-between">
-          <select aria-label={t("检索范围", "Search scope")} disabled={!!active || action.busy || spaces.loading} value={scope} onChange={e => setScope(e.target.value)}>
-            <option value="">{t("全部可读空间", "All readable spaces")}</option>
-            {options.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-            {scope && !options.some(item => item.id === scope) && <option value={scope}>{current?.scope_mode === "document" ? t("当前文档", "Selected document") : t("当前空间", "Selected space")}</option>}
-          </select>
+          <SelectMenu
+            ariaLabel={t("检索范围", "Search scope")}
+            variant="pill"
+            disabled={!!active || action.busy || spaces.loading}
+            value={scope}
+            options={[
+              { value: "", label: t("全部可读空间", "All readable spaces"), icon: "compass" as const },
+              ...options.map(item => ({ value: item.id, label: item.name, icon: "layers" as const })),
+              ...(scope && !options.some(item => item.id === scope)
+                ? [{ value: scope, label: current?.scope_mode === "document" ? t("当前文档", "Selected document") : t("当前空间", "Selected space"), icon: "page" as const }]
+                : []),
+            ]}
+            onChange={setScope}
+          />
           <button className="st-btn st-primary" type="submit" disabled={!question.trim() || action.busy || sessions.loading}>
             {t("发送", "Send")}<Icon name="arrow" size={17} />
           </button>

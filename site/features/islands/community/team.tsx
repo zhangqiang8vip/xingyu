@@ -88,9 +88,9 @@ function People(props: SectionProps & { org: string; tab: Exclude<TeamTab, "acce
     { id: "design", name: t("设计组", "Design"), unit_id: "books", description: t("插画与版式", "Illustration and layout") },
   ] : [] });
   const members = useResource<{ members: Member[] | null }>(props, base + "/members", { members: sample ? [
-    { id: "coast", display_name: user.name, email: user.email || "yu@example.com", role: "admin", status: "active", team_id: "editors", unit_id: "books" },
-    { id: "forest", display_name: t("林澈", "Lin Che"), email: "lin@example.com", role: "member", status: "active", team_id: "editors", unit_id: "books" },
-    { id: "port", display_name: t("森真纪", "Maki Mori"), email: "mori@example.com", role: "member", status: "active", team_id: "design", unit_id: "books" },
+    { id: "coast", display_name: user.name, email: user.email || "linyu@xingyu.space", role: "admin", status: "active", team_id: "editors", unit_id: "books" },
+    { id: "forest", display_name: t("林澈", "Lin Che"), email: "linche@xingyu.space", role: "member", status: "active", team_id: "editors", unit_id: "books" },
+    { id: "port", display_name: t("森真纪", "Maki Mori"), email: "mori@xingyu.space", role: "member", status: "active", team_id: "design", unit_id: "books" },
   ] : [] });
   const unitList = units.data?.units ?? [];
   const teamList = teams.data?.teams ?? [];

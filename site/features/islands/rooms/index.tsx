@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { studioUrl, type StudioProps } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import { distillDecisionToMemory, leaseResource, parseRelayBody, postMessage, time, useRoom, type Lease, type Message, type Post, type Question, type Snapshot } from "./api";
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
@@ -108,12 +109,12 @@ function AdrReaderDrawer({ adr, related, queueIndex, queueTotal, lang, t, canPos
     }
   }
 
-  return <dialog className="rm-drawer rm-decision-drawer" ref={modal} aria-label={t("阅读与拍板决策", "Read & decide ADR")}
+  return <dialog className="rm-drawer rm-decision-drawer" ref={modal} aria-label={t("查看与确认方案", "Review & confirm decision")}
     onCancel={e => { e.preventDefault(); close(); }}
     onClick={e => { if (e.target === e.currentTarget) close(); }}>
     <div className="rm-drawer-shell">
       {adr.pending && <div className="rm-decision-banner">
-        <span>● [NEED_DECISION] {t("Agent 已暂停并等待你的拍板", "Agent paused awaiting your decision")}</span>
+        <span>● {t("AI 已暂停当前任务，等待你的确认", "Agent paused awaiting your confirmation")}</span>
         <div className="st-row" style={{ gap: 8 }}>
           {queueTotal && queueTotal > 1 && <span>{(queueIndex ?? 0) + 1} / {queueTotal}</span>}
           {onNext && queueTotal && queueTotal > 1 && <button type="button" className="st-btn" style={{ minHeight: 26, padding: "2px 9px", fontSize: 12 }} onClick={onNext}>
@@ -123,8 +124,8 @@ function AdrReaderDrawer({ adr, related, queueIndex, queueTotal, lang, t, canPos
       </div>}
       <header className="rm-drawer-head">
         <div>
-          <h2>{adr.pending ? t("待拍板决策", "Pending Decision") : t("ADR 架构决策详情", "ADR Decision")}</h2>
-          <p>#{adr.room}{adr.session ? ` · [XY:${adr.room}/${adr.session}]` : ""} · @{adr.from_agent} · {time(adr.at, lang)}</p>
+          <h2>{adr.pending ? t("待确认方案", "Pending Confirmation") : t("关键决策详情", "Decision Record")}</h2>
+          <p>#{adr.room}{adr.session ? ` · ${adr.session}` : ""} · @{adr.from_agent} · {time(adr.at, lang)}</p>
         </div>
         <button className="is-icon" type="button" onClick={close} aria-label={t("关闭", "Close")}>
           <Icon name="close" size={19} />
@@ -133,7 +134,7 @@ function AdrReaderDrawer({ adr, related, queueIndex, queueTotal, lang, t, canPos
       <div className="rm-drawer-body">
         <div className="rm-tags">
           <span className={adr.pending ? "rm-tag rm-tag-warn" : "rm-tag rm-tag-ok"}>
-            {adr.pending ? t("阻塞等待拍板", "Blocking") : t("已拍板 ADR", "Decided ADR")}
+            {adr.pending ? t("等待确认", "Awaiting input") : t("已确认", "Confirmed")}
           </span>
           {adr.git_commit && <span className="rm-code">git:{adr.git_commit.slice(0, 7)}</span>}
         </div>
@@ -166,18 +167,18 @@ function AdrReaderDrawer({ adr, related, queueIndex, queueTotal, lang, t, canPos
           </button>)}
         </div>}
         <textarea className="rm-drawer-textarea" rows={3} required value={reply} onChange={e => setReply(e.target.value)}
-          placeholder={t("输入你的拍板结论（Ctrl + Enter 立即解除阻塞）…", "Type your decision (Ctrl + Enter to unblock)…")} />
+          placeholder={t("输入你的结论（Ctrl + Enter 立即确认并继续）…", "Type your decision (Ctrl + Enter to confirm & continue)…")} />
         {err && <p role="alert">{err}</p>}
         <div className="rm-between">
           <button type="button" className="st-btn" disabled={busy} onClick={close}>{t("稍后处理", "Later")}</button>
           <button type="submit" className="st-btn st-primary" disabled={busy || !reply.trim() || !canPost}>
-            {busy ? t("提交中…", "Submitting…") : t("拍板并解除阻塞", "Decide & unblock")}
+            {busy ? t("提交中…", "Submitting…") : t("确认并继续", "Confirm & continue")}
           </button>
         </div>
       </form> : <footer className="rm-drawer-foot">
         <button type="button" className="st-btn" onClick={close}>{t("关闭", "Close")}</button>
         <button type="button" className="st-btn st-primary" onClick={onDistill}>
-          <Icon name="stars" size={15} />{t("沉淀到主权记忆", "Distill to Memory")}
+          <Icon name="stars" size={15} />{t("沉淀到长期记忆", "Save to Memory")}
         </button>
       </footer>}
     </div>
@@ -244,14 +245,15 @@ export default function Rooms(props: StudioProps) {
   const refresh = demo ? () => setDemoState(demoRoomSnapshot(lang, room)) : liveState.refresh;
 
   const kindLabel = (kind: string) => ({
-    dispatch: t("派单", "Dispatch"),
+    dispatch: t("指派", "Task"),
     status: t("进展", "Update"),
-    question: t("待拍板", "Need Decision"),
-    decision: t("ADR 决策", "Decision"),
+    question: t("待确认", "Needs input"),
+    decision: t("决策", "Decision"),
     handoff: t("交接", "Handoff"),
     review: t("评审", "Review"),
-    result: t("执行结果", "Result"),
+    result: t("结果", "Result"),
   }[kind] ?? kind);
+  const actorLabel = (a?: string) => !a ? "" : a === "human" ? t("我", "You") : a;
 
   const kindClass = (kind: string) =>
     kind === "question" ? "rm-tag rm-tag-warn"
@@ -294,7 +296,7 @@ export default function Rooms(props: StudioProps) {
 
   function handleSent(targetRoom: string, post: Post, warning?: string) {
     setCompose(undefined);
-    setNotice(warning || t("已同步到作战室房间 #", "Synced to War Room #") + targetRoom);
+    setNotice(warning || t("已同步到项目 #", "Synced to #") + targetRoom);
     if (demo) {
       const nextMsg: Message = {
         id: crypto.randomUUID(),
@@ -310,12 +312,16 @@ export default function Rooms(props: StudioProps) {
         body: post.body,
         at: new Date().toISOString(),
       };
+      const resolvedId = post.reply_to_id || compose?.question?.id;
       setDemoState(prev => ({
         ...prev,
         rooms: prev.rooms.includes(targetRoom) ? prev.rooms : [...prev.rooms, targetRoom],
-        messages: [nextMsg, ...prev.messages],
-        pending_decisions: compose?.question
-          ? prev.pending_decisions.filter(q => q.id !== compose.question?.id)
+        messages: [
+          nextMsg,
+          ...prev.messages.map(m => (resolvedId && m.id === resolvedId ? { ...m, status: "closed" } : m)),
+        ],
+        pending_decisions: resolvedId
+          ? prev.pending_decisions.filter(q => q.id !== resolvedId)
           : prev.pending_decisions,
         recent_decisions: post.kind === "decision"
           ? [{ id: nextMsg.id, room: targetRoom, from_agent: "human", body: post.body, at: nextMsg.at, session: post.session }, ...prev.recent_decisions]
@@ -376,7 +382,7 @@ export default function Rooms(props: StudioProps) {
   async function saveDecisionToMemory(rName: string, body: string) {
     try {
       if (!demo) await distillDecisionToMemory(rName, body);
-      setNotice(t("已将该 ADR 决策沉淀到主权记忆库。", "Distilled ADR decision into Sovereign Memory."));
+      setNotice(t("已将该决策沉淀到长期记忆。", "Saved decision to long-term memory."));
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
     }
@@ -389,29 +395,29 @@ export default function Rooms(props: StudioProps) {
   return <div className="st-stack">
     {!demo && <LiveRooms room={room} onData={setLiveState} />}
 
-    {/* 1. Open, Unboxed Command Header */}
-    <header className="rm-open-head">
+    {/* 1. Unified Command Header Card */}
+    <header className="st-panel rm-cmd-bar">
       <div className="rm-head-top">
         <div className="rm-head-title">
-          <div className="rm-rooms-bar" role="group" aria-label={t("动态项目房间", "Dynamic project rooms")}>
+          <div className="rm-rooms-bar" role="group" aria-label={t("项目切换", "Project switcher")}>
             <button type="button" className="rm-pill" aria-pressed={room === ""} onClick={() => setRoom("")}>
-              {t("全部", "All")}
+              {t("全部项目", "All")}
             </button>
             {rooms.map(r => <button key={r} type="button" className="rm-pill" aria-pressed={room === r} onClick={() => setRoom(r)}>
               #{r}
             </button>)}
             <form onSubmit={e => { e.preventDefault(); if (customRoom.trim()) { setRoom(customRoom.trim().replace(/^#/, "")); setCustomRoom(""); } }}>
               <input className="rm-room-input" value={customRoom} onChange={e => setCustomRoom(e.target.value)}
-                placeholder={t("+ 房间", "+ Room")} aria-label={t("切入任意项目房间", "Jump to any project room")} />
+                placeholder={t("+ 切换项目…", "+ Project…")} aria-label={t("切换到指定项目", "Jump to project")} />
             </form>
           </div>
         </div>
         <div className="st-row" style={{ gap: 8 }}>
           <span className="rm-live-badge" data-live={liveConnected} title={data ? t("更新于 ", "Updated ") + time(data.updated.toISOString(), lang) : ""}>
             <span className="rm-sonar" data-live={liveConnected} />
-            {liveConnected ? t("实时", "Live") : t("轮询", "Poll")}
+            {liveConnected ? t("实时总线", "Live bus") : t("轮询同步", "Polling")}
           </span>
-          <button className="is-icon" type="button" onClick={refresh} title={t("刷新", "Refresh")} aria-label={t("刷新", "Refresh")}>
+          <button className="is-icon" type="button" onClick={refresh} title={t("刷新状态", "Refresh")} aria-label={t("刷新", "Refresh")}>
             <Icon name="clock" size={17} />
           </button>
           <button className="st-btn" type="button" onClick={() => setShowRail(v => !v)}>
@@ -464,46 +470,57 @@ export default function Rooms(props: StudioProps) {
     <div className="rm-grid" style={showRail ? undefined : { gridTemplateColumns: "minmax(0, 1fr)" }}>
       <section className="st-panel st-stack">
         <div className="rm-between rm-tabs">
-          <div className="rm-tags">
-            <button type="button" className="rm-pill" aria-pressed={stage === "lanes"} onClick={() => setStage("lanes")}>
-              {t("会话泳道", "Sessions")} ({lanes.length})
+          <div className="st-segmented" role="group" aria-label={t("协作视图", "Collaboration views")}>
+            <button type="button" aria-pressed={stage === "lanes"} onClick={() => setStage("lanes")}>
+              {t("会话线程", "Sessions")} ({lanes.length})
             </button>
-            <button type="button" className="rm-pill" aria-pressed={stage === "timeline"} onClick={() => setStage("timeline")}>
+            <button type="button" aria-pressed={stage === "timeline"} onClick={() => setStage("timeline")}>
               {t("全部动态", "Activity")} ({data?.messages.length ?? 0})
             </button>
-            <button type="button" className="rm-pill" aria-pressed={stage === "decisions"} onClick={() => setStage("decisions")}>
+            <button type="button" aria-pressed={stage === "decisions"} onClick={() => setStage("decisions")}>
               {t("关键决策", "Decisions")} ({(data?.pending_decisions.length ?? 0) + (data?.recent_decisions.length ?? 0)})
             </button>
           </div>
-          {stage === "timeline" && <select className="st-field" style={{ width: 160, paddingBlock: 7 }} value={kindFilter} onChange={e => setKindFilter(e.target.value)} aria-label={t("按消息类型筛选", "Filter by kind")}>
-            <option value="all">{t("全部类型", "All kinds")}</option>
-            <option value="dispatch">{t("仅派单", "Dispatch")}</option>
-            <option value="question">{t("仅待拍板", "Questions")}</option>
-            <option value="decision">{t("仅决策", "Decisions")}</option>
-            <option value="status">{t("进展与结果", "Updates")}</option>
-          </select>}
+          {stage === "timeline" && (
+            <SelectMenu
+              ariaLabel={t("按消息类型筛选", "Filter by kind")}
+              variant="compact"
+              value={kindFilter}
+              options={[
+                { value: "all", label: t("全部类型", "All kinds") },
+                { value: "dispatch", label: t("仅指派", "Tasks") },
+                { value: "question", label: t("仅待确认", "Needs input") },
+                { value: "decision", label: t("仅决策", "Decisions") },
+                { value: "status", label: t("进展与结果", "Updates") },
+              ]}
+              onChange={setKindFilter}
+            />
+          )}
         </div>
 
-        {!data && !failure && <p className="st-muted">{t("正在连接作战室黑板…", "Connecting to War Room blackboard…")}</p>}
+        {!data && !failure && <p className="st-muted">{t("正在同步协作记录…", "Loading collaboration feed…")}</p>}
 
         {/* View A: Session Swimlanes */}
-        {data && stage === "lanes" && <div className="rm-feed">
-          {!lanes.length ? <p className="st-muted">{t("暂无活跃会话泳道。点击上方“派发任务”启动首个并行会话。", "No active session lanes yet.")}</p> :
-            lanes.map(lane => <article className={lane.hasOpenQuestion ? "rm-lane-clean rm-lane-clean-warn" : "rm-lane-clean"} key={lane.key}>
+        {data && stage === "lanes" && <div className="rm-session-grid">
+          {!lanes.length ? <p className="st-muted">{t("暂无活跃会话。点击上方「指派任务」启动首个并行会话。", "No active sessions yet.")}</p> :
+            lanes.map(lane => <article className={lane.hasOpenQuestion ? "rm-session-card is-warn" : "rm-session-card"} key={lane.key}>
               <div className="rm-between">
                 <div className="rm-tags" style={{ gap: 8 }}>
-                  <strong style={{ fontSize: 15, color: "var(--tone)" }}>{lane.title || lane.session}</strong>
-                  <span className="rm-meta-quiet">#{lane.room} / {lane.session}</span>
-                  {lane.hasOpenQuestion && <span className="rm-tag rm-tag-warn">{t("待拍板", "Pending")}</span>}
-                  {lane.latestCommit && <span className="rm-meta-quiet" style={{ color: "#139976" }}>git:{lane.latestCommit.slice(0, 7)}</span>}
+                  <strong className="rm-session-title">{lane.title || lane.session}</strong>
+                  <span className="rm-branch-pill">#{lane.room} / {lane.session}</span>
+                  {lane.hasOpenQuestion
+                    ? <span className="rm-tag rm-tag-warn">{t("待确认", "Pending")}</span>
+                    : lane.latestCommit
+                      ? <span className="rm-tag rm-tag-ok">git:{lane.latestCommit.slice(0, 7)}</span>
+                      : <span className="rm-tag rm-tag-sea">{t("执行中", "Running")}</span>}
                 </div>
                 <div className="st-row" style={{ gap: 8 }}>
-                  <div className="rm-tags" style={{ gap: 4 }}>
-                    {[...lane.agents].map(a => <AgentIcon key={a} name={a} size={15} />)}
+                  <div className="rm-agent-stack">
+                    {[...lane.agents].map(a => <span key={a} className="rm-agent-chip" title={actorLabel(a)}><AgentIcon name={a} size={14} /></span>)}
                   </div>
-                  <button type="button" className="st-btn" style={{ minHeight: 28, padding: "3px 10px", fontSize: 12 }} disabled={!data.can_post}
+                  <button type="button" className="st-btn" style={{ minHeight: 30, padding: "3px 11px", fontSize: 12.5 }} disabled={!data.can_post}
                     onClick={() => setCompose({ kind: "dispatch", room: lane.room, session: lane.session })}>
-                    {t("续派", "Continue")}
+                    {t("续派任务", "Continue")}
                   </button>
                 </div>
               </div>
@@ -512,10 +529,10 @@ export default function Rooms(props: StudioProps) {
                   const committed = !!lane.latestCommit;
                   const blocked = lane.hasOpenQuestion;
                   const steps: [string, "done" | "active" | "warn" | "idle"][] = [
-                    [t("派单", "Dispatch"), "done"],
-                    [t("执行", "Worktree"), committed || blocked ? "done" : "active"],
-                    [t("决策", "Review"), blocked ? "warn" : committed ? "done" : "idle"],
-                    [t("合流", "Merged"), committed ? "done" : "idle"],
+                    [t("1. 任务指派", "1. Task"), "done"],
+                    [t("2. 隔离执行", "2. Worktree"), committed || blocked ? "done" : "active"],
+                    [t("3. 审查确认", "3. Review"), blocked ? "warn" : committed ? "done" : "idle"],
+                    [t("4. 代码合流", "4. Merged"), committed ? "done" : "idle"],
                   ];
                   return steps.map(([label, state]) => <div className="rm-step" data-state={state} key={label}>
                     <div className="rm-step-bar" />
@@ -523,28 +540,30 @@ export default function Rooms(props: StudioProps) {
                   </div>);
                 })()}
               </div>
-              {lane.messages.slice(0, 2).map(msg => {
-                const parsed = parseRelayBody(msg.body);
-                const { heading, preview } = summarizeMarkdown(parsed.cleanBody);
-                const isOpenQ = msg.kind === "question" && msg.status === "open";
-                return <div className="rm-row-click" key={msg.id} role="button" tabIndex={0}
-                  onClick={() => setReadingAdr({ ...msg, pending: isOpenQ })}
-                  onKeyDown={e => { if (e.key === "Enter") setReadingAdr({ ...msg, pending: isOpenQ }); }}>
-                  <div className="rm-between">
-                    <div className="rm-tags" style={{ gap: 7 }}>
-                      <AgentIcon name={msg.from_agent} size={14} />
-                      <strong style={{ fontSize: 13 }}>{msg.from_agent}{msg.to_agent ? " → " + msg.to_agent : ""}</strong>
-                      <span className="rm-meta-quiet">· {kindLabel(msg.kind)}</span>
-                      {parsed.ok !== undefined && <span className="rm-meta-quiet" style={{ color: parsed.ok ? "#139976" : "#b56c10" }}>
-                        · {parsed.ok ? "✓" : "✕"}{parsed.duration ? " " + parsed.duration : ""}
-                      </span>}
+              <div className="rm-session-msgs">
+                {lane.messages.slice(0, 2).map(msg => {
+                  const parsed = parseRelayBody(msg.body);
+                  const { heading, preview } = summarizeMarkdown(parsed.cleanBody);
+                  const isOpenQ = msg.kind === "question" && msg.status === "open";
+                  return <div className="rm-row-click" key={msg.id} role="button" tabIndex={0}
+                    onClick={() => setReadingAdr({ ...msg, pending: isOpenQ })}
+                    onKeyDown={e => { if (e.key === "Enter") setReadingAdr({ ...msg, pending: isOpenQ }); }}>
+                    <div className="rm-between">
+                      <div className="rm-tags" style={{ gap: 7 }}>
+                        <AgentIcon name={msg.from_agent} size={14} />
+                        <strong style={{ fontSize: 13 }}>{actorLabel(msg.from_agent)}{msg.to_agent ? " → " + actorLabel(msg.to_agent) : ""}</strong>
+                        <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
+                        {parsed.ok !== undefined && <span className="rm-meta-quiet" style={{ color: parsed.ok ? "#139976" : "#b56c10" }}>
+                          {parsed.ok ? "✓" : "✕"}{parsed.duration ? " " + parsed.duration : ""}
+                        </span>}
+                      </div>
+                      <time className="rm-meta-quiet">{time(msg.at, lang)}</time>
                     </div>
-                    <time className="rm-meta-quiet">{time(msg.at, lang)}</time>
-                  </div>
-                  {(parsed.title || heading) && <div className="rm-row-title">{parsed.title || heading}</div>}
-                  <p className="rm-clamp-2">{preview}</p>
-                </div>;
-              })}
+                    {(parsed.title || heading) && <div className="rm-row-title">{parsed.title || heading}</div>}
+                    <p className="rm-clamp-2">{preview}</p>
+                  </div>;
+                })}
+              </div>
             </article>)}
         </div>}
 
@@ -562,18 +581,21 @@ export default function Rooms(props: StudioProps) {
                 <div className="rm-clean-content">
                   <div className="rm-between">
                     <div className="rm-tags" style={{ gap: 7 }}>
-                      <strong style={{ fontSize: 13.5 }}>{msg.from_agent}{msg.to_agent ? " → " + msg.to_agent : ""}</strong>
-                      <span className="rm-meta-quiet">· {kindLabel(msg.kind)} · #{msg.room}</span>
+                      <strong style={{ fontSize: 13.5 }}>{actorLabel(msg.from_agent)}{msg.to_agent ? " → " + actorLabel(msg.to_agent) : ""}</strong>
+                      <span className={kindClass(msg.kind)}>{kindLabel(msg.kind)}</span>
+                      <span className="rm-branch-pill">#{msg.room}</span>
                       {parsed.ok !== undefined && <span className="rm-meta-quiet" style={{ color: parsed.ok ? "#139976" : "#b56c10" }}>
-                        · {parsed.ok ? "✓" : "✕"}{parsed.duration ? " " + parsed.duration : ""}
+                        {parsed.ok ? "✓" : "✕"}{parsed.duration ? " " + parsed.duration : ""}
                       </span>}
                     </div>
                     <time className="rm-meta-quiet">{time(msg.at, lang)}</time>
                   </div>
                   {(parsed.title || heading) && <div className="rm-row-title">{parsed.title || heading}</div>}
                   <p className="rm-clamp-2">{preview}</p>
-                  <div className="rm-meta-quiet">
-                    {[msg.session || parsed.session, msg.model || parsed.model, parsed.branch, msg.git_commit ? "git:" + msg.git_commit.slice(0, 7) : ""].filter(Boolean).join(" · ")}
+                  <div className="rm-tags" style={{ gap: 6, marginTop: 2 }}>
+                    {(msg.session || parsed.session) && <span className="rm-meta-pill">{msg.session || parsed.session}</span>}
+                    {parsed.branch && <span className="rm-meta-pill">{parsed.branch}</span>}
+                    {msg.git_commit && <span className="rm-meta-pill">git:{msg.git_commit.slice(0, 7)}</span>}
                   </div>
                 </div>
               </article>;
@@ -597,7 +619,7 @@ export default function Rooms(props: StudioProps) {
               <div className="rm-clean-content">
                 <div className="rm-between">
                   <div className="rm-tags" style={{ gap: 7 }}>
-                    <span className="rm-tag rm-tag-warn">{t("待拍板", "Pending")}</span>
+                    <span className="rm-tag rm-tag-warn">{t("待确认", "Pending")}</span>
                     <strong style={{ fontSize: 13.5 }}>@{q.from_agent}</strong>
                     <span className="rm-meta-quiet">· #{q.room}{q.session ? " / " + q.session : ""}</span>
                   </div>
@@ -608,7 +630,7 @@ export default function Rooms(props: StudioProps) {
               </div>
             </article>;
           })}
-          {!data.recent_decisions.length && !data.pending_decisions.length ? <p className="st-muted">{t("暂无 ADR 决策记录。", "No ADR decisions yet.")}</p> :
+          {!data.recent_decisions.length && !data.pending_decisions.length ? <p className="st-muted">{t("暂无关键决策记录。", "No decisions yet.")}</p> :
             data.recent_decisions.map(dec => {
               const { heading, preview } = summarizeMarkdown(dec.body);
               return <article className="rm-clean-item" key={dec.id} role="button" tabIndex={0}
@@ -618,7 +640,7 @@ export default function Rooms(props: StudioProps) {
                 <div className="rm-clean-content">
                   <div className="rm-between">
                     <div className="rm-tags" style={{ gap: 7 }}>
-                      <span className="rm-tag rm-tag-ok">ADR</span>
+                      <span className="rm-tag rm-tag-ok">{t("已确认", "Confirmed")}</span>
                       <strong style={{ fontSize: 13.5 }}>#{dec.room}{dec.session ? " / " + dec.session : ""}</strong>
                       {dec.git_commit && <span className="rm-meta-quiet">· git:{dec.git_commit.slice(0, 7)}</span>}
                     </div>
@@ -638,31 +660,12 @@ export default function Rooms(props: StudioProps) {
       </section>
 
       {/* Right Guardrail Column */}
-      {showRail && <div className="st-stack">
-        {/* Pending Decisions (only shown when non-empty to keep layout clean) */}
-        {!!data?.pending_decisions.length && <section className="st-panel st-stack">
-          <div className="rm-between">
-            <h2 className="st-title">{t("待拍板决策", "Pending Decisions")}</h2>
-            <span className="rm-tag rm-tag-warn">{data.pending_decisions.length}</span>
-          </div>
-          {data.pending_decisions.map(q => <div className="rm-decision-card" key={q.id}>
-            <div className="rm-between">
-              <div className="rm-tags"><AgentBadge name={q.from_agent} /><strong>@{q.from_agent}</strong><span className="rm-tag">#{q.room}</span></div>
-              <small className="st-muted">{time(q.at, lang)}</small>
-            </div>
-            <CardBody text={q.body} />
-            <button type="button" className="st-btn st-primary" disabled={!data.can_post}
-              onClick={() => setReadingAdr({ ...q, pending: true })}>
-              {t("展开方案并拍板", "Read & unblock")}
-            </button>
-          </div>)}
-        </section>}
-
-        {/* Unified Quiet Guardrail Panel: Leases + Drift Radar */}
+      {showRail && <aside className="st-stack" aria-label={t("协作护栏", "Collaboration guardrails")}>
+        {/* Unified Quiet Guardrail Panel: File Locks + Drift Alerts */}
         <section className="st-panel rm-rail-unified">
           <div className="rm-rail-block">
             <div className="rm-between">
-              <h2 className="rm-rail-h">{t("文件租约硬锁", "File Leases")}</h2>
+              <h2 className="rm-rail-h">{t("文件锁", "File Locks")}</h2>
               <button type="button" className="rm-link-btn" disabled={!data?.can_post} onClick={() => setAddingLease(!addingLease)}>
                 {addingLease ? t("取消", "Cancel") : t("+ 锁定", "+ Lock")}
               </button>
@@ -677,16 +680,16 @@ export default function Rooms(props: StudioProps) {
               <button type="submit" className="st-btn st-primary" disabled={leaseBusy}>{t("加锁 30 分钟", "Lock 30m")}</button>
             </form>}
             {!data?.active_leases.length ? <p className="rm-meta-quiet">{t("当前无锁定文件", "No active file locks")}</p> :
-              data.active_leases.map(lease => <div className="rm-rail-row" key={lease.resource_key + lease.holder_agent}>
-                <div className="rm-between">
-                  <span className="rm-code" style={{ maxWidth: "68%", overflow: "hidden", textOverflow: "ellipsis" }}>{lease.resource_key}</span>
-                  <div className="rm-tags" style={{ gap: 5 }}><AgentIcon name={lease.holder_agent} size={13} /><small className="rm-meta-quiet">{lease.holder_agent}</small></div>
-                </div>
+              data.active_leases.map(lease => <div className="rm-lease-box" key={lease.resource_key + lease.holder_agent}>
+                <code className="rm-lease-path" title={lease.resource_key}>{lease.resource_key}</code>
                 <div className="rm-ttl-track" aria-hidden="true">
                   <div className="rm-ttl-fill" style={{ width: `${Math.min(100, Math.max(8, (ttlMins(lease.expires_at) / 30) * 100))}%` }} />
                 </div>
                 <div className="rm-between">
-                  <span className="rm-meta-quiet">#{lease.room} · {ttlLeft(lease.expires_at, zh)}</span>
+                  <div className="rm-tags" style={{ gap: 5 }}>
+                    <AgentIcon name={lease.holder_agent} size={13} />
+                    <span className="rm-meta-quiet">{actorLabel(lease.holder_agent)} · #{lease.room} · {ttlLeft(lease.expires_at, zh)}</span>
+                  </div>
                   {data.can_post && <button type="button" className="rm-link-btn" disabled={leaseBusy} onClick={() => void releaseLease(lease)}>{t("释放", "Release")}</button>}
                 </div>
               </div>)}
@@ -694,7 +697,7 @@ export default function Rooms(props: StudioProps) {
 
           <div className="rm-rail-block">
             <div className="rm-between">
-              <h2 className="rm-rail-h">{t("代码漂移文档", "Drifted Docs")}</h2>
+              <h2 className="rm-rail-h">{t("文档变更提醒", "Doc Drift Alerts")}</h2>
               <a className="rm-link-btn" href={studioUrl("health", demo)} data-route-transition="none">{t("全部 →", "All →")}</a>
             </div>
             {!data?.knowledge_health?.drifted_docs?.length ? <p className="rm-meta-quiet">{t("所有文档均与代码同步", "All docs aligned with code")}</p> :
@@ -712,7 +715,7 @@ export default function Rooms(props: StudioProps) {
               </div>)}
           </div>
         </section>
-      </div>}
+      </aside>}
     </div>
 
     {compose && data && <Composer compose={compose} data={data} t={t} offline={offline} demo={demo}

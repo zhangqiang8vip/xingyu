@@ -572,7 +572,7 @@ def invoke_native_agent(
         room=room,
         session_name=session_name,
         agent=agent,
-        repo_dir=repo_root,
+        repo_dir=cwd,
         explicit_native_id=explicit_native_id,
         session_title=session_title,
         auto_attach=auto_attach,
@@ -639,7 +639,7 @@ def invoke_native_agent(
                 session_name=session_name,
                 agent=agent,
                 unified_title=unified_title,
-                cwd=str(repo_root),
+                cwd=str(cwd),
             )
         return {
             "ok": proc.returncode == 0 and bool(text),

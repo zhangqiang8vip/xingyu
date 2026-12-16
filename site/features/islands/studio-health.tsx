@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
+import { SelectMenu } from "./ui-kit";
 import { Tabs, useAction } from "./tools/shared";
 import { writingApi } from "./writing/api";
 import type { Summary } from "./writing/demo";
@@ -46,6 +47,7 @@ export default function Health(props: StudioProps) {
   const [selectedDoc, setSelectedDoc] = useState("");
   const [relations, setRelations] = useState<Relation[]>([]);
   const [relLoading, setRelLoading] = useState(false);
+  const [addingRel, setAddingRel] = useState(false);
   const [targetDoc, setTargetDoc] = useState("");
   const [targetUri, setTargetUri] = useState("");
   const [relType, setRelType] = useState<string>("reference");
@@ -79,7 +81,7 @@ export default function Health(props: StudioProps) {
           ]);
           setMisses([
             { query_text: t("多端协作断网恢复机制", "Multi-device reconnect policy"), miss_count: 7, last_seen: new Date(Date.now() - 3600000).toISOString() },
-            { query_text: t("Webhook 签名校验示例", "Webhook HMAC verification example"), miss_count: 5, last_seen: new Date(Date.now() - 7200000).toISOString() },
+            { query_text: t("Webhook 签名校验规范", "Webhook HMAC verification guide"), miss_count: 5, last_seen: new Date(Date.now() - 7200000).toISOString() },
             { query_text: t("文档组件注册表 schema", "Component registry JSON schema"), miss_count: 3, last_seen: new Date(Date.now() - 86400000).toISOString() },
           ]);
         } else {
@@ -174,6 +176,7 @@ export default function Health(props: StudioProps) {
       }
       setTargetDoc("");
       setTargetUri("");
+      setAddingRel(false);
       return t("文档关联已建立。", "Document relation created.");
     });
   }
@@ -254,39 +257,55 @@ export default function Health(props: StudioProps) {
     {tab === "relations" && <section className="st-panel st-stack">
       <div className="rm-between">
         <div>
-          <h2 className="st-title">{t("文档语义关系", "Document semantic relations")}</h2>
-          <p className="st-muted">{t("建立文档之间的引用、派生与快照关联，供 RAG 与 MCP 上下文包精准溯源。", "Link documents via reference, derived, or snapshot relations for RAG & MCP context packs.")}</p>
+          <h2 className="st-title">{t("文档关联图谱", "Document relations")}</h2>
+          <p className="st-muted" style={{ marginTop: 4 }}>{t("梳理文档之间的引用、派生与快照脉络，供知识问答与上下文包精准溯源。", "Trace reference, derived, and snapshot links across documents for grounded retrieval.")}</p>
         </div>
+        <button type="button" className={addingRel ? "st-btn" : "st-btn st-primary"} onClick={() => setAddingRel(v => !v)}>
+          <Icon name={addingRel ? "close" : "link"} size={16} />{addingRel ? t("收起", "Cancel") : t("添加关联", "Add relation")}
+        </button>
       </div>
 
-      <label>{t("选择源文档", "Source document")}
-        <select className="st-field" value={selectedDoc} onChange={e => setSelectedDoc(e.target.value)}>
-          {docs.map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
-        </select>
+      <label style={{ maxWidth: 440 }}>{t("当前查看文档", "Current document")}
+        <SelectMenu
+          ariaLabel={t("当前查看文档", "Current document")}
+          value={selectedDoc}
+          options={docs.map(d => ({ value: d.id, label: d.title, icon: "page" as const }))}
+          onChange={setSelectedDoc}
+        />
       </label>
 
-      <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); createRelation(); }}>
-        <div className="rm-pair">
-          <label>{t("关系类型", "Relation type")}
-            <select className="st-field" value={relType} onChange={e => setRelType(e.target.value)}>
-              {RELATION_TYPES.map(([val, zh, en]) => <option key={val} value={val}>{t(zh, en)}</option>)}
-            </select>
+      {addingRel && <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); createRelation(); }}>
+        <div className="xt-pair">
+          <label>{t("关联类型", "Relation type")}
+            <SelectMenu
+              ariaLabel={t("关联类型", "Relation type")}
+              value={relType}
+              options={RELATION_TYPES.map(([val, zh, en]) => ({ value: val, label: t(zh, en), icon: "link" as const }))}
+              onChange={setRelType}
+            />
           </label>
           <label>{t("目标站内文档（可选）", "Target document (optional)")}
-            <select className="st-field" value={targetDoc} onChange={e => setTargetDoc(e.target.value)}>
-              <option value="">{t("选择目标文档…", "Select target document…")}</option>
-              {docs.filter(d => d.id !== selectedDoc).map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
-            </select>
+            <SelectMenu
+              ariaLabel={t("目标站内文档", "Target document")}
+              value={targetDoc}
+              options={[
+                { value: "", label: t("选择目标文档…", "Select target document…") },
+                ...docs.filter(d => d.id !== selectedDoc).map(d => ({ value: d.id, label: d.title, icon: "page" as const })),
+              ]}
+              onChange={setTargetDoc}
+            />
           </label>
         </div>
-        <label>{t("或输入外部 / 自定义 URI", "Or external / custom URI")}
+        <label>{t("或输入外部链接 / 自定义 URI", "Or external URL / URI")}
           <input className="st-field" value={targetUri} onChange={e => setTargetUri(e.target.value)}
             placeholder="https://... 或 xingyu://doc/..." />
         </label>
-        <button type="submit" className="st-btn st-primary" disabled={action.busy || (!targetDoc && !targetUri.trim())}>
-          <Icon name="link" size={16} />{t("添加关联", "Add relation")}
-        </button>
-      </form>
+        <div className="st-row">
+          <button type="submit" className="st-btn st-primary" disabled={action.busy || (!targetDoc && !targetUri.trim())}>
+            {t("确认建立关联", "Save relation")}
+          </button>
+        </div>
+      </form>}
       {action.feedback}
 
       {relLoading ? <p className="st-muted">{t("正在读取关联…", "Loading relations…")}</p> :

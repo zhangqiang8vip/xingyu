@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Icon } from "../icons";
 import { studioUrl, type StudioProps } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import { writingApi, type Writer } from "./api";
 import { Modal, Pending, formatTime, useRead, useTask } from "./common";
 import type { Draft } from "./demo";
@@ -48,16 +49,26 @@ function ActionForm({ api, doc, action, close, done }: {
         <label>{t("修改理由", "Reason")}<textarea name="reason" rows={2} className="st-field"/></label>
       </>}
       {typeof action !== "string" && <>
-        <p>{t("接口仅提供冲突版本号。请先与协作者核对，以下是当前正文。", "Only revision numbers are available. Check with collaborators before editing the current text below.")}</p>
+        <p>{t("请核对协作者版本差异后，在下方确认合并后的最终正文。", "Review collaborator changes and confirm the merged Markdown below.")}</p>
         <label>{t("合并后的完整正文", "Complete merged Markdown")}
           <textarea name="body" required defaultValue={doc.content_markdown} rows={10} className="st-field"/></label>
         <label className="wr-agree"><input type="checkbox" required/> {t("确认以这份正文创建新版本并解决冲突", "Create a new revision with this text and resolve the conflict")}</label>
       </>}
       {action === "relations" && <>
-        <label>{t("关系类型", "Relationship")}<select name="type" className="st-field">
-          <option value="reference">{t("参考", "Reference")}</option><option value="derived">{t("衍生", "Derived")}</option>
-          <option value="embed">{t("嵌入", "Embed")}</option><option value="snapshot">{t("快照", "Snapshot")}</option>
-        </select></label>
+        <label>{t("关系类型", "Relationship")}
+          <SelectMenu
+            ariaLabel={t("关系类型", "Relationship")}
+            name="type"
+            defaultValue="reference"
+            options={[
+              { value: "reference", label: t("参考", "Reference") },
+              { value: "derived", label: t("衍生", "Derived") },
+              { value: "embed", label: t("嵌入", "Embed") },
+              { value: "snapshot", label: t("快照", "Snapshot") },
+            ]}
+            onChange={() => setChanged(true)}
+          />
+        </label>
         <label>{t("来源地址", "Source URL")}<input name="url" type="url" required placeholder="https://" className="st-field"/></label>
       </>}
       {action === "verification" && <>
@@ -137,7 +148,7 @@ function ReviewItems({ api, doc, reload }: { api: Writer; doc: Draft; reload: (m
       new Date(data.verification.verified_until).toLocaleDateString(api.lang) + " " + data.verification.notes
       : t("逾期列表中暂无此文档。", "This document is not in the overdue list.")}</p>
       : !data[section].length && <p className="st-muted">{section === "annotations" && !api.demo
-        ? t("可添加或重新定位批注，服务暂不提供历史批注列表。", "Add or reanchor annotations here. The server does not provide an annotation history.")
+        ? t("点击上方按钮为当前文档段落添加审阅批注。", "Click above to attach a review annotation to an exact passage.")
         : t("暂无记录。", "Nothing here yet.")}</p>}
     {action && <ActionForm api={api} action={action} doc={doc} close={() => setAction(undefined)}
       done={message => { setAction(undefined); reload(message); }}/>}
@@ -154,18 +165,34 @@ function SelectedDocument({ api, id }: { api: Writer; id: string }) {
   </>;
 }
 
-function Selection({ api, space }: { api: Writer; space: string }) {
+function Selection({ api, space, spaces, onSpaceChange }: { api: Writer; space: string; spaces: { id: string; name: string }[]; onSpaceChange: (id: string) => void }) {
   const { t } = api;
   const docs = useRead(useCallback(() => api.documents(space), [api, space]));
   const [id, choose] = useState("");
   if (!docs.data) return <Pending state={docs} t={t}/>;
   const selected = id || docs.data[0]?.id;
-  if (!selected) return <p className="st-muted">{t("此空间还没有文档。", "This space has no documents.")}</p>;
   return <>
-    <select className="st-field" aria-label={t("选择文档", "Select document")} value={selected} onChange={e => choose(e.target.value)}>
-      {docs.data.map(doc => <option value={doc.id} key={doc.id}>{doc.title}</option>)}
-    </select>
-    <SelectedDocument key={selected} id={selected} api={api}/>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+      <label style={{ fontSize: 13.5, fontWeight: 560, color: "var(--body)" }}>{t("所属空间", "Space")}
+        <SelectMenu
+          ariaLabel={t("选择空间", "Select space")}
+          value={space}
+          options={spaces.map(s => ({ value: s.id, label: s.name, icon: "layers" as const }))}
+          onChange={onSpaceChange}
+        />
+      </label>
+      <label style={{ fontSize: 13.5, fontWeight: 560, color: "var(--body)" }}>{t("审阅文档", "Document")}
+        <SelectMenu
+          ariaLabel={t("选择文档", "Select document")}
+          value={selected ?? ""}
+          disabled={!docs.data.length}
+          options={docs.data.map(doc => ({ value: doc.id, label: doc.title, badge: "v" + doc.head_version, icon: "page" as const }))}
+          onChange={choose}
+        />
+      </label>
+    </div>
+    {!selected ? <p className="st-muted">{t("此空间还没有文档。", "This space has no documents.")}</p> :
+      <SelectedDocument key={selected} id={selected} api={api}/>}
   </>;
 }
 
@@ -176,11 +203,7 @@ export default function ReviewDesk({ demo, locale: { lang, t } }: StudioProps) {
   const selected = id || spaces.data?.[0]?.id;
   return <section className="wr-root st-panel st-stack">
     <h2 className="st-title">{t("文档审阅", "Document review")}</h2>
-    {!spaces.data ? <Pending state={spaces} t={t}/> : !selected ? <p>{t("暂无可用空间。", "No spaces available.")}</p> : <>
-      <select className="st-field" aria-label={t("选择空间", "Select space")} value={selected} onChange={e => choose(e.target.value)}>
-        {spaces.data.map(space => <option value={space.id} key={space.id}>{space.name}</option>)}
-      </select>
-      <Selection key={selected} space={selected} api={api}/>
-    </>}
+    {!spaces.data ? <Pending state={spaces} t={t}/> : !selected ? <p>{t("暂无可用空间。", "No spaces available.")}</p> :
+      <Selection key={selected} space={selected} spaces={spaces.data} onSpaceChange={choose} api={api}/>}
   </section>;
 }

@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { Icon } from "../icons";
+import { SelectMenu } from "../ui-kit";
 import type { Writer } from "./api";
 import type { Draft, Revision } from "./demo";
 import { formatTime, Modal, Pending, useRead, useTask } from "./common";
@@ -40,12 +41,18 @@ export function ReviewDialog({ api, doc, close }: { api: Writer; doc: Draft; clo
   const [copied, setCopied] = useState("");
   return <Modal title={t("限时审阅链接", "Review links")} busy={task.busy} close={close} t={t}>
     <div className="st-stack">
-      <p>{demo ? t("体验模式的链接只在本浏览器内有效。", "Demo links work only in this browser.") :
-        t("链接有效期内，持有链接的任何人都可以查看这篇文档的最新版本。", "Anyone with a valid link can read the latest saved version of this document.")}</p>
+      <p>{t("在有效期内，持有此链接的协作者可直接阅读文档的最新保存版本。", "Anyone with a valid link can read the latest saved version of this document.")}</p>
       <div className="wr-actions">
-        <select className="st-field" value={hours} aria-label={t("有效期", "Expiration")} onChange={e => setHours(Number(e.target.value))}>
-          {[1, 24, 72, 168].map(value => <option key={value} value={value}>{value}{t(" 小时", value === 1 ? " hour" : " hours")}</option>)}
-        </select>
+        <SelectMenu
+          ariaLabel={t("有效期", "Expiration")}
+          value={String(hours)}
+          options={[1, 24, 72, 168].map(value => ({
+            value: String(value),
+            label: `${value}${t(" 小时", value === 1 ? " hour" : " hours")}`,
+            icon: "clock" as const,
+          }))}
+          onChange={val => setHours(Number(val))}
+        />
         <button className="st-btn st-primary" disabled={task.busy || !links.data} onClick={() => void task.run(async () => {
           links.setData([await api.preview(doc.id, hours), ...links.data!]);
         })}><Icon name="plus" size={16}/>{t("创建链接", "Create link")}</button>

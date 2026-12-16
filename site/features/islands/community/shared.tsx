@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EngineError, request, type StudioProps } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import type { Locale } from "../chrome";
 
 export type SectionProps = Pick<StudioProps, "demo" | "user" | "locale">;
@@ -97,12 +98,10 @@ export function roleNames({ t }: Locale): Record<string, string> {
   };
 }
 
-export function Picker({ name, value, options, onChange, disabled, label }: {
+export function Picker({ name, value, options, onChange, disabled, label, variant = "default" }: {
   name?: string; value?: string; options: Record<string, string>; onChange?: (next: string) => void;
-  disabled?: boolean; label?: string;
+  disabled?: boolean; label?: string; variant?: "default" | "compact";
 }) {
-  return <select aria-label={label} className="st-field" name={name} disabled={disabled} value={value}
-    onChange={onChange ? event => onChange(event.currentTarget.value) : undefined}>
-    {Object.entries(options).map(([id, title]) => <option value={id} key={id}>{title}</option>)}
-  </select>;
+  const items = Object.entries(options).map(([id, title]) => ({ value: id, label: title }));
+  return <SelectMenu ariaLabel={label} name={name} disabled={disabled} value={value} options={items} onChange={onChange} variant={variant} />;
 }

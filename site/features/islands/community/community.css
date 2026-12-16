@@ -10,8 +10,8 @@
 }
 .cm-shell .cm-between, .cm-shell .cm-line { justify-content: space-between; flex-wrap: wrap; }
 .cm-shell .cm-actions { flex-wrap: wrap; }
-.cm-shell .cm-between > .st-field, .cm-shell .cm-actions > .st-field { width: auto; max-width: min(100%,360px); padding-block: 8px; }
-.cm-shell .cm-actions > .st-field { font-size: 13px; padding: 6px 10px; }
+.cm-shell .cm-between > :is(.st-field, .ui-select), .cm-shell .cm-actions > :is(.st-field, .ui-select) { width: auto; max-width: min(100%,360px); }
+.cm-shell .cm-actions > .ui-select { min-height: 34px; font-size: 13px; padding: 5px 10px; }
 .cm-shell .cm-tabs {
   width: fit-content; max-width: 100%; color: var(--body); border-radius: 14px;
   padding: 4px; gap: 3px; background: color-mix(in srgb, var(--rule) 64%,var(--wash)); flex-wrap: wrap;
@@ -23,6 +23,8 @@
 .cm-shell .cm-tabs button[aria-pressed=true] {
   color: var(--sea); background: var(--paper); box-shadow: 0 1px 4px #0b346616; font-weight: 640;
 }
+[data-theme=dark] .cm-shell .cm-tabs { background: rgba(6, 16, 31, .6); border: 1px solid var(--rule); }
+[data-theme=dark] .cm-shell .cm-tabs button[aria-pressed=true] { background: #172b46; color: #8cc4ff; box-shadow: 0 1px 4px rgba(0, 0, 0, .38); }
 .cm-shell .cm-tabs button:hover { color: var(--sea); }
 .cm-shell .cm-action { display: inline-flex; gap: 6px; width: fit-content; min-height: 34px; font-size: 14px; color: var(--sea); font-weight: 540; }
 .cm-shell .cm-action:hover { text-decoration: underline; text-underline-offset: 4px; }
@@ -68,7 +70,7 @@
 .cm-shell .cm-form > :is(h3,p) { grid-column: 1/-1; }
 .cm-shell .cm-form h3 { font-size: 17px; font-weight: 620; }
 .cm-shell .cm-label { font-size: 14px; color: var(--body); font-weight: 550; min-width: 0; }
-.cm-shell .cm-form .st-btn { min-height: 44px; }
+.cm-shell .cm-form .st-btn { min-height: 41px; align-self: end; }
 .cm-shell .cm-notice { align-items: flex-start; padding: 23px 0; }
 .cm-shell .cm-notice time { color: var(--faint); font-size: 13px; }
 .cm-shell .cm-notice .cm-icon { position: relative; color: var(--faint); background: var(--wash); border-radius: 14px; }
@@ -92,7 +94,7 @@
 .cm-shell .cm-profile { position: relative; overflow: hidden; }
 .cm-shell .cm-profile::before { content: ""; height: 102px; margin: -24px -24px 0; display: block; background: url("/images/islands/coast.webp") center 58% / cover; }
 .cm-shell .cm-profile .cm-person { padding-top: 12px; }
-.cm-shell .cm-profile :is(img, .cm-icon) { width: 86px; height: 86px; border: 4px solid var(--paper); margin-top: -38px; font-size: 30px; }
+.cm-shell .cm-profile .cm-person > :is(img, .cm-icon) { width: 86px; height: 86px; border: 4px solid var(--paper); margin-top: -38px; font-size: 30px; }
 .cm-shell .cm-empty { display: grid; gap: 12px; padding: 54px 0; text-align: center; place-items: center; }
 .cm-shell .cm-error, .cm-shell .cm-success { font-size: 14px; color: var(--cm-ok); padding: 10px 14px; background: var(--wash); border-radius: 10px; }
 .cm-shell .cm-error { color: var(--cm-warn); }

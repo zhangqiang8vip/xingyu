@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatLongDate, formatPublicationYear, isEditableTarget } from "@/app/content-utils";
 import { Header, Footer, Portrait, useLanguage, type Locale } from "./chrome";
 import { IslandAvatar } from "./avatar";
@@ -8,6 +8,8 @@ import { Icon } from "./icons";
 import { blogUrl, publicPath, type BlogResult, type Language, type Entry, type Publication } from "./publication";
 import { ArticleReader, CopyLink } from "./reader";
 import "./blog.css";
+
+const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 
 function BlogPicker({ locale, primaryHandle }: { locale: Locale; primaryHandle: string }) {
   const { t } = locale;
@@ -30,8 +32,7 @@ function Identity({ blog, locale }: { blog: Publication; locale: Locale }) {
     <section className="is-bio">
       <Portrait profile={blog} />
       <div className="is-name">
-        <div><h1>{blog.title}</h1><span>@{blog.handle}</span>
-          {blog.sample && <small>{t("示例博客", "Sample blog")}</small>}</div>
+        <div><h1>{blog.title}</h1><span>@{blog.handle}</span></div>
         {blog.subtitle && <p>{blog.subtitle}</p>}
       </div>
       <div className="is-follow">
@@ -111,31 +112,48 @@ function useBookmarks(blog: Publication) {
 }
 
 function PublicPageView({ slug, sample, locale: { t } }: { slug: "about" | "connect"; sample: boolean; locale: Locale }) {
-  const [page, setPage] = useState<{ title?: string; subtitle?: string; content_markdown?: string } | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [fetched, setFetched] = useState<{ slug: string; data: { title?: string; subtitle?: string; content_markdown?: string } | null }>();
+  const samplePage = slug === "about"
+    ? {
+        title: t("关于这座岛", "About this island"),
+        subtitle: t("在星屿记录长期思考与作品", "Long-form notes and essays on Xingyu"),
+        content_markdown: t(
+          "这里收录公开整理后的文章与手记。草稿与私密笔记保存在工作台，准备妥当后才会发布到这里。\n\n### 写作与归档原则\n\n- **长期主义**：围绕真实问题持续修订，保留清晰的版本脉络。\n- **开放阅读**：支持桌面与移动端的沉浸阅读、全文检索与本地书签收藏。",
+          "Curated essays and notes published from Xingyu Studio. Private drafts remain in the workspace until published.\n\n### Editorial Principles\n\n- **Long-term craft**: Continuously refined notes with clear revision lineage.\n- **Open reading**: Distraction-free typography, instant search, and local bookmarks.",
+        ),
+      }
+    : {
+        title: t("订阅与 AI 接入", "Subscribe & AI access"),
+        subtitle: "RSS · JSON Feed · llms.txt · MCP",
+        content_markdown: t(
+          "支持通过开放标准协议订阅更新，或让你的 AI 助手直接读取本站公开知识：\n\n- **RSS / JSON Feed**：在任意阅读器中添加本站订阅源获取更新。\n- **llms.txt**：面向大模型检索优化的结构化站点索引。\n- **MCP 协议**：授权客户端按需检索公开文章与引用片段。",
+          "Subscribe via open web standards or connect your AI assistant directly:\n\n- **RSS / JSON Feed**: Follow updates in your favorite feed reader.\n- **llms.txt**: Structured site index optimized for LLM retrieval.\n- **MCP Protocol**: Grounded article search and citation lookup.",
+        ),
+      };
+
   useEffect(() => {
+    if (sample) return;
     let active = true;
-    if (sample) {
-      setPage(slug === "about"
-        ? { title: t("关于这座岛", "About this island"), subtitle: t("在星屿记录长期思考与作品", "Long-form notes and essays on Xingyu"), content_markdown: t("这里收录公开整理后的文章与手记。草稿与私密笔记保存在工作台，准备妥当后才会发布到这里。", "Curated essays and notes published from Xingyu Studio. Private drafts remain in the workspace until published.") }
-        : { title: t("订阅与 AI 接入", "Subscribe & AI access"), subtitle: "RSS · JSON Feed · llms.txt · MCP", content_markdown: t("支持通过 RSS、JSON Feed 订阅更新，或直接通过 llms.txt 与 MCP 协议让你的 AI 助手读取公开内容。", "Subscribe via RSS or JSON Feed, or connect your AI assistant via llms.txt and MCP.") });
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
     fetch("/api/engine/public/v1/pages/" + encodeURIComponent(slug), { cache: "no-store" })
-      .then(r => r.ok ? r.json() as Promise<{ title?: string; subtitle?: string; content_markdown?: string }> : null)
-      .then(data => { if (active) setPage(data); })
-      .catch(() => { if (active) setPage(null); })
-      .finally(() => { if (active) setLoading(false); });
+      .then(r => (r.ok ? (r.json() as Promise<{ title?: string; subtitle?: string; content_markdown?: string }>) : null))
+      .then(data => { if (active) setFetched({ slug, data }); })
+      .catch(() => { if (active) setFetched({ slug, data: null }); });
     return () => { active = false; };
-  }, [slug, sample, t]);
+  }, [slug, sample]);
+
+  const loading = !sample && fetched?.slug !== slug;
+  const page = sample ? samplePage : fetched?.data;
+
   if (loading) return <div className="is-empty" role="status">{t("正在读取页面…", "Loading page…")}</div>;
   if (!page?.content_markdown) return <div className="is-empty">{t("博主还没有公开这个页面。", "This page has not been published yet.")}</div>;
-  return <article className="st-panel st-stack" style={{ marginTop: 18 }}>
-    <h2>{page.title || (slug === "about" ? t("关于", "About") : t("接入指南", "Connect"))}</h2>
-    {page.subtitle && <p className="st-muted">{page.subtitle}</p>}
-    <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.8 }}>{page.content_markdown}</div>
+  return <article className="rd-public-page">
+    <header className="rd-article-head">
+      <h1>{page.title || (slug === "about" ? t("关于", "About") : t("接入指南", "Connect"))}</h1>
+      {page.subtitle && <p className="rd-lead">{page.subtitle}</p>}
+    </header>
+    <div className="rd-prose markdown-body">
+      <Suspense fallback="…"><Markdown>{page.content_markdown}</Markdown></Suspense>
+    </div>
   </article>;
 }
 
@@ -225,7 +243,7 @@ export default function Blog({ initialLanguage, result, primaryHandle }: {
   const { t, lang } = locale;
   const blog = typeof result === "string" ? null : result;
   return <div id="top" className="is-shell is-blog" lang={lang}>
-    <Header locale={locale}>{blog?.sample && blog.handle === "demo"
+    <Header locale={locale}>{blog?.sample
       ? <a href="/studio?demo=1" data-route-transition="none">{t("回到工作台","Back to studio")}</a>
       : <BlogPicker locale={locale} primaryHandle={primaryHandle} />}</Header>
     <main className="is-wrap">

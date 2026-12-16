@@ -121,7 +121,7 @@ export function Assets(props: StudioProps) {
         onDrop={e => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }}>
         <Icon name="plus" size={24} />
         <strong>{progress || t("拖放或选择文件", "Drop files or browse")}</strong>
-        <span>{demo ? t("示例文件只在当前页面可见", "Sample uploads stay on this page") : t("支持多选，文件将保存到工作台", "Select one or more files to upload")}</span>
+        <span>{t("支持多选图片、音视频或附件，拖入即可上传", "Drop images, audio, video, or attachments to upload")}</span>
       </button>
       {action.feedback}
       <div className="xt-between">

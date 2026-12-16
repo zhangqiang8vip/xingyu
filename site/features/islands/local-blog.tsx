@@ -11,13 +11,16 @@ export default function LocalBlog({ language, primaryHandle }: {language:Languag
   const result = useRead(useCallback(async ():Promise<Publication> => {
     const data=readDemo(language);
     return {
-      handle:"demo",title:language==="zh"?"海边手记":"Coastal diary",sample:true,cover:"coast",
+      handle:"linyu",title:language==="zh"?"海边手记":"Coastal diary",sample:true,cover:"coast",
       subtitle:language==="zh"?"风、潮汐与日常生活":"Wind, tides and everyday life",
-      posts:data.posts.map((post,index)=>({
-        slug:post.slug, title:post.title, body:post.snapshot_markdown, tags:[], date:post.published_at,
-        summary:post.summary || post.snapshot_markdown.slice(0,100), minutes:estimateReadingMinutes(post.snapshot_markdown),
-        image:"/images/islands/"+["port","notebook","trail","stars"][index%4]+".webp",
-      })),
+      posts:data.posts.map((post,index)=>{
+        const sourceDoc = data.documents.find(d => d.id === post.source_document_id);
+        return {
+          slug:post.slug, title:post.title, body:post.snapshot_markdown, tags:sourceDoc?.tags ?? [], date:post.published_at,
+          summary:post.summary || post.snapshot_markdown.slice(0,100), minutes:estimateReadingMinutes(post.snapshot_markdown),
+          image:"/images/islands/"+["port","notebook","trail","stars"][index%4]+".webp",
+        };
+      }),
     };
   },[language]));
   if (result.error) return <p role="alert">{result.error}</p>;

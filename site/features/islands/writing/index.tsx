@@ -10,7 +10,8 @@ import { Publishing } from "./publish";
 import "./writing.css";
 
 export default function Writing({ locale, demo, view }: StudioProps) {
-  const params = useSearchParams();
+  const nextParams = useSearchParams();
+  const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : nextParams;
   // 切换语言仅更换界面文案，不重载未保存的编辑器或将已有示例草稿翻译掉。
   const [initialLanguage] = useState(locale.lang);
   const data = useMemo(() => writingApi(demo, initialLanguage), [demo, initialLanguage]);

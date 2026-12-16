@@ -7,6 +7,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - up        : Start the local multi-agent Relay daemon with zero repeated flags
   - status    : Check local CLI probe + live cloud War Room overview (online PCs, pending decisions, leases, drifted docs)
   - sessions  : List, attach, or auto-attach existing local CLI sessions with [XY:<room>/<session>] unified titles
+  - open      : cd into an agent session's exact worktree folder and resume its interactive CLI conversation
   - brief     : Preview or force-refresh the token-budgeted per-project brief (.xingyu-context.md)
   - worktrees : List active .xingyu-worktrees/ agent branches
   - review    : Run cross-model read-only diff review + optional tests on an agent branch
@@ -953,7 +954,113 @@ def build_parser() -> argparse.ArgumentParser:
     p_pr.add_argument("--pat", default="")
     p_pr.set_defaults(func=cmd_promote)
 
+    p_op = sub.add_parser("open", help="Enter an agent's exact worktree folder and resume its interactive CLI conversation")
+    p_op.add_argument("target", nargs="?", default="", help="Agent name (codex/grok/claude) or full key (room:session:agent)")
+    p_op.add_argument("-r", "--room", default="", help="Project room name (default: inferred from --dir)")
+    p_op.add_argument("-s", "--session", default="default", help="Session lane name (default: default)")
+    p_op.add_argument("--dir", default=".")
+    p_op.add_argument("--print-only", action="store_true", help="Print the one-liner cd + resume command without launching")
+    p_op.set_defaults(func=cmd_open)
+
     return p
+
+
+def resolve_effective_session_cwd(entry: dict, cfg: dict) -> Path:
+    room = str(entry.get("room") or "").strip()
+    sess = str(entry.get("session") or "default").strip()
+    agent = str(entry.get("agent") or "").strip()
+    raw_cwd = str(entry.get("cwd") or "").strip()
+    base = Path(raw_cwd) if raw_cwd else Path(str((cfg.get("projects") or {}).get(room) or ".")).resolve()
+    wt_candidate = base / ".xingyu-worktrees" / f"{room}-{sess}-{agent}"
+    if wt_candidate.is_dir():
+        return wt_candidate
+    return base
+
+
+def build_interactive_resume_cmd(agent: str, sid: str, work_dir: Path) -> list[str]:
+    a = agent.lower().strip()
+    if a == "codex":
+        return ["codex", "-C", str(work_dir), "resume", sid]
+    if a == "grok":
+        return ["grok", "-r", sid]
+    if a == "claude":
+        return ["claude", "-r", sid]
+    if a == "gemini":
+        return ["gemini", "--resume", sid]
+    return [a, sid]
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    import subprocess
+
+    cfg = load_config()
+    reg = xy_sess._load_registry_unlocked()
+    if not reg:
+        print("No recorded Relay sessions in ~/.xingyu/relay-sessions.json")
+        return 1
+
+    target = (args.target or "").strip()
+    matched_key = ""
+    entry: dict = {}
+
+    if ":" in target and target in reg:
+        matched_key = target
+        entry = reg[target]
+    else:
+        room = args.room.strip() or infer_room_for_dir(cfg, Path(args.dir))
+        sess = (args.session or "default").strip()
+        if target:
+            cand = f"{room}:{sess}:{target.lower()}"
+            if cand in reg:
+                matched_key, entry = cand, reg[cand]
+            else:
+                for k, v in reg.items():
+                    if v.get("room") == room and v.get("agent", "").lower() == target.lower():
+                        matched_key, entry = k, v
+                        break
+        else:
+            for k, v in reg.items():
+                if v.get("room") == room:
+                    matched_key, entry = k, v
+                    break
+
+    if not entry:
+        print("未匹配到会话。当前已记录的会话：")
+        for k, v in reg.items():
+            wd = resolve_effective_session_cwd(v, cfg)
+            print(f"  - {k:34s} | id={v.get('native_session_id')} | dir={wd}")
+        return 1
+
+    agent = str(entry.get("agent") or "").lower()
+    sid = str(entry.get("native_session_id") or "")
+    work_dir = resolve_effective_session_cwd(entry, cfg)
+    if str(work_dir) != str(entry.get("cwd") or ""):
+        xy_sess.save_session_entry(
+            matched_key,
+            sid,
+            room=str(entry.get("room") or ""),
+            session_name=str(entry.get("session") or "default"),
+            agent=agent,
+            unified_title=str(entry.get("unified_title") or ""),
+            cwd=str(work_dir),
+        )
+
+    cmd = build_interactive_resume_cmd(agent, sid, work_dir)
+    one_liner = f'Set-Location "{work_dir}"; {" ".join(cmd)}'
+    if args.print_only or agent == "agy":
+        print(f"[{matched_key}]")
+        print(f"  工作目录 : {work_dir}")
+        print(f"  会话 ID  : {sid}")
+        if agent == "agy":
+            brain_dir = Path.home() / ".gemini" / "antigravity" / "brain" / sid
+            print(f"  AGY 记录 : {brain_dir}")
+            print(f'  一键进入 : Set-Location "{work_dir}"; agy .')
+        else:
+            print(f"  一键打开 : {one_liner}")
+        return 0
+
+    print(f"→ 进入目录 {work_dir} 并恢复 @{agent} 会话 ({sid})…")
+    return subprocess.call(cmd, cwd=str(work_dir))
 
 
 def main() -> int:

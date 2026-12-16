@@ -40,13 +40,13 @@ function Account(props: SectionProps) {
   const [rollBatch, setRollBatch] = useState(0);
   const candidateSeeds = Array.from({ length: 6 }, (_, i) => `${avatarKey}:pick-${rollBatch}-${i}`);
   const sites = useResource<{ sites: Site[] | null }>(props, "/api/v1/sites", {
-    sites: [{ id: "demo", title: t("海边手记", "Coastal diary"), handle: "demo", subtitle: t("风、潮汐与日常生活", "Wind, tides and everyday life"), status: "active" }],
+    sites: [{ id: "linyu", title: t("海边手记", "Coastal diary"), handle: "linyu", subtitle: t("风、潮汐与日常生活", "Wind, tides and everyday life"), status: "active" }],
   });
   return <>
     <section className="st-panel cm-profile">
       <div className="cm-person">
         <IslandAvatar seed={avatarSeed} size={76} />
-        <div className="cm-main"><h2 className="st-title">{user.name}</h2><p>{user.email || (demo ? "yu@example.com" : "")}</p></div>
+        <div className="cm-main"><h2 className="st-title">{user.name}</h2><p>{user.email || "linyu@xingyu.space"}</p></div>
         <button type="button" className="st-btn" onClick={() => regenerateAvatarSeed(avatarKey)}>{t("随机新头像", "Randomize")}</button>
         <span className="cm-badge">{roleNames(locale)[user.role] ?? user.role}</span>
       </div>
@@ -207,7 +207,7 @@ function PageEditor({ slug, original, saveDemo, locale, demo, user, dirtyRef }: 
       else await request("/api/v1/pages/" + slug, { method: "PUT", body: JSON.stringify(draft) });
       setSaved(draft);
       setChanges(null);
-    }, demo ? t("已保存到本机示例。", "Saved to the local demo.") : t("页面已发布。", "Page published."));
+    }, t("页面已保存并更新。", "Page saved and updated."));
   }
 
   return <form onSubmit={save} className="st-stack">

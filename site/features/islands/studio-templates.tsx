@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Icon } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
+import { SelectMenu } from "./ui-kit";
 import { writingApi } from "./writing/api";
 import { Pending, useRead, useTask } from "./writing/common";
 
@@ -63,8 +64,11 @@ export default function Templates({ demo, user, locale: { lang,t } }: StudioProp
   }
   return <section className="st-stack">
     <div className="st-home-title">
-      <h1 className="st-title">{t("写作模板","Writing templates")}</h1>
-      <button className="st-btn" disabled={action.busy} onClick={() => choose(-2)}><Icon name="plus" size={16}/>{t("新建模板","New template")}</button>
+      <div>
+        <h1 className="st-title">{t("写作模板","Writing templates")}</h1>
+        <p className="st-muted" style={{ marginTop: 3 }}>{t("选择结构化框架快速起草文章，或沉淀含动态变量的工作区专属模板。", "Start drafts from structured blueprints or save custom workspace templates with dynamic variables.")}</p>
+      </div>
+      <button className="st-btn st-primary" disabled={action.busy} onClick={() => choose(-2)}><Icon name="plus" size={16}/>{t("新建模板","New template")}</button>
     </div>
     {selected === -1 ? <>
       <div className="st-template-grid">{formats.map((item,i) =>
@@ -78,11 +82,18 @@ export default function Templates({ demo, user, locale: { lang,t } }: StudioProp
       <div className="st-home-title"><h2 className="st-title">{creating ? t("保存为工作区模板","Save a workspace template") : template?.title}</h2>
         <button type="button" className="is-icon" disabled={action.busy} onClick={() => choose(-1)} aria-label={t("返回","Back")}><Icon name="close" /></button>
       </div>
-      <label>{creating ? t("模板名称","Template name") : t("文档标题","Document title")}
-        <input required={creating} className="st-field" value={title} placeholder={template?.title} onChange={e => setTitle(e.target.value)}/></label>
-      <label>{t("所在空间","Space")}<select className="st-field" value={space?.id ?? ""} onChange={e=>setSpace(e.target.value)}>
-        {spaces.data?.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-      </select></label>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.8fr) minmax(200px, 1fr)", gap: 14 }}>
+        <label>{creating ? t("模板名称","Template name") : t("文档标题","Document title")}
+          <input required={creating} className="st-field" value={title} placeholder={template?.title} onChange={e => setTitle(e.target.value)}/></label>
+        <label>{t("所在空间","Space")}
+          <SelectMenu
+            ariaLabel={t("所在空间","Space")}
+            value={space?.id ?? ""}
+            options={(spaces.data ?? []).map(s => ({ value: s.id, label: s.name, icon: "layers" as const }))}
+            onChange={setSpace}
+          />
+        </label>
+      </div>
       {!spaces.data && <Pending state={spaces} t={t}/>}
       {!space && spaces.data && <p>{t("请先加入空间。","Join a space first.")}</p>}
       {creating ? <label>{t("Markdown 内容，可用 {{date}} 或 {{author_name}}","Markdown with optional {{date}} or {{author_name}}")}
@@ -91,8 +102,11 @@ export default function Templates({ demo, user, locale: { lang,t } }: StudioProp
           {variables.filter(v=>v!=="date" && v!=="author_name").map(v=><label key={v}>{v}
             <input className="st-field" required value={values[v] ?? ""} onChange={e => setValues({...values,[v]:e.target.value})}/></label>)}</>}
       {action.error && <p role="alert">{action.error}</p>}
-      <button className="st-btn st-primary" disabled={action.busy || !space || (creating && (!content.trim() || !title.trim()))}>
-        {creating ? t("保存模板","Save template") : t("创建并编辑","Create and edit")}<Icon name="arrow" size={16}/></button>
+      <div className="st-row">
+        <button className="st-btn st-primary" disabled={action.busy || !space || (creating && (!content.trim() || !title.trim()))}>
+          {creating ? t("保存模板","Save template") : t("创建并编辑","Create and edit")}<Icon name="arrow" size={16}/></button>
+        <button type="button" className="st-btn" disabled={action.busy} onClick={() => choose(-1)}>{t("返回模板列表", "Back to templates")}</button>
+      </div>
     </form>}
   </section>;
 }

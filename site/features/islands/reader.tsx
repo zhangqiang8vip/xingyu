@@ -1,12 +1,15 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { formatLongDate } from "@/app/content-utils";
 import type { Locale } from "./chrome";
 import { Icon } from "./icons";
 import { readEntry, type Entry, type Publication } from "./publication";
+import { extractOutline } from "./writing/blocks-catalog";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 const Discussion = lazy(() => import("./discussion"));
+const englishDate = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", dateStyle: "medium" });
 
 export function CopyLink({ locale: { t } }: { locale: Locale }) {
   const [status, setStatus] = useState<"idle" | "done" | "failed">("idle");
@@ -33,10 +36,22 @@ function subscribeHash(notify: () => void) {
   return () => window.removeEventListener("hashchange", notify);
 }
 
-function ReaderContent({ handle, entry, locale }: { handle: string; entry: Entry; locale: Locale }) {
-  const { t } = locale;
+function ReaderContent({
+  handle,
+  entry,
+  locale,
+  showToc,
+}: {
+  handle: string;
+  entry: Entry;
+  locale: Locale;
+  showToc: boolean;
+}) {
+  const { lang, t } = locale;
   const [body, setBody] = useState<string | null>();
   const [attempt, setAttempt] = useState(0);
+  const articleRef = useRef<HTMLElement>(null);
+
   useEffect(() => {
     if (entry.body !== undefined) return;
     const controller = new AbortController();
@@ -47,45 +62,134 @@ function ReaderContent({ handle, entry, locale }: { handle: string; entry: Entry
     );
     return () => controller.abort();
   }, [entry.slug, entry.body, handle, attempt]);
+
   const content = entry.body ?? body;
-  const loading = <p role="status">{t("正在打开文章…", "Opening post…")}</p>;
+  const headings = useMemo(() => extractOutline(content ?? ""), [content]);
+  const charCount = useMemo(() => Array.from((content ?? "").replace(/\s/g, "")).length, [content]);
+
+  const loading = <p className="rd-loading" role="status">{t("正在打开文章…", "Opening post…")}</p>;
   if (content === undefined) return loading;
-  if (content === null) return <div className="is-empty" role="alert">
-    {t("暂时无法读取这篇文章，可能已撤回。", "This post is unavailable. It may have been withdrawn.")}
-    <button type="button" onClick={() => { setBody(undefined); setAttempt(n => n + 1); }}>{t("重试", "Retry")}</button>
+  if (content === null) {
+    return <div className="is-empty" role="alert">
+      {t("暂时无法读取这篇文章，可能已撤回。", "This post is unavailable. It may have been withdrawn.")}
+      <button type="button" onClick={() => { setBody(undefined); setAttempt(n => n + 1); }}>{t("重试", "Retry")}</button>
+    </div>;
+  }
+
+  const showSummaryDeck = Boolean(
+    entry.summary && !content.trimStart().startsWith(entry.summary.slice(0, 24)),
+  );
+
+  function jumpToHeading(text: string, idx: number) {
+    if (!articleRef.current) return;
+    const nodes = Array.from(articleRef.current.querySelectorAll<HTMLElement>("h1, h2, h3"));
+    const target = nodes[idx] ?? nodes.find(n => n.textContent?.trim() === text);
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  return <div className={headings.length > 0 && showToc ? "is-reader-grid has-toc" : "is-reader-grid"}>
+    <div className="is-reader-main">
+      <header className="rd-article-head">
+        <div className="rd-eyebrow">
+          <time dateTime={entry.date}>{lang === "zh" ? formatLongDate(entry.date) : englishDate.format(new Date(entry.date))}</time>
+          <i>·</i>
+          <span><Icon name="clock" size={14} />{entry.minutes}{t(" 分钟阅读", " min read")}</span>
+          {charCount > 0 && <><i>·</i><span>{charCount.toLocaleString()} {t("字", "chars")}</span></>}
+        </div>
+        {!/^#\s/.test(content.trimStart()) && <h1>{entry.title}</h1>}
+        {entry.tags.length > 0 && (
+          <div className="rd-tags">
+            {entry.tags.map(tag => <span className="rd-tag" key={tag}>#{tag}</span>)}
+          </div>
+        )}
+        {showSummaryDeck && <p className="rd-lead">{entry.summary}</p>}
+      </header>
+
+      <article ref={articleRef} className="rd-prose markdown-body">
+        <Suspense fallback={loading}><Markdown>{content}</Markdown></Suspense>
+      </article>
+
+      {(entry.body === undefined || handle === "linyu") && (
+        <Suspense fallback={null}>
+          <Discussion handle={handle} slug={entry.slug} local={entry.body !== undefined} locale={locale} />
+        </Suspense>
+      )}
+    </div>
+
+    {headings.length > 0 && showToc && (
+      <aside className="is-reader-toc" aria-label={t("章节目录", "Contents")}>
+        <strong>{t("章节目录", "On this page")}</strong>
+        <nav>
+          {headings.map((h, idx) => (
+            <button
+              key={`${h.line}-${h.text}`}
+              type="button"
+              data-level={h.level}
+              onClick={() => jumpToHeading(h.text, idx)}
+            >
+              {h.text}
+            </button>
+          ))}
+        </nav>
+      </aside>
+    )}
   </div>;
-  return <><article className="markdown-body">
-    {!/^#\s/.test(content.trimStart()) && <h1>{entry.title}</h1>}
-    <Suspense fallback={loading}><Markdown>{content}</Markdown></Suspense>
-  </article>
-    {(entry.body === undefined || handle === "demo") && <Suspense fallback={null}>
-      <Discussion handle={handle} slug={entry.slug} local={entry.body !== undefined} locale={locale}/>
-    </Suspense>}
-  </>;
 }
 
 function ReaderDialog({ entry, blog, locale }: { entry: Entry; blog: Publication; locale: Locale }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [progress, setProgress] = useState(0);
+  const [showToc, setShowToc] = useState(true);
+
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
+    node.focus();
     return () => node.close();
   }, []);
+
   function close() {
     history.replaceState(history.state, "", location.pathname + location.search);
     window.dispatchEvent(new Event("hashchange"));
   }
-  return <dialog className="is-reader" ref={dialog} aria-label={entry.title}
+
+  return <dialog
+    className="is-reader"
+    ref={dialog}
+    tabIndex={-1}
+    aria-label={entry.title}
     onCancel={event => { event.preventDefault(); close(); }}
-    onClick={event => { if (event.target === event.currentTarget) close(); }}>
-    <div>
+    onClick={event => { if (event.target === event.currentTarget) close(); }}
+    onScroll={event => {
+      const el = event.currentTarget;
+      const max = el.scrollHeight - el.clientHeight;
+      setProgress(max > 20 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0);
+    }}
+  >
+    <div className="is-reader-shell">
       <div className="is-reader-head">
-        <strong>{blog.title}</strong>
+        <div className="is-reader-brand">
+          <strong>{blog.title}</strong>
+          <span>@{blog.handle}</span>
+        </div>
+        <button
+          type="button"
+          className="is-icon"
+          title={locale.t("切换目录", "Toggle contents")}
+          aria-label={locale.t("切换目录", "Toggle contents")}
+          aria-pressed={showToc}
+          onClick={() => setShowToc(v => !v)}
+        >
+          <Icon name="list" size={18} />
+        </button>
         <CopyLink locale={locale} />
-        <button type="button" className="is-icon" aria-label={locale.t("关闭", "Close")} onClick={close}><Icon name="close" size={21} /></button>
+        <button type="button" className="is-icon" aria-label={locale.t("关闭", "Close")} onClick={close}>
+          <Icon name="close" size={21} />
+        </button>
+        <div className="rd-modal-progress" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
       </div>
       <div className="is-reader-content">
-        <ReaderContent handle={blog.handle} entry={entry} locale={locale} />
+        <ReaderContent handle={blog.handle} entry={entry} locale={locale} showToc={showToc} />
       </div>
     </div>
   </dialog>;

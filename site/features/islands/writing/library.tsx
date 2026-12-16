@@ -1,9 +1,12 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Icon } from "../icons";
 import { studioUrl } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import { Modal, Pending, formatTime, useRead, useTask } from "./common";
 import type { Writer } from "./api";
 import type { Space, Summary } from "./demo";
+
+type DocItem = Summary & { tags?: string[] };
 
 function SpaceDialog({ api, current, spaces, editing, done, close }: {
   api: Writer; current: Space; spaces: Space[]; editing: boolean; done: (item: Space) => void; close: () => void;
@@ -19,12 +22,16 @@ function SpaceDialog({ api, current, spaces, editing, done, close }: {
       e.preventDefault();
       if (name.trim()) void task.run(async () => done(await api.space(name.trim(), description, workspace, editing ? current : undefined)));
     }}>
-      {!editing && workspaces.length > 1 && <label>{t("工作区（按已有空间辨认）", "Workspace by existing space")}
-        <select className="st-field" value={workspace} onChange={e => setWorkspace(e.target.value)}>
-          {workspaces.map(([id, label]) => <option key={id} value={id}>{label} · {id.slice(0, 8)}</option>)}
-        </select></label>}
+      {!editing && workspaces.length > 1 && <label>{t("所属工作区", "Workspace")}
+        <SelectMenu
+          ariaLabel={t("所属工作区", "Workspace")}
+          value={workspace}
+          options={workspaces.map(([id, label]) => ({ value: id, label: `${label} · ${id.slice(0, 8)}` }))}
+          onChange={setWorkspace}
+        />
+      </label>}
       <label>{t("空间名称", "Space name")}<input className="st-field" required value={name}
-        placeholder={t("例如，旅行手记", "e.g. Field notes")} onChange={e => setName(e.target.value)} /></label>
+        placeholder={t("例如，工程架构手册", "e.g. Architecture Handbook")} onChange={e => setName(e.target.value)} /></label>
       <label>{t("简介（可选）", "Description (optional)")}<textarea rows={3} className="st-field" value={description}
         onChange={e => setDescription(e.target.value)} /></label>
       {task.error && <p className="wr-alert" role="alert">{task.error}</p>}
@@ -33,47 +40,218 @@ function SpaceDialog({ api, current, spaces, editing, done, close }: {
   </Modal>;
 }
 
-function Documents({ api, space, edit }: { api: Writer; space: Space; edit: () => void }) {
+function Documents({ api, space, shade, edit }: { api: Writer; space: Space; shade: number; edit: () => void }) {
   const { t, demo, documents } = api;
-  const state = useRead(useCallback(() => documents(space.id), [documents, space.id]));
+  const state = useRead(useCallback(() => documents(space.id) as Promise<DocItem[]>, [documents, space.id]));
   const [query, setQuery] = useState("");
-  const [trash, setTrash] = useState<Summary>();
+  const [sortBy, setSortBy] = useState<"recent" | "title" | "version">("recent");
+  const [layout, setLayout] = useState<"list" | "grid">("list");
+  const [trash, setTrash] = useState<DocItem>();
   const task = useTask(t);
-  const filtered = state.data?.filter(doc => [doc.title, doc.summary, doc.slug].some(s => s?.toLowerCase().includes(query.trim().toLowerCase())));
-  return <section className="st-panel">
-    <div className="wr-between wr-wrap">
-      <div className="wr-name"><h2>{space.name}</h2><button className="is-icon" onClick={edit} title={t("编辑空间", "Edit space")} aria-label={t("编辑空间", "Edit space")}><Icon name="pen" size={15}/></button></div>
-      <label className="wr-search"><Icon name="search" size={17} />
-        <input type="search" value={query} onChange={e => setQuery(e.target.value)}
-          aria-label={t("搜索空间内的文档", "Search in this space")} placeholder={t("搜索标题或摘要", "Find a document")}/></label>
-    </div>
-    {space.description && <p className="wr-desc">{space.description}</p>}
-    {!filtered && <Pending state={state} t={t} />}
-    {filtered?.length === 0 && <div className="wr-empty">
-      <Icon name="pen" size={25}/>
-      {query ? t("没有匹配的文档", "No matching documents") : t("在这个空间写下第一篇文档。", "Write the first document in this space.")}
-      {query ? <button className="st-btn" onClick={() => setQuery("")}>{t("清空搜索", "Clear search")}</button>
-        : <a className="st-btn" href={studioUrl("editor", demo, { space: space.id })} data-route-transition="none">{t("开始写作", "Start writing")}</a>}
-    </div>}
-    <div className="wr-rows">{filtered?.map(doc => <article className="wr-doc" key={doc.id}>
-      <a href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
-        <span className="wr-symbol"><Icon name="pen"/></span>
-        <div><h3>{doc.title}</h3><p>{doc.summary || doc.slug}</p></div>
-        <time dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)} · v{doc.head_version}</time>
-      </a>
-      <button type="button" className="st-btn" style={{ minHeight: 32, padding: "4px 11px", fontSize: 12, marginRight: 6 }}
-        onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}>
-        <Icon name="eye" size={14} />{t("阅读", "Read")}
-      </button>
-      <details data-dismiss-outside="" className="is-pop">
-        <summary className="is-icon" aria-label={t("文档操作", "Document actions")}>•••</summary>
-        <div className="is-menu">
-          <a href={studioUrl("editor", demo, { doc: doc.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
-          <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
+
+  const filtered = useMemo(() => {
+    if (!state.data) return undefined;
+    const needle = query.trim().toLowerCase();
+    const matches = state.data.filter(doc =>
+      !needle || [doc.title, doc.summary, doc.slug, ...(doc.tags ?? [])].some(s => s?.toLowerCase().includes(needle)),
+    );
+    return [...matches].sort((a, b) => {
+      if (sortBy === "title") return a.title.localeCompare(b.title, api.lang === "zh" ? "zh-CN" : "en");
+      if (sortBy === "version") return b.head_version - a.head_version || Date.parse(b.updated_at) - Date.parse(a.updated_at);
+      return Date.parse(b.updated_at) - Date.parse(a.updated_at);
+    });
+  }, [state.data, query, sortBy, api.lang]);
+
+  const latestDoc = state.data?.[0];
+
+  return <section className="wr-lib-main st-stack">
+    <header className="st-panel wr-space-hero">
+      <div className="wr-space-hero-main">
+        <span className="wr-space-emblem" data-shade={shade}><Icon name="layers" size={21} /></span>
+        <div className="wr-space-hero-copy">
+          <div className="wr-name">
+            <h2>{space.name}</h2>
+            {state.data && <small>{state.data.length} {t("篇", "docs")}</small>}
+            <button className="is-icon" onClick={edit} title={t("编辑空间信息", "Edit space")} aria-label={t("编辑空间", "Edit space")}>
+              <Icon name="pen" size={15} />
+            </button>
+          </div>
+          <p className="wr-space-sub">
+            {space.description || t("在这里沉淀结构化文稿、方案设计与长期笔记。", "Structured documents, design specs, and long-form notes.")}
+          </p>
+          {latestDoc && (
+            <div className="wr-space-meta">
+              <span>{t("最近更新", "Last updated")} · {formatTime(latestDoc.updated_at, api)}</span>
+              <i>·</i>
+              <span>{latestDoc.title}</span>
+            </div>
+          )}
         </div>
-      </details>
-    </article>)}</div>
-    {!demo && state.data?.length === 50 && <p className="wr-desc">{t("当前可浏览和搜索最近更新的 50 篇文档。", "Showing the 50 most recently edited documents.")}</p>}
+      </div>
+      <div className="wr-actions">
+        <a className="st-btn st-primary" href={studioUrl("editor", demo, { space: space.id })} data-route-transition="none">
+          <Icon name="pen" size={16} />{t("新建文档", "New document")}
+        </a>
+      </div>
+    </header>
+
+    <section className="st-panel wr-doc-panel">
+      <div className="wr-between wr-wrap wr-lib-toolbar">
+        <label className="wr-search wr-search-wide">
+          <Icon name="search" size={16} />
+          <input
+            type="search"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            aria-label={t("搜索空间内的文档", "Search in this space")}
+            placeholder={t("搜索文档标题、摘要或标签…", "Filter by title, summary, or tag…")}
+          />
+          {query && (
+            <button type="button" className="wr-search-clear" onClick={() => setQuery("")} aria-label={t("清空", "Clear")}>
+              <Icon name="close" size={13} />
+            </button>
+          )}
+        </label>
+        <div className="wr-actions">
+          <SelectMenu
+            ariaLabel={t("排序方式", "Sort order")}
+            variant="compact"
+            value={sortBy}
+            options={[
+              { value: "recent", label: t("按最近更新", "Recently updated"), icon: "clock" as const },
+              { value: "version", label: t("按版本迭代", "Most revisions"), icon: "layers" as const },
+              { value: "title", label: t("按标题名称", "Title A–Z"), icon: "page" as const },
+            ]}
+            onChange={val => setSortBy(val as typeof sortBy)}
+          />
+          <div className="wr-view-switch" role="group" aria-label={t("布局视图", "Layout view")}>
+            <button
+              type="button"
+              aria-pressed={layout === "list"}
+              title={t("列表视图", "List view")}
+              aria-label={t("列表视图", "List view")}
+              onClick={() => setLayout("list")}
+            >
+              <Icon name="list" size={16} />
+            </button>
+            <button
+              type="button"
+              aria-pressed={layout === "grid"}
+              title={t("卡片视图", "Card grid view")}
+              aria-label={t("卡片视图", "Card grid view")}
+              onClick={() => setLayout("grid")}
+            >
+              <Icon name="grid" size={15} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {!filtered && <Pending state={state} t={t} />}
+      {filtered?.length === 0 && (
+        <div className="wr-empty">
+          <Icon name="page" size={26} />
+          {query ? t("没有找到匹配的文档", "No matching documents") : t("这个空间还没有文档，开始写下第一篇吧。", "No documents in this space yet. Write the first one.")}
+          {query ? (
+            <button className="st-btn" onClick={() => setQuery("")}>{t("清空筛选条件", "Clear filter")}</button>
+          ) : (
+            <div className="wr-actions">
+              <a className="st-btn st-primary" href={studioUrl("editor", demo, { space: space.id })} data-route-transition="none">
+                <Icon name="pen" size={15} />{t("新建空白文档", "Start writing")}
+              </a>
+              <a className="st-btn" href={studioUrl("templates", demo)} data-route-transition="none">
+                <Icon name="grid" size={15} />{t("使用写作模板", "From template")}
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+
+      {filtered && filtered.length > 0 && layout === "list" && (
+        <div className="wr-doc-list">
+          {filtered.map(doc => (
+            <article className="wr-doc-row" key={doc.id}>
+              <a className="wr-doc-row-link" href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
+                <span className="wr-symbol" data-shade={shade}><Icon name="page" size={18} /></span>
+                <div className="wr-doc-row-main">
+                  <div className="wr-doc-row-title">
+                    <h3>{doc.title}</h3>
+                    <span className="wr-ver-pill">v{doc.head_version}</span>
+                    {doc.tags?.slice(0, 2).map(tag => (
+                      <span key={tag} className="wr-mini-tag">#{tag}</span>
+                    ))}
+                  </div>
+                  <p>{doc.summary || "/" + doc.slug}</p>
+                </div>
+                <time dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)}</time>
+              </a>
+              <div className="wr-doc-row-actions">
+                <button
+                  type="button"
+                  className="st-btn wr-btn-xs"
+                  onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
+                >
+                  <Icon name="eye" size={14} />{t("阅读", "Read")}
+                </button>
+                <details data-dismiss-outside="" className="is-pop">
+                  <summary className="is-icon" style={{ minWidth: 32, height: 32 }} aria-label={t("文档操作", "Document actions")}>•••</summary>
+                  <div className="is-menu">
+                    <a href={studioUrl("editor", demo, { doc: doc.id, space: space.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
+                    <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
+                  </div>
+                </details>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {filtered && filtered.length > 0 && layout === "grid" && (
+        <div className="wr-cards-grid">
+          {filtered.map(doc => (
+            <article className="wr-doc-card" key={doc.id}>
+              <a className="wr-doc-card-body" href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
+                <div className="wr-doc-card-top">
+                  <span className="wr-card-glyph" data-shade={shade}><Icon name="page" size={16} /></span>
+                  <span className="wr-ver-pill">v{doc.head_version}</span>
+                </div>
+                <h3>{doc.title}</h3>
+                <p>{doc.summary || "/" + doc.slug}</p>
+                {doc.tags && doc.tags.length > 0 && (
+                  <div className="wr-card-tags">
+                    {doc.tags.slice(0, 3).map(tag => <span key={tag} className="wr-mini-tag">#{tag}</span>)}
+                  </div>
+                )}
+              </a>
+              <div className="wr-doc-card-foot">
+                <time dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)}</time>
+                <div className="wr-doc-card-actions">
+                  <button
+                    type="button"
+                    className="st-btn wr-btn-xs"
+                    onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
+                  >
+                    <Icon name="eye" size={13} />{t("阅读", "Read")}
+                  </button>
+                  <details data-dismiss-outside="" className="is-pop">
+                    <summary className="is-icon" style={{ minWidth: 28, height: 28 }} aria-label={t("文档操作", "Document actions")}>•••</summary>
+                    <div className="is-menu">
+                      <a href={studioUrl("editor", demo, { doc: doc.id, space: space.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
+                      <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
+                    </div>
+                  </details>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {!demo && state.data?.length === 50 && (
+        <p className="wr-desc" style={{ marginTop: 14 }}>{t("当前展示最近更新的 50 篇文档，更多内容可通过搜索定位。", "Showing the 50 most recently edited documents.")}</p>
+      )}
+    </section>
+
     {trash && <Modal t={t} title={t("移到回收站？", "Move to trash?")} close={() => setTrash(undefined)} busy={task.busy}>
       <div className="st-stack"><strong>{trash.title}</strong>
         <p>{t("已发布的版本仍然公开。如需下线，请另行撤回。", "Published copies stay visible until you retract them separately.")}</p>
@@ -95,30 +273,70 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
   const [dialog, setDialog] = useState<"create" | "edit">();
   if (!state.data) return <Pending state={state} t={t} />;
   const spaces = state.data;
-  const current = spaces.find(s => s.id === selected) ?? spaces[0];
+  const currentIndex = Math.max(0, spaces.findIndex(s => s.id === selected));
+  const current = spaces[currentIndex] ?? spaces[0];
   if (!current) return <div className="st-panel wr-empty">{t("还没有可用空间，请联系管理员为你分配空间。", "Ask your administrator for access to a space.")}</div>;
+
   function choose(id: string) {
     setSelected(id);
     history.replaceState(history.state, "", studioUrl("library", demo, { space: id }));
   }
-  return <div className="st-stack">
-    <div className="wr-between wr-wrap">
-      <h2 className="st-title">{t("我的空间", "My spaces")}</h2>
-      <div className="wr-actions">
-        <button className="st-btn" onClick={() => setDialog("create")}><Icon name="plus" size={16}/>{t("新建空间", "New space")}</button>
-        <a className="st-btn st-primary" href={studioUrl("editor", demo, { space: current.id })} data-route-transition="none"><Icon name="pen" size={16}/>{t("新建文档", "New document")}</a>
+
+  return <div className="wr-lib-layout">
+    <aside className="st-panel wr-space-rail" aria-label={t("空间目录", "Spaces directory")}>
+      <div className="wr-rail-head">
+        <strong>{t("空间目录", "Spaces")}</strong>
+        <button
+          type="button"
+          className="st-btn wr-btn-xs"
+          onClick={() => setDialog("create")}
+        >
+          <Icon name="plus" size={14} />{t("新建", "New")}
+        </button>
       </div>
-    </div>
-    <div className="wr-spaces">{spaces.map((space, i) => <button key={space.id} aria-pressed={space.id === current.id}
-      onClick={() => choose(space.id)}>
-      <img alt="" src={"/images/islands/" + ["coast", "forest", "port"][i % 3] + ".webp"}/>
-      <span><Icon name="layers" size={17}/><b>{space.name}</b>{space.id === current.id && <Icon name="check" size={16}/>}</span>
-    </button>)}</div>
-    <Documents api={api} space={current} key={current.id} edit={() => setDialog("edit")}/>
+
+      <div className="wr-space-list" role="listbox" aria-label={t("切换知识空间", "Switch space")}>
+        {spaces.map((space, i) => {
+          const active = space.id === current.id;
+          return (
+            <button
+              key={space.id}
+              type="button"
+              role="option"
+              aria-selected={active}
+              className="wr-space-item"
+              onClick={() => choose(space.id)}
+            >
+              <span className="wr-space-dot" data-shade={i % 4}><Icon name="folder" size={16} /></span>
+              <span className="wr-space-copy">
+                <b>{space.name}</b>
+                <small>{space.description || t("知识文档空间", "Knowledge space")}</small>
+              </span>
+              {active && <Icon name="check" size={15} />}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="wr-rail-foot">
+        <a className="wr-rail-link" href={studioUrl("templates", demo)} data-route-transition="none">
+          <Icon name="grid" size={15} /><span>{t("从模板创建文档", "New from template")}</span>
+        </a>
+        <a className="wr-rail-link" href={studioUrl("assets", demo)} data-route-transition="none">
+          <Icon name="image" size={15} /><span>{t("导入 Markdown / 素材", "Import & media")}</span>
+        </a>
+        <a className="wr-rail-link" href={studioUrl("team", demo)} data-route-transition="none">
+          <Icon name="users" size={15} /><span>{t("空间成员与权限", "Access & members")}</span>
+        </a>
+      </div>
+    </aside>
+
+    <Documents api={api} space={current} shade={currentIndex % 4} key={current.id} edit={() => setDialog("edit")} />
+
     {dialog && <SpaceDialog api={api} spaces={spaces} current={current} editing={dialog === "edit"} close={() => setDialog(undefined)} done={item => {
       state.setData(dialog === "create" ? [...spaces, item] : spaces.map(space => space.id === item.id ? item : space));
       choose(item.id);
       setDialog(undefined);
-    }}/>}
+    }} />}
   </div>;
 }

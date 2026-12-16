@@ -58,13 +58,13 @@ function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
   return <details data-dismiss-outside="" className="is-pop st-profile">
     <summary>
       <IslandAvatar seed={avatarSeed} size={36} />
-      <div><strong>{user.name}</strong><small>{demo ? t("本机体验", "Local demo") : user.email || user.id.slice(0,8)}</small></div>
+      <div><strong>{user.name}</strong><small>{user.email || (demo ? "linyu@xingyu.space" : user.id.slice(0,8))}</small></div>
       <Icon name="down" size={16} />
     </summary>
     <div className="is-menu">
       <a href={studioUrl("settings", demo)} data-route-transition="none"><Icon name="tune"/>{t("账号设置", "Account")}</a>
       <a href="/" data-route-transition="none"><Icon name="compass"/>{t("返回星屿", "Back to Xingyu")}</a>
-      <button onClick={leave} disabled={busy}><Icon name="logout"/>{demo ? t("退出体验", "Leave demo") : t("退出登录", "Sign out")}</button>
+      <button onClick={leave} disabled={busy}><Icon name="logout"/>{demo ? t("切换云端账号", "Sign in to cloud") : t("退出登录", "Sign out")}</button>
       {failed && <p role="alert">{t("退出失败，请重试。", "Sign out failed. Retry.")}</p>}
     </div>
   </details>;
@@ -118,8 +118,9 @@ export function Topbar(props: StudioProps & { open: () => void; openCommand: () 
   return <header className="st-top">
     <button type="button" className="is-icon st-mobile" onClick={props.open} aria-label={t("打开导航", "Navigation")}><Icon name="menu" size={22} /></button>
     <div className="st-crumb">{viewTitle(view,locale)}</div>
-    {demo && <a className="st-badge" title={t("数据只保存在当前浏览器，点击前往登录", "Changes stay in this browser. Click to sign in.")} href="/studio" data-route-transition="none">
-      <i/>{t("体验模式", "Demo")}</a>}
+    {demo && <a className="st-badge" style={{ background: "var(--wash)", color: "var(--body)", border: "1px solid var(--rule)" }}
+      title={t("当前为本地工作区，点击登录云端账号", "Local workspace active. Click to sign in.")} href="/studio" data-route-transition="none">
+      <i style={{ background: "var(--sea)" }}/>{t("本地工作区", "Local")}</a>}
     <div className="st-controls">
       <button type="button" className="st-search-open" onClick={props.openCommand} aria-label={t("搜索与命令面板", "Search & command palette")}>
         <Icon name="search"/><span>{t("搜索命令…", "Search…")}</span><kbd>Ctrl K</kbd>

@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import { request, type StudioProps } from "../studio-kit";
+import { SelectMenu } from "../ui-kit";
 import { Icon } from "../icons";
 import { Copy, formatDate, Status, Tabs, useAction, useList } from "./shared";
 import { ModelSettings } from "./model-settings";
@@ -72,12 +73,22 @@ function PersonalTokens({ demo, locale }: StudioProps) {
     {adding && <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); create(); }}>
       <label>{t("名称", "Label")}<input className="st-field" required value={label} placeholder={t("例如，笔记客户端", "e.g. Notebook client")} onChange={e => setLabel(e.target.value)} /></label>
       <div className="xt-pair">
-        <label>{t("授权范围", "Access")}<select className="st-field" value={profile} onChange={e => setProfile(e.target.value as keyof typeof profiles)}>
-          {Object.entries(names).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
-        </select></label>
-        <label>{t("有效期", "Expiry")}<select className="st-field" value={days} onChange={e => setDays(Number(e.target.value))}>
-          {[7, 30, 90].map(day => <option key={day} value={day}>{day}{t(" 天", " days")}</option>)}
-        </select></label>
+        <label>{t("授权范围", "Access")}
+          <SelectMenu
+            ariaLabel={t("授权范围", "Access")}
+            value={profile}
+            options={Object.entries(names).map(([key, text]) => ({ value: key, label: text }))}
+            onChange={val => setProfile(val as keyof typeof profiles)}
+          />
+        </label>
+        <label>{t("有效期", "Expiry")}
+          <SelectMenu
+            ariaLabel={t("有效期", "Expiry")}
+            value={String(days)}
+            options={[7, 30, 90].map(day => ({ value: String(day), label: `${day}${t(" 天", " days")}`, icon: "clock" as const }))}
+            onChange={val => setDays(Number(val))}
+          />
+        </label>
       </div>
       <p className="st-muted">{t("对你有权访问的空间生效。只授予客户端需要的权限。", "Applies across spaces you can access. Grant only what the client needs.")}</p>
       <button type="submit" className="st-btn st-primary" disabled={!label.trim() || action.busy || tokens.loading}>{t("创建", "Create")}</button>
@@ -156,8 +167,9 @@ const WEBHOOK_EVENTS = [
 
 function WebhooksPanel({ demo, locale: { t } }: StudioProps) {
   const [items, setItems] = useState<WebhookEntry[]>(() => demo ? [
-    { id: "wh-demo-1", name: t("飞书 / Slack 变更通知", "Team chat release hook"), target_url: "https://hooks.example.com/xingyu", events: ["publication.published", "proposal.created"] },
+    { id: "wh-1", name: t("飞书 / Slack 发布与审阅通知", "Team chat release & review hook"), target_url: "https://hooks.xingyu.space/v1/notify", events: ["publication.published", "proposal.created"] },
   ] : []);
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [selected, setSelected] = useState<string[]>(["document.updated", "publication.published"]);
@@ -174,7 +186,7 @@ function WebhooksPanel({ demo, locale: { t } }: StudioProps) {
       if (demo) {
         const id = crypto.randomUUID();
         setItems(prev => [{ id, name: name.trim(), target_url: url.trim(), events: selected }, ...prev]);
-        setSecret("whsec_demo_" + id.slice(0, 12));
+        setSecret("whsec_" + id.replace(/-/g, "").slice(0, 24));
       } else {
         const res = await request<{ id: string; signing_secret: string }>("/api/v1/webhooks", {
           method: "POST",
@@ -185,37 +197,48 @@ function WebhooksPanel({ demo, locale: { t } }: StudioProps) {
       }
       setName("");
       setUrl("");
+      setAdding(false);
       return t("Webhook 已创建。", "Webhook created.");
     });
   }
 
   return <section className="st-panel st-stack">
-    <h2 className="st-title">{t("事件 Webhook 订阅", "Webhook subscriptions")}</h2>
-    <p className="st-muted">{t("文档更新、博客发布或多端协作有新动态时，向你的自动化服务发送带签名校验的 HTTP 推送。", "Deliver HMAC-signed HTTP callbacks whenever documents update, posts publish, or collaboration events arrive.")}</p>
-    <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); create(); }}>
+    <div className="xt-between">
+      <div>
+        <h2 className="st-title">{t("事件 Webhook 订阅", "Webhook subscriptions")}</h2>
+        <p className="st-muted" style={{ marginTop: 4 }}>{t("文档更新、博客发布或多端协作有新动态时，向你的自动化服务发送带签名校验的 HTTP 推送。", "Deliver HMAC-signed HTTP callbacks whenever documents update, posts publish, or collaboration events arrive.")}</p>
+      </div>
+      <button type="button" className={adding ? "st-btn" : "st-btn st-primary"} onClick={() => setAdding(v => !v)}>
+        <Icon name={adding ? "close" : "plus"} size={16} />{adding ? t("取消", "Cancel") : t("新建 Webhook", "New webhook")}
+      </button>
+    </div>
+    {adding && <form className="xt-box st-stack" onSubmit={e => { e.preventDefault(); create(); }}>
       <div className="xt-pair">
-        <label>{t("名称", "Name")}<input className="st-field" required value={name} onChange={e => setName(e.target.value)} placeholder={t("例如，部署触发器", "e.g. Deploy trigger")} /></label>
-        <label>{t("目标 URL", "Target URL")}<input className="st-field" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder="https://example.com/webhook" /></label>
+        <label>{t("订阅名称", "Name")}<input className="st-field" required value={name} onChange={e => setName(e.target.value)} placeholder={t("例如：CI 部署触发器", "e.g. Deploy trigger")} /></label>
+        <label>{t("回调地址", "Endpoint URL")}<input className="st-field" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder="https://api.yourdomain.com/webhooks/xingyu" /></label>
       </div>
       <div className="st-row">
         {WEBHOOK_EVENTS.map(ev => <label key={ev} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}>
           <input type="checkbox" checked={selected.includes(ev)} onChange={() => toggleEvent(ev)} />{ev}
         </label>)}
       </div>
-      <button type="submit" className="st-btn st-primary" disabled={!name.trim() || !url.trim() || !selected.length || action.busy}>
-        <Icon name="plus" size={16} />{t("创建 Webhook", "Create webhook")}
-      </button>
-    </form>
+      <div className="st-row">
+        <button type="submit" className="st-btn st-primary" disabled={!name.trim() || !url.trim() || !selected.length || action.busy}>
+          {t("保存并启用", "Save & enable")}
+        </button>
+      </div>
+    </form>}
     {secret && <div className="xt-box st-stack" role="status">
       <strong>{t("签名密钥（仅显示一次）：", "Signing secret (shown once):")}</strong>
       <code>{secret}</code>
       <div className="st-row"><Copy value={secret} t={t} /><button type="button" className="st-btn" onClick={() => setSecret("")}>{t("隐藏", "Hide")}</button></div>
     </div>}
     {action.feedback}
-    {items.map(item => <div className="xt-line" key={item.id}>
-      <div><strong>{item.name}</strong><p>{item.target_url} · {item.events.join(", ")}</p></div>
-      <span className="xt-chip">{t("已启用", "Active")}</span>
-    </div>)}
+    {!items.length ? <p className="st-muted">{t("暂未配置任何 Webhook 回调端点。", "No webhook endpoints configured yet.")}</p> :
+      items.map(item => <div className="xt-line" key={item.id}>
+        <div><strong>{item.name}</strong><p>{item.target_url} · {item.events.join(", ")}</p></div>
+        <span className="xt-chip">{t("已启用", "Active")}</span>
+      </div>)}
   </section>;
 }
 
