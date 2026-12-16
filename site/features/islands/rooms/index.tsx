@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { studioUrl, type StudioProps } from "../studio-kit";
-import { distillDecisionToMemory, leaseResource, time, useRoom, type Lease, type Message, type Post, type Question, type Snapshot } from "./api";
+import { distillDecisionToMemory, leaseResource, postMessage, time, useRoom, type Lease, type Message, type Post, type Question, type Snapshot } from "./api";
 import Composer, { type Compose } from "./composer";
 import { demoRoomSnapshot } from "./demo";
 import Topology from "./topology";
@@ -11,30 +11,81 @@ const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 
 type AdrItem = (Question & { git_commit?: string; pending?: boolean });
 
-function AdrReaderDrawer({ adr, related, lang, t, canPost, close, onDistill, onAnswer }: {
+function detectOptions(markdown: string): string[] {
+  const found: string[] = [];
+  for (const m of markdown.matchAll(/(?:方案\s*[A-D]|Option\s*[A-D])/gi)) {
+    const label = m[0].replace(/\s+/g, " ");
+    if (!found.some(x => x.toLowerCase() === label.toLowerCase())) found.push(label);
+  }
+  return found.slice(0, 4);
+}
+
+function AdrReaderDrawer({ adr, related, queueIndex, queueTotal, lang, t, canPost, demo, close, onNext, onDistill, onDecided }: {
   adr: AdrItem;
   related: Message[];
+  queueIndex?: number;
+  queueTotal?: number;
   lang: string;
   t: StudioProps["locale"]["t"];
   canPost: boolean;
+  demo: boolean;
   close: () => void;
+  onNext?: () => void;
   onDistill: () => void;
-  onAnswer: () => void;
+  onDecided: (room: string, post: Post) => void;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const options = useMemo(() => adr.pending ? detectOptions(adr.body) : [], [adr.body, adr.pending]);
+
   useEffect(() => {
     const el = modal.current!;
-    el.showModal();
-    return () => el.close();
+    if (!el.open) el.showModal();
+    return () => { if (el.open) el.close(); };
   }, []);
 
-  return <dialog className="rm-drawer" ref={modal} aria-label={t("阅读 ADR 决策", "Read ADR decision")}
+  useEffect(() => { setReply(""); setErr(""); }, [adr.id]);
+
+  async function submitDecision() {
+    if (!reply.trim() || busy || !canPost) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const post: Post = {
+        room: adr.room,
+        kind: "decision",
+        body: reply.trim(),
+        session: adr.session,
+        reply_to_id: adr.id,
+        to_agent: adr.from_agent,
+      };
+      if (!demo) await postMessage(post);
+      onDecided(adr.room, post);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <dialog className="rm-drawer rm-decision-drawer" ref={modal} aria-label={t("阅读与拍板决策", "Read & decide ADR")}
     onCancel={e => { e.preventDefault(); close(); }}
     onClick={e => { if (e.target === e.currentTarget) close(); }}>
     <div className="rm-drawer-shell">
+      {adr.pending && <div className="rm-decision-banner">
+        <span>● [NEED_DECISION] {t("Agent 已暂停并等待你的拍板", "Agent paused awaiting your decision")}</span>
+        <div className="st-row" style={{ gap: 8 }}>
+          {queueTotal && queueTotal > 1 && <span>{(queueIndex ?? 0) + 1} / {queueTotal}</span>}
+          {onNext && queueTotal && queueTotal > 1 && <button type="button" className="st-btn" style={{ minHeight: 26, padding: "2px 9px", fontSize: 12 }} onClick={onNext}>
+            {t("下一条 →", "Next →")}
+          </button>}
+        </div>
+      </div>}
       <header className="rm-drawer-head">
         <div>
-          <h2>{adr.pending ? t("待拍板决策详情", "Pending Decision") : t("ADR 架构决策详情", "ADR Decision")}</h2>
+          <h2>{adr.pending ? t("待拍板决策", "Pending Decision") : t("ADR 架构决策详情", "ADR Decision")}</h2>
           <p>#{adr.room}{adr.session ? ` · [XY:${adr.room}/${adr.session}]` : ""} · @{adr.from_agent} · {time(adr.at, lang)}</p>
         </div>
         <button className="is-icon" type="button" onClick={close} aria-label={t("关闭", "Close")}>
@@ -44,7 +95,7 @@ function AdrReaderDrawer({ adr, related, lang, t, canPost, close, onDistill, onA
       <div className="rm-drawer-body">
         <div className="rm-tags">
           <span className={adr.pending ? "rm-tag rm-tag-warn" : "rm-tag rm-tag-ok"}>
-            {adr.pending ? t("待拍板", "Pending") : t("已拍板 ADR", "Decided ADR")}
+            {adr.pending ? t("阻塞等待拍板", "Blocking") : t("已拍板 ADR", "Decided ADR")}
           </span>
           {adr.git_commit && <span className="rm-code">git:{adr.git_commit.slice(0, 7)}</span>}
         </div>
@@ -61,19 +112,36 @@ function AdrReaderDrawer({ adr, related, lang, t, canPost, close, onDistill, onA
                 <strong>@{m.from_agent}{m.to_agent ? " → @" + m.to_agent : ""}</strong>
                 <small className="st-muted">{time(m.at, lang)}</small>
               </div>
-              <p className="st-muted" style={{ fontSize: 13, color: "var(--body)" }}>{m.body}</p>
+              <p className="rm-clamp" style={{ color: "var(--body)" }}>{m.body}</p>
             </div>)}
           </div>
         </div>}
       </div>
-      <footer className="rm-drawer-foot">
+
+      {adr.pending ? <form className="rm-reply-dock" onSubmit={e => { e.preventDefault(); void submitDecision(); }}
+        onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void submitDecision(); } }}>
+        {options.length > 0 && <div className="rm-seg-row">
+          <small className="st-muted" style={{ alignSelf: "center" }}>{t("快捷选择：", "Quick pick:")}</small>
+          {options.map(opt => <button key={opt} type="button" className="rm-seg"
+            onClick={() => setReply(t(`确认采用 ${opt}，请直接按此方案推进并补齐测试。`, `Approved ${opt}. Proceed with implementation and tests.`))}>
+            {opt}
+          </button>)}
+        </div>}
+        <textarea className="rm-drawer-textarea" rows={3} required value={reply} onChange={e => setReply(e.target.value)}
+          placeholder={t("输入你的拍板结论（Ctrl + Enter 立即解除阻塞）…", "Type your decision (Ctrl + Enter to unblock)…")} />
+        {err && <p role="alert">{err}</p>}
+        <div className="rm-between">
+          <button type="button" className="st-btn" disabled={busy} onClick={close}>{t("稍后处理", "Later")}</button>
+          <button type="submit" className="st-btn st-primary" disabled={busy || !reply.trim() || !canPost}>
+            {busy ? t("提交中…", "Submitting…") : t("拍板并解除阻塞", "Decide & unblock")}
+          </button>
+        </div>
+      </form> : <footer className="rm-drawer-foot">
         <button type="button" className="st-btn" onClick={close}>{t("关闭", "Close")}</button>
-        {adr.pending ? <button type="button" className="st-btn st-primary" disabled={!canPost} onClick={onAnswer}>
-          {t("拍板回复", "Decide now")}
-        </button> : <button type="button" className="st-btn st-primary" onClick={onDistill}>
+        <button type="button" className="st-btn st-primary" onClick={onDistill}>
           <Icon name="stars" size={15} />{t("沉淀到主权记忆", "Distill to Memory")}
-        </button>}
-      </footer>
+        </button>
+      </footer>}
     </div>
   </dialog>;
 }
@@ -120,6 +188,7 @@ export default function Rooms(props: StudioProps) {
   const [kindFilter, setKindFilter] = useState("all");
   const [compose, setCompose] = useState<Compose>();
   const [readingAdr, setReadingAdr] = useState<AdrItem>();
+  const dismissedIds = useRef<Set<string>>(new Set());
   const [notice, setNotice] = useState("");
   const [offline, setOffline] = useState(false);
   const [addingLease, setAddingLease] = useState(false);
@@ -149,6 +218,13 @@ export default function Rooms(props: StudioProps) {
   const failure = demo ? "" : liveState.failure;
   const liveConnected = demo ? true : liveState.live;
   const refresh = demo ? () => setDemoState(demoRoomSnapshot(lang, room)) : liveState.refresh;
+
+  // Auto-pop Decision Drawer when a new un-dismissed [NEED_DECISION] arrives while user is in the War Room
+  useEffect(() => {
+    if (!data?.pending_decisions.length || compose || readingAdr) return;
+    const next = data.pending_decisions.find(q => !dismissedIds.current.has(q.id));
+    if (next) setReadingAdr({ ...next, pending: true });
+  }, [data?.pending_decisions, compose, readingAdr]);
 
   const kindLabel = (kind: string) => ({
     dispatch: t("派单", "Dispatch"),
@@ -448,10 +524,10 @@ export default function Rooms(props: StudioProps) {
                   </div>
                   <small className="st-muted">{time(msg.at, lang)}</small>
                 </div>
-                <p className="rm-event-body">{msg.body}</p>
+                <p className="rm-clamp">{msg.body}</p>
                 {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
-                  onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>
-                  {t("立即拍板", "Decide now")}
+                  onClick={() => setReadingAdr({ ...msg, pending: true })}>
+                  {t("展开完整方案并拍板", "Read & decide")}
                 </button>}
               </div>)}
             </article>)}
@@ -472,7 +548,7 @@ export default function Rooms(props: StudioProps) {
                   </div>
                   <time className="st-muted" style={{ fontSize: 12 }}>{time(msg.at, lang)}</time>
                 </div>
-                <p className="rm-event-body">{msg.body}</p>
+                <p className="rm-clamp">{msg.body}</p>
                 <div className="rm-between">
                   <div className="rm-event-meta">
                     {msg.session && <span className="rm-code">{msg.session}</span>}
@@ -482,9 +558,11 @@ export default function Rooms(props: StudioProps) {
                   </div>
                   <div className="st-row">
                     {msg.kind === "question" && msg.status === "open" && data.can_post && <button type="button" className="st-btn st-primary"
-                      onClick={() => setCompose({ kind: "decision", question: msg, room: msg.room })}>{t("拍板回复", "Answer")}</button>}
-                    {msg.kind === "decision" && <button type="button" className="st-btn"
-                      onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀记忆", "Remember")}</button>}
+                      onClick={() => setReadingAdr({ ...msg, pending: true })}>{t("阅读并拍板", "Read & decide")}</button>}
+                    {msg.kind === "decision" && <>
+                      <button type="button" className="st-btn" onClick={() => setReadingAdr(msg)}>{t("阅读", "Read")}</button>
+                      <button type="button" className="st-btn" onClick={() => void saveDecisionToMemory(msg.room, msg.body)}>{t("沉淀记忆", "Remember")}</button>
+                    </>}
                   </div>
                 </div>
               </div>
@@ -554,10 +632,10 @@ export default function Rooms(props: StudioProps) {
                 <div className="rm-tags"><AgentAvatar name={q.from_agent} /><strong>@{q.from_agent}</strong><span className="rm-tag">#{q.room}</span></div>
                 <small className="st-muted">{time(q.at, lang)}</small>
               </div>
-              <p className="rm-event-body">{q.body}</p>
+              <p className="rm-clamp">{q.body}</p>
               <button type="button" className="st-btn st-primary" disabled={!data.can_post}
-                onClick={() => setCompose({ kind: "decision", question: q, room: q.room })}>
-                {t("拍板并解除阻塞", "Decide & unblock")}
+                onClick={() => setReadingAdr({ ...q, pending: true })}>
+                {t("展开方案并拍板", "Read & unblock")}
               </button>
             </div>)}
         </section>
@@ -629,12 +707,29 @@ export default function Rooms(props: StudioProps) {
     {readingAdr && data && <AdrReaderDrawer
       adr={readingAdr}
       related={data.messages.filter(m => m.id !== readingAdr.id && m.room === readingAdr.room && (!readingAdr.session || m.session === readingAdr.session)).slice(0, 6)}
+      queueIndex={readingAdr.pending ? Math.max(0, data.pending_decisions.findIndex(q => q.id === readingAdr.id)) : undefined}
+      queueTotal={readingAdr.pending ? data.pending_decisions.length : undefined}
       lang={lang}
       t={t}
       canPost={data.can_post}
-      close={() => setReadingAdr(undefined)}
+      demo={demo}
+      close={() => {
+        if (readingAdr.pending) dismissedIds.current.add(readingAdr.id);
+        setReadingAdr(undefined);
+      }}
+      onNext={() => {
+        const list = data.pending_decisions;
+        if (list.length < 2) return;
+        const idx = list.findIndex(q => q.id === readingAdr.id);
+        const next = list[(idx + 1) % list.length];
+        setReadingAdr({ ...next, pending: true });
+      }}
       onDistill={() => { void saveDecisionToMemory(readingAdr.room, readingAdr.body); setReadingAdr(undefined); }}
-      onAnswer={() => { const q = readingAdr; setReadingAdr(undefined); setCompose({ kind: "decision", question: q, room: q.room }); }}
+      onDecided={(targetRoom, post) => {
+        dismissedIds.current.add(readingAdr.id);
+        setReadingAdr(undefined);
+        handleSent(targetRoom, post);
+      }}
     />}
   </div>;
 }

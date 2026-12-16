@@ -15,11 +15,36 @@ export function demoRoomSnapshot(lang: Language, room: string): Snapshot {
       status: "open",
       from_agent: "codex",
       body: zh
-        ? "多租户幂等键（idempotency_key）作用域建议按 tenant 隔离还是按 space 隔离？按 tenant 隔离可避免跨空间重试冲突。"
-        : "Should idempotency_key be scoped per tenant or per space? Tenant-level scoping prevents cross-space retry collisions.",
+        ? `## [NEED_DECISION] 多租户幂等键（idempotency_key）作用域设计
+
+在并发写入 \`POST /api/v1/documents\` 与 MCP \`document_patch\` 时，客户端可能因弱网超时触发自动重试。目前需要拍板 \`idempotency_key\` 的唯一约束粒度：
+
+### 方案对比
+
+| 维度 | 方案 A：按 \`tenant_id\` 隔离（推荐） | 方案 B：按 \`space_id\` 隔离 |
+| --- | --- | --- |
+| 唯一索引 | \`(tenant_id, idempotency_key)\` | \`(tenant_id, space_id, idempotency_key)\` |
+| 跨空间误重试防护 | ✅ 彻底杜绝同一请求被误投递到两个空间 | ❌ 若调用方切换空间重放会创建重复文档 |
+| RLS 与清理代价 | 单表分区索引，TTL 24h 清理极快 | 需额外维护 \`space_id\` 组合索引 |
+
+### 影响范围
+- 涉及迁移：\`engine/migrations/0042_idempotency_keys.sql\`
+- 涉及中间件：\`engine/internal/httpapi/middleware.go\`
+
+**Codex 建议**：选择 **方案 A（按 tenant 隔离）**，与现有 PG18 RLS 租户隔离模型完全一致，零额外心智负担。请拍板确认后我立即落盘迁移并补齐并发回归测试。`
+        : `## [NEED_DECISION] Multi-Tenant Idempotency Key Scope
+
+Under flaky networks, clients retrying \`POST /api/v1/documents\` or MCP \`document_patch\` need deterministic deduplication:
+
+| Criterion | Option A: Per \`tenant_id\` (Recommended) | Option B: Per \`space_id\` |
+| --- | --- | --- |
+| Unique Index | \`(tenant_id, idempotency_key)\` | \`(tenant_id, space_id, idempotency_key)\` |
+| Cross-space replay guard | Prevents duplicate creation across spaces | Allows duplicates if space changes |
+
+**Recommendation**: Choose **Option A** to align with PG18 tenant RLS. Confirm to proceed with migration & concurrency tests.`,
       at: ago(8),
       session: "adr-idempotency",
-      model: "codex-5.3",
+      model: "gpt-5.3-codex",
     },
     {
       id: "rm-msg-2",

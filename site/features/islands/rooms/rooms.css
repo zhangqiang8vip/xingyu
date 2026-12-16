@@ -688,3 +688,40 @@ html[data-theme=dark] .rm-tag-warn { color: #ffd798; }
   border-top: 1px solid var(--rule);
   background: var(--paper);
 }
+
+/* Clean 3-line clamp for long Markdown bodies inside cards + Unified Decision Drawer */
+.rm-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--tone);
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.rm-decision-drawer {
+  width: min(620px, 100vw);
+}
+.rm-decision-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 22px;
+  background: color-mix(in srgb, #ec9926 12%, var(--paper));
+  border-bottom: 1px solid color-mix(in srgb, #ec9926 28%, var(--rule));
+  color: #9a5808;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+html[data-theme=dark] .rm-decision-banner { color: #ffd798; }
+.rm-reply-dock {
+  border-top: 1px solid var(--rule);
+  background: var(--wash);
+  padding: 14px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
