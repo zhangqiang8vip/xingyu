@@ -297,6 +297,63 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             status = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
             self.assertEqual(status, "")
 
+    def test_promote_entry_from_tier2_to_tier1_with_contradiction_gate(self) -> None:
+        patched: list[dict] = []
+        rels: list[dict] = []
+        entry_block = xy_kb.format_structured_entry(
+            "单兵 vs 作战室边界",
+            "小改动单兵直出，多模块强契约并行",
+            section_heading=xy_kb.SECTION_RULES,
+            entry_id="RULE-20261216-2126",
+            agent="agy",
+            module="war-room",
+            day_str="2026-12-16",
+            time_str="21:26",
+        )
+        contradict = [True]
+
+        def fake_call(url: str, pat: str, tool: str, args: dict) -> dict:
+            if tool == "document_list" and args["space_id"] == "sp-tier2":
+                return {"documents": [{"id": "d-daily", "slug": "daily-2026-12-16"}]}
+            if tool == "document_list" and args["space_id"] == "sp-tier1":
+                return {"documents": [{"id": "d-canon", "slug": xy_kb.CANONICAL_ADR_SLUG}]}
+            if tool == "document_get" and args["document_id"] == "d-daily":
+                return {"content_markdown": f"## {xy_kb.SECTION_RULES}\n\n{entry_block}\n"}
+            if tool == "document_get" and args["document_id"] == "d-canon":
+                return {"head_version": 1, "content_markdown": f"# canonical\n## {xy_kb.CANONICAL_SECTION}\n"}
+            if tool == "knowledge_check_contradictions":
+                if contradict[0]:
+                    return {"consistent": False, "contradictions": [{"conflict_reason": "与既有规范冲突"}]}
+                return {"consistent": True, "contradictions": []}
+            if tool == "document_patch":
+                patched.append(args)
+                return {"head_version": 2}
+            if tool == "relation_create":
+                rels.append(args)
+                return {"ok": True}
+            raise AssertionError(f"unexpected tool: {tool}")
+
+        # 1) Blocked when contradiction exists without --force
+        blocked = xy_kb.promote_entry_to_tier1(
+            "http://x", "pat", room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
+            entry_id="RULE-20261216-2126", force=False, call_fn=fake_call,
+        )
+        self.assertFalse(blocked["ok"])
+        self.assertTrue(blocked["blocked_by_contradiction"])
+        self.assertEqual(len(patched), 0)
+
+        # 2) Succeeds when consistent, patches Tier-1 canonical doc and creates derived link
+        contradict[0] = False
+        ok = xy_kb.promote_entry_to_tier1(
+            "http://x", "pat", room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
+            entry_id="RULE-20261216-2126", force=False, call_fn=fake_call,
+        )
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["canonical_doc_id"], "d-canon")
+        self.assertTrue(ok["relation_linked"])
+        self.assertEqual(len(patched), 1)
+        self.assertEqual(rels[0]["relation_type"], "derived")
+
 
 if __name__ == "__main__":
     unittest.main()

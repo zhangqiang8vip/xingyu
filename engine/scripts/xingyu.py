@@ -18,6 +18,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
   - pipeline  : Run a bounded multi-round impl -> review -> fix -> merge pipeline with 4 anti-loop hard guards
+  - promote   : Promote a vetted Tier-2 entry (e.g. ADR-20261216-01) into Tier-1 canonical project docs
   - doctor    : Diagnose environment, cloud PAT, and multi-CLI MCP readiness (pass --fix to auto-configure)
 """
 
@@ -689,6 +690,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_promote(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    existing = (cfg.get("project_spaces") or {}).get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=False,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    res = xy_kb.promote_entry_to_tier1(
+        url,
+        pat,
+        room=room,
+        project_space_id=ensured["project_space_id"],
+        log_space_id=ensured["log_space_id"],
+        entry_id=args.entry_id,
+        force=args.force,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="xingyu",
@@ -868,6 +903,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("--url", default="")
     p_dr.add_argument("--pat", default="")
     p_dr.set_defaults(func=cmd_doctor)
+
+    p_pr = sub.add_parser("promote", help="Promote a vetted Tier-2 entry (e.g. ADR-20261216-01) to Tier-1 canonical docs")
+    p_pr.add_argument("entry_id", help="Entry ID to promote, e.g. ADR-20261216-1907")
+    p_pr.add_argument("--dir", default=".")
+    p_pr.add_argument("--room", default="")
+    p_pr.add_argument("--force", action="store_true", help="Promote even if Contradiction Guard flags a conflict")
+    p_pr.add_argument("--url", default="")
+    p_pr.add_argument("--pat", default="")
+    p_pr.set_defaults(func=cmd_promote)
 
     return p
 

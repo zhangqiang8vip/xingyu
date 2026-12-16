@@ -1110,3 +1110,151 @@ def build_curator_dispatch_prompt(
         f"   `Remove-Item Env:SSLKEYLOGFILE -ErrorAction SilentlyContinue; uv run --no-project python E:\\ProjectMyNew\\xingyu\\engine\\scripts\\xingyu.py weekly --dir \"{repo_dir}\"`\n"
         f"6. Reply concisely with: daily doc_id, weekly doc_id, linked_raws count, and any code verifications or follow-up questions raised."
     )
+
+
+CANONICAL_ADR_SLUG = "canonical-architecture-adr"
+CANONICAL_SECTION = "已晋升正式规范与决策 (Canonical ADR)"
+
+
+def promote_entry_to_tier1(
+    url: str,
+    pat: str,
+    *,
+    room: str,
+    project_space_id: str,
+    log_space_id: str,
+    entry_id: str,
+    force: bool = False,
+    call_fn=mcp_call,
+) -> dict[str, Any]:
+    """
+    Human-invoked promotion gate: locate an anchored `### [<entry_id>] ...` block in Tier-2
+    (`daily-*` / `weekly-*` / `monthly-*`), run Contradiction Guard against Tier-1, and promote it
+    into Tier-1's canonical architecture document (`canonical-architecture-adr`) with a `derived` link.
+    """
+    eid = entry_id.strip().strip("[]")
+    if not eid:
+        return {"ok": False, "error": "entry_id is required (e.g. ADR-20261216-1907)"}
+    if not project_space_id.strip() or not log_space_id.strip():
+        return {"ok": False, "error": "both project_space_id (Tier 1) and log_space_id (Tier 2) are required"}
+
+    # 1. Locate the entry block in Tier-2 curated logs (prefer daily -> weekly -> monthly)
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    candidates = [
+        d for d in (dl.get("documents") or [])
+        if str(d.get("slug") or "").startswith(("daily-", "weekly-", "monthly-"))
+    ]
+    found_block = ""
+    source_doc_id = ""
+    source_slug = ""
+    marker = f"### [{eid}]"
+    for d in candidates:
+        did = str(d.get("id") or "")
+        full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
+        body = str(full.get("content_markdown") or full.get("content") or "")
+        if marker not in body:
+            continue
+        for items in _extract_section_entries(body).values():
+            for it in items:
+                if it.startswith(marker):
+                    found_block = it
+                    source_doc_id = did
+                    source_slug = str(d.get("slug") or "")
+                    break
+            if found_block:
+                break
+        if found_block:
+            break
+
+    if not found_block:
+        return {"ok": False, "error": f"entry [{eid}] not found in Tier-2 daily/weekly/monthly logs"}
+
+    # 2. Contradiction Guard against Tier-1 before promotion
+    contradictions: list[dict[str, Any]] = []
+    try:
+        cg = call_fn(url, pat, "knowledge_check_contradictions", {
+            "statement": found_block[:800],
+            "space_id": project_space_id,
+            "top_k": 5,
+        })
+        if cg.get("consistent") is False:
+            contradictions = cg.get("contradictions") or []
+            if contradictions and not force:
+                return {
+                    "ok": False,
+                    "blocked_by_contradiction": True,
+                    "entry_id": eid,
+                    "contradictions": contradictions,
+                    "hint": "与第一层既有正式规范存在冲突；请核实后或显式传入 --force 强制晋升。",
+                }
+    except Exception:
+        pass
+
+    # 3. Find or create Tier-1 canonical document
+    t1_docs = call_fn(url, pat, "document_list", {"space_id": project_space_id, "limit": 100})
+    canonical_doc_id = ""
+    for d in t1_docs.get("documents") or []:
+        if str(d.get("slug") or "").strip() == CANONICAL_ADR_SLUG:
+            canonical_doc_id = str(d.get("id") or "")
+            break
+
+    if not canonical_doc_id:
+        fm = build_frontmatter(project=room, tier="canonical", vectorize=True)
+        init_md = (
+            f"{fm}\n\n"
+            f"# {room} · 正式架构与决策规范\n\n"
+            f"> 本文件位于第一层主空间 `{room}`，仅收录经人工审阅从第二层晋升的成熟架构规范与 ADR 决策。\n\n"
+            f"## {CANONICAL_SECTION}\n"
+        )
+        dc = call_fn(url, pat, "document_create", {
+            "space_id": project_space_id,
+            "title": f"{room} · 正式架构与决策规范",
+            "slug": CANONICAL_ADR_SLUG,
+            "ownership_type": "personal",
+            "idempotency_key": f"xy-canonical:{slugify_room(room)}",
+            "content_markdown": init_md,
+        })
+        canonical_doc_id = str(dc.get("document_id") or dc.get("id") or "")
+
+    cur = call_fn(url, pat, "document_get", {"document_id": canonical_doc_id, "mode": "full"}) or {}
+    cur_body = str(cur.get("content_markdown") or cur.get("content") or "")
+    base_ver = int(cur.get("head_version") or 1)
+    if marker in cur_body:
+        return {"ok": True, "skipped": True, "entry_id": eid, "canonical_doc_id": canonical_doc_id, "reason": "already promoted"}
+
+    promoted_block = f"{found_block}\n- **晋升来源**: `{source_slug}` (`{_dt.date.today().isoformat()}`)"
+    patch_res = call_fn(url, pat, "document_patch", {
+        "document_id": canonical_doc_id,
+        "base_version": base_ver,
+        "change_summary": f"从第二层晋升 [{eid}] 至第一层正式规范",
+        "ops": [{
+            "op": "insert_after_heading",
+            "heading": CANONICAL_SECTION,
+            "new_text": f"\n{promoted_block}\n",
+        }],
+    })
+
+    relation_linked = False
+    if source_doc_id:
+        try:
+            call_fn(url, pat, "relation_create", {
+                "source_document_id": canonical_doc_id,
+                "target_document_id": source_doc_id,
+                "target_uri": f"xingyu://documents/{source_doc_id}",
+                "relation_type": "derived",
+                "idempotency_key": f"xy-promote:{canonical_doc_id}:{source_doc_id}:{eid}",
+            })
+            relation_linked = True
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "skipped": False,
+        "entry_id": eid,
+        "source_slug": source_slug,
+        "canonical_doc_id": canonical_doc_id,
+        "head_version": patch_res.get("head_version"),
+        "relation_linked": relation_linked,
+        "contradictions": contradictions,
+    }

@@ -29,7 +29,7 @@ func packBudgetChars(tokenBudget int) (int, int) {
 	return tokenBudget, tokenBudget * 3
 }
 
-func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalContext, query string, spaceIDs []uuid.UUID, tokenBudget int, includeMemories, includeRelations bool) (map[string]any, error) {
+func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalContext, query string, spaceIDs []uuid.UUID, tier string, tokenBudget int, includeMemories, includeRelations bool) (map[string]any, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "query is required", nil)
@@ -73,6 +73,7 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 		res, err := s.ragSvc.Search(ctx, pc, rag.SearchRequest{
 			Query:    q,
 			SpaceIDs: spaceIDs,
+			Tier:     tier,
 			TopK:     10,
 		})
 		if err != nil {

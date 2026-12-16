@@ -135,8 +135,8 @@ func registerCoreTools() []ToolDef {
 		{Name: "identity_whoami", Profile: "reader", Description: "Return authenticated actor, delegator, tenant, active profiles and auth epoch", InputSchema: obj(map[string]any{})},
 		{Name: "space_list", Profile: "reader", Description: "List readable knowledge spaces in the current tenant", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
 		{Name: "document_list", Profile: "reader", Description: "List compact document summaries in a space (or across readable spaces if space_id is omitted)", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
-		{Name: "knowledge_search", Profile: "reader", Description: "ACL-enforced hybrid RAG search (BM25 + Vector + RRF) returning chunk snippets and line anchors", InputSchema: obj(map[string]any{"query": str, "top_k": num}, "query")},
-		{Name: "context_pack", Profile: "reader", Description: "ONE-CALL token-budgeted context orchestrator: combines hybrid BM25+Vector search chunks, relevant long-term memories, and citation graph relations into a single compact brief. Prefer this over chaining multiple search/memory/relation calls.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "token_budget": num, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}}, "query")},
+		{Name: "knowledge_search", Profile: "reader", Description: "ACL-enforced hybrid RAG search (BM25 + Vector + RRF) returning chunk snippets and line anchors (optional tier filter: canonical/monthly/weekly/daily/raw)", InputSchema: obj(map[string]any{"query": str, "tier": str, "top_k": num}, "query")},
+		{Name: "context_pack", Profile: "reader", Description: "ONE-CALL token-budgeted context orchestrator: combines hybrid BM25+Vector search chunks, relevant long-term memories, and citation graph relations into a single compact brief. Prefer this over chaining multiple search/memory/relation calls.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Description: "One-call workspace health audit: returns open proposals, open merge conflicts, stale unverified docs, and recent search misses", InputSchema: obj(map[string]any{"limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Description: "Contradiction Guard: check if a new statement/decision contradicts existing knowledge or memories using pgvector + LLM arbiter", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 		{Name: "room_read", Profile: "reader", Description: "Multi-Agent War Room: read blackboard messages (optional session filter), @mentions/handoffs, active leases, AND online relay nodes/rooms (pass compact=true to fold old messages; claim_for+node_id atomically claims tasks across multiple PCs)", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": map[string]any{"type": "boolean"}, "claim_for": str, "node_id": str, "compact": map[string]any{"type": "boolean"}, "include_archived": map[string]any{"type": "boolean"}, "limit": num})},
@@ -799,6 +799,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		var in struct {
 			Query            string `json:"query"`
 			SpaceID          string `json:"space_id"`
+			Tier             string `json:"tier"`
 			TokenBudget      int    `json:"token_budget"`
 			IncludeMemories  *bool  `json:"include_memories"`
 			IncludeRelations *bool  `json:"include_relations"`
@@ -820,7 +821,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if in.IncludeRelations != nil {
 			incRel = *in.IncludeRelations
 		}
-		return s.buildContextPack(ctx, pc, in.Query, spaceIDs, in.TokenBudget, incMem, incRel)
+		return s.buildContextPack(ctx, pc, in.Query, spaceIDs, in.Tier, in.TokenBudget, incMem, incRel)
 
 	case "knowledge_health":
 		var in struct{ Limit int `json:"limit"` }
