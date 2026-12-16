@@ -11,7 +11,9 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - worktrees : List active .xingyu-worktrees/ agent branches
   - review    : Run cross-model read-only diff review + optional tests on an agent branch
   - merge     : Squash-merge an approved agent branch into target and optionally prune worktree
-  - distill   : Record a clean daily entry (ADR/rule/milestone) into the project's Tier-2 War Room log space
+  - raw       : Record an agent's own isolated daily raw note (raw-YYYY-MM-DD-<agent>, vectorize=false)
+  - daily     : Consolidate all per-agent raw notes for a day into daily-YYYY-MM-DD with O(1) relation links
+  - distill   : Record a single anchored entry (ADR/rule/milestone) directly into Tier-2 daily log
   - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
 """
@@ -402,10 +404,101 @@ def cmd_distill(args: argparse.Namespace) -> int:
         section_key=args.section,
         entry_title=args.title,
         summary=args.summary,
+        agent=args.agent,
+        module=args.module,
+        tags=args.tags,
+        anchors=args.anchors,
         reason=args.reason,
         ref=args.ref,
         check_contradictions=not args.skip_contradiction_check,
         remember_key=remember_key,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_raw(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    existing = project_spaces.get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=True,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    project_spaces[room] = {
+        "project_space_id": ensured["project_space_id"],
+        "log_space_id": ensured["log_space_id"],
+    }
+    cfg["project_spaces"] = project_spaces
+    save_config(cfg)
+
+    res = xy_kb.record_raw_note(
+        url,
+        pat,
+        room=room,
+        project_space_id=ensured["project_space_id"],
+        log_space_id=ensured["log_space_id"],
+        agent=args.agent,
+        section_key=args.section,
+        entry_title=args.title,
+        summary=args.summary,
+        module=args.module,
+        tags=args.tags,
+        anchors=args.anchors,
+        reason=args.reason,
+        ref=args.ref,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_daily(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    existing = project_spaces.get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=False,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    day_obj = None
+    if args.date:
+        import datetime as _dt
+        day_obj = _dt.date.fromisoformat(args.date)
+    res = xy_kb.consolidate_daily_from_raw(
+        url,
+        pat,
+        room=room,
+        project_space_id=ensured["project_space_id"],
+        log_space_id=ensured["log_space_id"],
+        day=day_obj,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
@@ -559,12 +652,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_mg.add_argument("--no-knowledge", action="store_true", help="Skip auto milestone writeback to project ADR Hub")
     p_mg.set_defaults(func=cmd_merge)
 
+    p_raw = sub.add_parser("raw", help="Write an agent's own isolated daily raw note (raw-YYYY-MM-DD-<agent>)")
+    p_raw.add_argument("--dir", default=".")
+    p_raw.add_argument("--room", default="")
+    p_raw.add_argument("--agent", required=True, help="Writer agent handle (codex / grok / agy / claude)")
+    p_raw.add_argument("--section", choices=["rules", "adr", "milestones"], default="adr")
+    p_raw.add_argument("--title", required=True)
+    p_raw.add_argument("--summary", required=True)
+    p_raw.add_argument("--module", default="")
+    p_raw.add_argument("--tags", default="", help="Comma-separated tags, e.g. idempotency,concurrency")
+    p_raw.add_argument("--anchors", default="", help="Comma-separated code/error anchors, e.g. src/Foo.java#L10,ERR_CODE")
+    p_raw.add_argument("--reason", default="")
+    p_raw.add_argument("--ref", default="")
+    p_raw.add_argument("--url", default="")
+    p_raw.add_argument("--pat", default="")
+    p_raw.set_defaults(func=cmd_raw)
+
+    p_dy = sub.add_parser("daily", help="Consolidate all per-agent raw-YYYY-MM-DD-* notes into daily-YYYY-MM-DD")
+    p_dy.add_argument("--dir", default=".")
+    p_dy.add_argument("--room", default="")
+    p_dy.add_argument("--date", default="", help="Date YYYY-MM-DD (default: today)")
+    p_dy.add_argument("--url", default="")
+    p_dy.add_argument("--pat", default="")
+    p_dy.set_defaults(func=cmd_daily)
+
     p_ds = sub.add_parser("distill", help="Record a clean daily entry (ADR/rule/milestone) into Tier-2 War Room log space")
     p_ds.add_argument("--dir", default=".")
     p_ds.add_argument("--room", default="")
+    p_ds.add_argument("--agent", default="")
     p_ds.add_argument("--section", choices=["rules", "adr", "milestones"], default="adr")
     p_ds.add_argument("--title", required=True)
     p_ds.add_argument("--summary", required=True)
+    p_ds.add_argument("--module", default="")
+    p_ds.add_argument("--tags", default="")
+    p_ds.add_argument("--anchors", default="")
     p_ds.add_argument("--reason", default="")
     p_ds.add_argument("--ref", default="")
     p_ds.add_argument("--remember", action="store_true", help="Also record as structured project memory via memory_remember")

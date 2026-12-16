@@ -2,20 +2,21 @@
 """
 XINGYU Project Knowledge Flywheel (xingyu_knowledge.py)
 
-Strict two-tier knowledge governance so AI auto-logging never pollutes curated project docs:
+Strict two-tier knowledge governance + scale-ready data contract (100k -> 1B evolution):
   - Tier 1 (Project Root Space): `<room>`
       Reserved for curated human/team specs and architecture docs. AI auto-write NEVER writes here.
   - Tier 2 (Child Space under Tier 1): `作战实验室 · 自动记录` (`parent_space_id = project_space_id`)
-      Holds all automated War Room records, organized cleanly by:
-        * Daily logs    : `daily-YYYY-MM-DD` ("YYYY-MM-DD · 作战日志")
-        * Weekly digests: `weekly-YYYY-Www`  ("YYYY-Www · 周度总结提炼")
-        * Monthly rollup: `monthly-YYYY-MM`  ("YYYY-MM · 月度总结提炼", defaults to last closed month)
+      Holds all automated War Room records, cleanly separated by writer & time horizon:
+        * Per-agent raw drafts : `raw-YYYY-MM-DD-<agent>` (`vectorize: false`, zero write contention)
+        * Daily consolidated   : `daily-YYYY-MM-DD`       (`vectorize: true`, compiled by 1 curator)
+        * Weekly digests       : `weekly-YYYY-Www`        (`vectorize: true`, 0-LLM deterministic rollup)
+        * Monthly rollups      : `monthly-YYYY-MM`        (`vectorize: true`, closed months only by default)
 
-Quality gates on every write:
-  1. Noise filtering (rejects smoke tests, empty/trivial chatter).
-  2. Single-line normalization & deduplication by ref/title.
-  3. Contradiction Guard checked against Tier 1 curated project rules before writing.
-  4. Incremental `document_patch(insert_after_heading)` instead of full overwrite.
+Design principles:
+  1. Never rely on vectors alone: every document carries YAML frontmatter (project/tier/date/agents/modules/vectorize)
+     and every entry uses structured BM25 anchors (ID, module, #tags, file/symbol/error anchors, ref, raw pointer).
+  2. Graph-first O(1) traceability: daily consolidation links `daily -> raw` via `relation_create`.
+  3. Zero recursive LLM compression: deterministic aggregation avoids "compress forever, never work" loops.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import time
 import urllib.request
 from typing import Any
 
-UA = "XingyuKnowledge/2.7"
+UA = "XingyuKnowledge/2.8"
 LOG_SUBSPACE_NAME = "作战实验室 · 自动记录"
 LOG_SUBSPACE_SUFFIX = "-war-room-log"
 
@@ -41,13 +42,19 @@ VALID_SECTIONS = {
     "rules": SECTION_RULES,
 }
 
-# 过滤明显属于调试/冒烟测试/空洞敷衍的噪音文本，避免污染知识库
+SECTION_TYPE_CODES = {
+    SECTION_ADR: "ADR",
+    SECTION_MILESTONES: "MS",
+    SECTION_RULES: "RULE",
+}
+
 _NOISE_PATTERNS = (
     re.compile(r"\[smoke\s*test", re.IGNORECASE),
     re.compile(r"^\s*(ok|done|test|wip|tmp|asdf)\s*$", re.IGNORECASE),
 )
 
 _DAILY_SLUG_RE = re.compile(r"^daily-(\d{4}-\d{2}-\d{2})$")
+_RAW_SLUG_RE = re.compile(r"^raw-(\d{4}-\d{2}-\d{2})-([a-z0-9_\-]+)$")
 
 
 def mcp_call(url: str, pat: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -83,7 +90,7 @@ def mcp_call(url: str, pat: str, tool_name: str, arguments: dict[str, Any]) -> d
 
 
 def slugify_room(room: str) -> str:
-    """Normalize a room name into a clean URL-safe space slug."""
+    """Normalize a room or agent name into a clean URL-safe slug."""
     s = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff\-]+", "-", room.strip().lower()).strip("-")
     return s or "project"
 
@@ -117,44 +124,157 @@ def iso_week_label(day: _dt.date) -> str:
 def previous_month_label(today: _dt.date | None = None) -> str:
     """Return the last completed calendar month label like '2026-11'."""
     ref = today or _dt.date.today()
-    first_of_this_month = ref.replace(day=1)
-    last_of_prev_month = first_of_this_month - _dt.timedelta(days=1)
+    last_of_prev_month = ref.replace(day=1) - _dt.timedelta(days=1)
     return f"{last_of_prev_month.year:04d}-{last_of_prev_month.month:02d}"
 
 
-def build_daily_log_markdown(room: str, day_str: str) -> str:
-    """Generate a clean, structured daily War Room log template (Tier 2 only)."""
+def build_frontmatter(
+    *,
+    project: str,
+    tier: str,
+    date_str: str = "",
+    week: str = "",
+    month: str = "",
+    agents: list[str] | None = None,
+    modules: list[str] | None = None,
+    vectorize: bool = True,
+) -> str:
+    """Build machine-parseable YAML frontmatter for partition pruning and cold/hot tiering."""
+    lines = [
+        "---",
+        f"project: {project}",
+        f"tier: {tier}",
+    ]
+    if date_str:
+        lines.append(f"date: {date_str}")
+    if week:
+        lines.append(f"week: {week}")
+    if month:
+        lines.append(f"month: {month}")
+    ag_list = sorted({a.strip().lower() for a in (agents or []) if a.strip()})
+    mod_list = sorted({m.strip().lower() for m in (modules or []) if m.strip()})
+    lines.append(f"agents: [{', '.join(ag_list)}]")
+    lines.append(f"modules: [{', '.join(mod_list)}]")
+    lines.append(f"vectorize: {'true' if vectorize else 'false'}")
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def build_raw_note_markdown(room: str, day_str: str, agent: str) -> str:
+    """Template for a single agent's isolated daily raw note (`vectorize: false`)."""
+    d_obj = _dt.date.fromisoformat(day_str)
+    fm = build_frontmatter(
+        project=room,
+        tier="raw",
+        date_str=day_str,
+        week=iso_week_label(d_obj),
+        month=day_str[:7],
+        agents=[agent],
+        vectorize=False,
+    )
     return (
-        f"# {day_str} · 作战日志（{room}）\n\n"
-        f"> 本文件位于 `{room} / {LOG_SUBSPACE_NAME}`（第二层自动记录区），"
-        f"按日期记录当日高信号决策、合流里程碑与红线踩坑；周末由 `xingyu.py weekly` 汇总提炼。\n\n"
+        f"{fm}\n\n"
+        f"# {day_str} · 原始作战笔记（{room} / @{agent}）\n\n"
+        f"> 本文件为 `@{agent}` 个人当日原始记录（第二层冷区 `vectorize: false`），"
+        f"避免多 Agent 并发写冲突；当日由整理员通过 `xingyu.py daily` 提炼至 `daily-{day_str}`。\n\n"
         f"## {SECTION_ADR}\n\n"
         f"## {SECTION_MILESTONES}\n\n"
         f"## {SECTION_RULES}\n"
     )
 
 
+def build_daily_log_markdown(room: str, day_str: str, agents: list[str] | None = None) -> str:
+    """Template for the consolidated daily War Room log (Tier 2 only)."""
+    d_obj = _dt.date.fromisoformat(day_str)
+    fm = build_frontmatter(
+        project=room,
+        tier="daily",
+        date_str=day_str,
+        week=iso_week_label(d_obj),
+        month=day_str[:7],
+        agents=agents or [],
+        vectorize=True,
+    )
+    return (
+        f"{fm}\n\n"
+        f"# {day_str} · 作战日志（{room}）\n\n"
+        f"> 本文件位于 `{room} / {LOG_SUBSPACE_NAME}`（第二层自动记录区），"
+        f"按统一锚点格式收录当日高信号决策、合流里程碑与红线踩坑；周末由 `xingyu.py weekly` 汇总。\n\n"
+        f"## {SECTION_ADR}\n\n"
+        f"## {SECTION_MILESTONES}\n\n"
+        f"## {SECTION_RULES}\n"
+    )
+
+
+def _normalize_tags(tags: list[str] | str | None) -> list[str]:
+    if not tags:
+        return []
+    raw_items = tags.split(",") if isinstance(tags, str) else list(tags)
+    out: list[str] = []
+    for item in raw_items:
+        s = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff_\-]+", "", item.strip().lstrip("#")).lower()
+        if s and f"#{s}" not in out:
+            out.append(f"#{s}")
+    return out[:6]
+
+
 def format_structured_entry(
     entry_title: str,
     summary: str,
     *,
+    section_heading: str = SECTION_ADR,
+    entry_id: str = "",
+    agent: str = "",
+    module: str = "",
+    tags: list[str] | str | None = None,
+    anchors: list[str] | str | None = None,
     reason: str = "",
     ref: str = "",
+    raw_slug: str = "",
     conflict_note: str = "",
+    day_str: str = "",
     time_str: str = "",
 ) -> str:
-    """Format a compact, consistent single-bullet Markdown knowledge entry."""
+    """Format a compact, BM25-friendly anchored Markdown block for fast exact + semantic lookup."""
+    day = day_str or _dt.date.today().isoformat()
     ts = time_str or _dt.datetime.now().strftime("%H:%M")
+    type_code = SECTION_TYPE_CODES.get(section_heading, "NOTE")
+    eid = entry_id.strip() or f"{type_code}-{day.replace('-', '')}-{ts.replace(':', '')}"
     t = sanitize_single_line(entry_title, 80)
     s = sanitize_single_line(summary, 240)
-    meta_parts: list[str] = []
-    if reason.strip():
-        meta_parts.append(f"依据：{sanitize_single_line(reason, 120)}")
+
+    tag_list = _normalize_tags(tags)
+    tag_str = " ".join(f"`{tg}`" for tg in tag_list) if tag_list else "`#general`"
+    mod_str = f"`{sanitize_single_line(module, 40)}`" if module.strip() else "`core`"
+
+    anchor_items = (
+        [a.strip() for a in anchors.split(",") if a.strip()]
+        if isinstance(anchors, str)
+        else [str(a).strip() for a in (anchors or []) if str(a).strip()]
+    )
+    anchor_str = " · ".join(f"`{sanitize_single_line(a, 80)}`" for a in anchor_items[:5])
+
+    trace_parts: list[str] = [f"`{day} {ts}`"]
+    if agent.strip():
+        trace_parts.append(f"`@{sanitize_single_line(agent, 24)}`")
     if ref.strip():
-        meta_parts.append(f"关联：`{sanitize_single_line(ref, 60)}`")
-    meta = f"（{'；'.join(meta_parts)}）" if meta_parts else ""
-    warn = f" ⚠️ [与第一层既有规范存在潜在冲突，需复核：{sanitize_single_line(conflict_note, 140)}]" if conflict_note.strip() else ""
-    return f"- **{ts} | {t}**：{s}{meta}{warn}"
+        trace_parts.append(f"`ref:{sanitize_single_line(ref, 60)}`")
+    if raw_slug.strip():
+        trace_parts.append(f"`raw:{sanitize_single_line(raw_slug, 60)}`")
+
+    lines = [
+        f"### [{eid}] {t}",
+        f"- **类型**: `{type_code}` | **模块**: {mod_str} | **标签**: {tag_str}",
+    ]
+    if anchor_str:
+        lines.append(f"- **锚点**: {anchor_str}")
+    lines.append(f"- **溯源**: {' · '.join(trace_parts)}")
+    lines.append(f"- **结论**: {s}")
+    if reason.strip():
+        lines.append(f"- **依据**: {sanitize_single_line(reason, 160)}")
+    if conflict_note.strip():
+        lines.append(f"- **冲突告警**: ⚠️ 与第一层既有规范存在潜在冲突，需复核：{sanitize_single_line(conflict_note, 160)}")
+    return "\n".join(lines)
 
 
 def ensure_project_knowledge(
@@ -170,7 +290,7 @@ def ensure_project_knowledge(
     """
     Ensure two-tier space hierarchy for `room`:
       Tier 1: project root space (`room`) — curated human docs only, never written by AI auto-log.
-      Tier 2: child space (`作战实验室 · 自动记录`, parent_space_id=Tier 1) — daily logs & weekly digests.
+      Tier 2: child space (`作战实验室 · 自动记录`, parent_space_id=Tier 1) — raw/daily/weekly/monthly.
     """
     if not url or not pat:
         return {"ok": False, "error": "missing XINGYU url or pat"}
@@ -220,7 +340,7 @@ def ensure_project_knowledge(
             "name": LOG_SUBSPACE_NAME,
             "slug": log_slug,
             "parent_space_id": resolved_root_id,
-            "description": f"项目 `{room}` 的二级自动记录空间：按日期记录作战日志，按周生成总结提炼。",
+            "description": f"项目 `{room}` 的二级自动记录空间：按人分写 raw 草稿，整理员按日/周/月归档提炼。",
         })
         resolved_log_id = str(sub_created.get("id") or sub_created.get("space_id") or "")
         created_log = True
@@ -235,6 +355,127 @@ def ensure_project_knowledge(
     }
 
 
+def _assert_tier2(project_space_id: str, log_space_id: str) -> str | None:
+    if not log_space_id.strip():
+        return "log_space_id (Tier 2) is required; refusing to write to Tier 1"
+    if log_space_id.strip() == project_space_id.strip():
+        return "log_space_id must be a Tier 2 child space distinct from project_space_id"
+    return None
+
+
+def ensure_raw_note_doc(
+    url: str,
+    pat: str,
+    *,
+    log_space_id: str,
+    room: str,
+    agent: str,
+    day: _dt.date | None = None,
+    call_fn=mcp_call,
+) -> dict[str, Any]:
+    """Find or create a per-agent daily raw note (`raw-YYYY-MM-DD-<agent>`) in Tier 2."""
+    target_day = day or _dt.date.today()
+    day_str = target_day.isoformat()
+    ag = slugify_room(agent)
+    raw_slug = f"raw-{day_str}-{ag}"
+
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    for d in dl.get("documents") or []:
+        if str(d.get("slug") or "").strip() == raw_slug:
+            return {"doc_id": str(d.get("id") or ""), "slug": raw_slug, "day": day_str, "agent": ag, "created": False}
+
+    dc = call_fn(url, pat, "document_create", {
+        "space_id": log_space_id,
+        "title": f"{day_str} · 原始作战笔记（{room} / @{ag}）",
+        "slug": raw_slug,
+        "ownership_type": "personal",
+        "idempotency_key": f"xy-raw:{slugify_room(room)}:{day_str}:{ag}",
+        "content_markdown": build_raw_note_markdown(room, day_str, ag),
+    })
+    return {
+        "doc_id": str(dc.get("document_id") or dc.get("id") or ""),
+        "slug": raw_slug,
+        "day": day_str,
+        "agent": ag,
+        "created": True,
+    }
+
+
+def record_raw_note(
+    url: str,
+    pat: str,
+    *,
+    room: str,
+    project_space_id: str,
+    log_space_id: str,
+    agent: str,
+    section_key: str,
+    entry_title: str,
+    summary: str,
+    module: str = "",
+    tags: list[str] | str | None = None,
+    anchors: list[str] | str | None = None,
+    reason: str = "",
+    ref: str = "",
+    day: _dt.date | None = None,
+    call_fn=mcp_call,
+) -> dict[str, Any]:
+    """Write one anchored entry into an agent's own daily raw note (zero cross-agent write conflict)."""
+    err = _assert_tier2(project_space_id, log_space_id)
+    if err:
+        return {"ok": False, "error": err}
+    if is_noise_entry(entry_title, summary):
+        return {"ok": False, "skipped": True, "reason": "filtered as noise/too short"}
+
+    heading = VALID_SECTIONS.get(section_key.strip().lower(), section_key.strip())
+    raw_doc = ensure_raw_note_doc(url, pat, log_space_id=log_space_id, room=room, agent=agent, day=day, call_fn=call_fn)
+    doc_id = raw_doc["doc_id"]
+
+    doc = call_fn(url, pat, "document_get", {"document_id": doc_id, "mode": "full"})
+    existing_body = str(doc.get("content_markdown") or doc.get("content") or "")
+    base_version = int(doc.get("head_version") or 1)
+
+    dedup_token = sanitize_single_line(ref, 60) if ref.strip() else sanitize_single_line(entry_title, 80)
+    if dedup_token and dedup_token in existing_body:
+        return {"ok": True, "skipped": True, "doc_id": doc_id, "slug": raw_doc["slug"], "reason": f"already recorded ({dedup_token})"}
+
+    block = format_structured_entry(
+        entry_title,
+        summary,
+        section_heading=heading,
+        agent=raw_doc["agent"],
+        module=module,
+        tags=tags,
+        anchors=anchors,
+        reason=reason,
+        ref=ref,
+        raw_slug=raw_doc["slug"],
+        day_str=raw_doc["day"],
+    )
+    patch_res = call_fn(url, pat, "document_patch", {
+        "document_id": doc_id,
+        "base_version": base_version,
+        "change_summary": f"个人原始笔记 [@{raw_doc['agent']} / {heading}] {sanitize_single_line(entry_title, 60)}",
+        "ops": [{
+            "op": "insert_after_heading",
+            "heading": heading,
+            "new_text": f"\n{block}\n",
+        }],
+    })
+    return {
+        "ok": True,
+        "skipped": False,
+        "tier": 2,
+        "kind": "raw",
+        "agent": raw_doc["agent"],
+        "slug": raw_doc["slug"],
+        "doc_id": doc_id,
+        "day": raw_doc["day"],
+        "head_version": patch_res.get("head_version"),
+        "entry": block,
+    }
+
+
 def ensure_daily_log_doc(
     url: str,
     pat: str,
@@ -242,14 +483,15 @@ def ensure_daily_log_doc(
     log_space_id: str,
     room: str,
     day: _dt.date | None = None,
+    agents: list[str] | None = None,
     call_fn=mcp_call,
 ) -> dict[str, Any]:
-    """Find or create today's daily log document strictly inside the Tier 2 `log_space_id`."""
+    """Find or create today's consolidated daily log document strictly inside Tier 2 `log_space_id`."""
     target_day = day or _dt.date.today()
     day_str = target_day.isoformat()
     daily_slug = f"daily-{day_str}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 100})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
     for d in dl.get("documents") or []:
         if str(d.get("slug") or "").strip() == daily_slug:
             return {"doc_id": str(d.get("id") or ""), "slug": daily_slug, "day": day_str, "created": False}
@@ -260,7 +502,7 @@ def ensure_daily_log_doc(
         "slug": daily_slug,
         "ownership_type": "personal",
         "idempotency_key": f"xy-daily:{slugify_room(room)}:{day_str}",
-        "content_markdown": build_daily_log_markdown(room, day_str),
+        "content_markdown": build_daily_log_markdown(room, day_str, agents=agents),
     })
     return {
         "doc_id": str(dc.get("document_id") or dc.get("id") or ""),
@@ -280,21 +522,25 @@ def record_daily_entry(
     section_key: str,
     entry_title: str,
     summary: str,
+    agent: str = "",
+    module: str = "",
+    tags: list[str] | str | None = None,
+    anchors: list[str] | str | None = None,
     reason: str = "",
     ref: str = "",
+    raw_slug: str = "",
     day: _dt.date | None = None,
     check_contradictions: bool = True,
     remember_key: str = "",
     call_fn=mcp_call,
 ) -> dict[str, Any]:
     """
-    Append one clean, deduplicated, contradiction-checked entry into Tier 2's daily log doc.
+    Append one clean, anchored, contradiction-checked entry into Tier 2's daily log doc.
     Never writes to Tier 1 (`project_space_id`); Tier 1 is only read for contradiction checking.
     """
-    if not log_space_id.strip():
-        return {"ok": False, "error": "log_space_id (Tier 2) is required; refusing to write to Tier 1"}
-    if log_space_id.strip() == project_space_id.strip():
-        return {"ok": False, "error": "log_space_id must be a Tier 2 child space distinct from project_space_id"}
+    err = _assert_tier2(project_space_id, log_space_id)
+    if err:
+        return {"ok": False, "error": err}
     if is_noise_entry(entry_title, summary):
         return {"ok": False, "skipped": True, "reason": "filtered as noise/too short"}
 
@@ -302,16 +548,14 @@ def record_daily_entry(
     daily = ensure_daily_log_doc(url, pat, log_space_id=log_space_id, room=room, day=day, call_fn=call_fn)
     doc_id = daily["doc_id"]
 
-    # 1. Read existing daily doc to deduplicate and fetch latest base_version
     doc = call_fn(url, pat, "document_get", {"document_id": doc_id, "mode": "full"})
-    existing_body = str(doc.get("content") or doc.get("content_markdown") or "")
+    existing_body = str(doc.get("content_markdown") or doc.get("content") or "")
     base_version = int(doc.get("head_version") or 1)
 
     dedup_token = sanitize_single_line(ref, 60) if ref.strip() else sanitize_single_line(entry_title, 80)
     if dedup_token and dedup_token in existing_body:
         return {"ok": True, "skipped": True, "doc_id": doc_id, "day": daily["day"], "reason": f"already recorded ({dedup_token})"}
 
-    # 2. Contradiction Guard against Tier 1 curated project space
     conflict_note = ""
     contradictions: list[dict[str, Any]] = []
     if check_contradictions and project_space_id.strip():
@@ -329,7 +573,20 @@ def record_daily_entry(
         except Exception:
             pass
 
-    line = format_structured_entry(entry_title, summary, reason=reason, ref=ref, conflict_note=conflict_note)
+    block = format_structured_entry(
+        entry_title,
+        summary,
+        section_heading=heading,
+        agent=agent,
+        module=module,
+        tags=tags,
+        anchors=anchors,
+        reason=reason,
+        ref=ref,
+        raw_slug=raw_slug,
+        conflict_note=conflict_note,
+        day_str=daily["day"],
+    )
     patch_res = call_fn(url, pat, "document_patch", {
         "document_id": doc_id,
         "base_version": base_version,
@@ -337,7 +594,7 @@ def record_daily_entry(
         "ops": [{
             "op": "insert_after_heading",
             "heading": heading,
-            "new_text": f"\n{line}",
+            "new_text": f"\n{block}\n",
         }],
     })
 
@@ -353,6 +610,7 @@ def record_daily_entry(
                 "content": {
                     "room": room,
                     "day": daily["day"],
+                    "module": module or "core",
                     "title": sanitize_single_line(entry_title, 80),
                     "summary": sanitize_single_line(summary, 240),
                     "reason": sanitize_single_line(reason, 120),
@@ -371,25 +629,233 @@ def record_daily_entry(
         "day": daily["day"],
         "head_version": patch_res.get("head_version"),
         "section": heading,
-        "entry": line,
+        "entry": block,
         "contradictions": contradictions,
         "memory_recorded": mem_recorded,
     }
 
 
-def _extract_section_bullets(markdown: str) -> dict[str, list[str]]:
-    """Extract bullet lines grouped by the three canonical daily sections."""
+def _extract_section_entries(markdown: str) -> dict[str, list[str]]:
+    """
+    Extract both structured `### [ID] Title` blocks and legacy `- **...**` single-line bullets
+    grouped by the three canonical sections.
+    """
     buckets: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
-    current = ""
+    current_sec = ""
+    current_block: list[str] = []
+
+    def flush_block() -> None:
+        nonlocal current_block
+        if current_sec and current_block:
+            text = "\n".join(current_block).strip()
+            if text:
+                buckets[current_sec].append(text)
+        current_block = []
+
     for raw in markdown.splitlines():
-        s = raw.strip()
-        if s.startswith("## "):
-            h = s[3:].strip()
-            current = h if h in buckets else ""
+        s = raw.rstrip()
+        st = s.strip()
+        if st.startswith("## "):
+            flush_block()
+            h = st[3:].strip()
+            current_sec = h if h in buckets else ""
             continue
-        if current and s.startswith("- "):
-            buckets[current].append(s)
+        if not current_sec:
+            continue
+        if st.startswith("### "):
+            flush_block()
+            current_block = [st]
+        elif current_block:
+            if st == "":
+                flush_block()
+            else:
+                current_block.append(st)
+        elif st.startswith("- "):
+            buckets[current_sec].append(st)
+    flush_block()
     return buckets
+
+
+def _dedup_key(entry_text: str) -> str:
+    first_line = entry_text.splitlines()[0].strip()
+    m_ref = re.search(r"`ref:([^`]+)`", entry_text)
+    if m_ref:
+        return f"ref:{m_ref.group(1)}"
+    return re.sub(r"\s+", " ", first_line).lower()
+
+
+def consolidate_daily_from_raw(
+    url: str,
+    pat: str,
+    *,
+    room: str,
+    project_space_id: str,
+    log_space_id: str,
+    day: _dt.date | None = None,
+    call_fn=mcp_call,
+) -> dict[str, Any]:
+    """
+    Single-curator daily rollup: gather all per-agent `raw-YYYY-MM-DD-*` docs in Tier 2,
+    deduplicate entries, write/update `daily-YYYY-MM-DD`, and link `daily -> raw` via `relation_create`.
+    """
+    err = _assert_tier2(project_space_id, log_space_id)
+    if err:
+        return {"ok": False, "error": err}
+
+    target_day = day or _dt.date.today()
+    day_str = target_day.isoformat()
+    daily_slug = f"daily-{day_str}"
+
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    docs = dl.get("documents") or []
+
+    raw_docs: list[tuple[str, str, str]] = []  # (agent, slug, doc_id)
+    existing_daily_id = ""
+    for d in docs:
+        slug = str(d.get("slug") or "").strip()
+        if slug == daily_slug:
+            existing_daily_id = str(d.get("id") or "")
+            continue
+        m = _RAW_SLUG_RE.match(slug)
+        if m and m.group(1) == day_str:
+            raw_docs.append((m.group(2), slug, str(d.get("id") or "")))
+
+    raw_docs.sort(key=lambda x: x[0])
+    if not raw_docs:
+        return {"ok": True, "skipped": True, "day": day_str, "reason": f"no raw-{day_str}-* notes found"}
+
+    merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
+    seen: set[str] = set()
+    agents_found = [ag for ag, _, _ in raw_docs]
+
+    # Preserve existing curated entries in daily-YYYY-MM-DD first
+    base_version = 1
+    if existing_daily_id:
+        cur = call_fn(url, pat, "document_get", {"document_id": existing_daily_id, "mode": "full"}) or {}
+        base_version = int(cur.get("head_version") or 1)
+        cur_body = str(cur.get("content_markdown") or cur.get("content") or "")
+        for sec, items in _extract_section_entries(cur_body).items():
+            for it in items:
+                k = f"{sec}:{_dedup_key(it)}"
+                if k not in seen:
+                    seen.add(k)
+                    merged[sec].append(it)
+
+    for _ag, _slug, rid in raw_docs:
+        r_full = call_fn(url, pat, "document_get", {"document_id": rid, "mode": "full"}) or {}
+        body = str(r_full.get("content_markdown") or r_full.get("content") or "")
+        for sec, items in _extract_section_entries(body).items():
+            for it in items:
+                k = f"{sec}:{_dedup_key(it)}"
+                if k not in seen:
+                    seen.add(k)
+                    merged[sec].append(it)
+
+    fm = build_frontmatter(
+        project=room,
+        tier="daily",
+        date_str=day_str,
+        week=iso_week_label(target_day),
+        month=day_str[:7],
+        agents=agents_found,
+        vectorize=True,
+    )
+    raw_refs = ", ".join(f"`{slug}`" for _, slug, _ in raw_docs)
+    lines: list[str] = [
+        fm,
+        "",
+        f"# {day_str} · 作战日志（{room}）",
+        "",
+        f"> 由整理员汇总自当日各 Agent 原始笔记（{raw_refs}），保留全部精确锚点与溯源指针。",
+        "",
+        f"## {SECTION_ADR}",
+        "",
+        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- （当日无新增 ADR 决策）"]),
+        "",
+        f"## {SECTION_MILESTONES}",
+        "",
+        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- （当日无合流里程碑）"]),
+        "",
+        f"## {SECTION_RULES}",
+        "",
+        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- （当日无新增红线与踩坑）"]),
+        "",
+    ]
+    daily_md = "\n".join(lines)
+
+    if existing_daily_id:
+        upd = call_fn(url, pat, "document_update", {
+            "document_id": existing_daily_id,
+            "base_version": base_version,
+            "title": f"{day_str} · 作战日志（{room}）",
+            "content_markdown": daily_md,
+            "change_summary": f"整理员汇总 {day_str} 原始笔记（{', '.join(agents_found)}）",
+        })
+        daily_doc_id = existing_daily_id
+        head_ver = upd.get("head_version")
+    else:
+        created = call_fn(url, pat, "document_create", {
+            "space_id": log_space_id,
+            "title": f"{day_str} · 作战日志（{room}）",
+            "slug": daily_slug,
+            "ownership_type": "personal",
+            "idempotency_key": f"xy-daily:{slugify_room(room)}:{day_str}",
+            "content_markdown": daily_md,
+        })
+        daily_doc_id = str(created.get("document_id") or created.get("id") or "")
+        head_ver = 1
+
+    # Graph-first O(1) traceability: link daily -> each raw note
+    linked_raws: list[str] = []
+    for _ag, slug, rid in raw_docs:
+        try:
+            call_fn(url, pat, "relation_create", {
+                "from_document_id": daily_doc_id,
+                "to_document_id": rid,
+                "relation_type": "derived_from",
+            })
+            linked_raws.append(slug)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "skipped": False,
+        "tier": 2,
+        "day": day_str,
+        "doc_id": daily_doc_id,
+        "head_version": head_ver,
+        "agents_consolidated": agents_found,
+        "linked_raws": linked_raws,
+        "counts": {k: len(v) for k, v in merged.items()},
+    }
+
+
+def _collect_daily_docs(
+    url: str,
+    pat: str,
+    log_space_id: str,
+    daily_matches: list[tuple[str, str]],
+    call_fn=mcp_call,
+) -> dict[str, list[str]]:
+    merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
+    seen: set[str] = set()
+    for day_str, did in daily_matches:
+        d_full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
+        body = str(d_full.get("content_markdown") or d_full.get("content") or "")
+        for sec, items in _extract_section_entries(body).items():
+            for it in items:
+                k = f"{sec}:{_dedup_key(it)}"
+                if k in seen:
+                    continue
+                seen.add(k)
+                if it.startswith("### "):
+                    merged[sec].append(it)
+                elif it.startswith("- **"):
+                    merged[sec].append(it.replace("- **", f"- **{day_str} ", 1))
+                else:
+                    merged[sec].append(f"- [{day_str}] {it[2:]}")
+    return merged
 
 
 def sync_weekly_summary(
@@ -401,17 +867,14 @@ def sync_weekly_summary(
     week_label: str = "",
     call_fn=mcp_call,
 ) -> dict[str, Any]:
-    """
-    Distill all daily logs in Tier 2 (`log_space_id`) for the target ISO week into a clean
-    `weekly-YYYY-Www` summary document (strictly inside Tier 2).
-    """
+    """Distill all daily logs in Tier 2 (`log_space_id`) for the target ISO week into `weekly-YYYY-Www`."""
     if not log_space_id.strip():
         return {"ok": False, "error": "log_space_id (Tier 2) is required"}
 
     target_week = week_label.strip() or iso_week_label(_dt.date.today())
     weekly_slug = f"weekly-{target_week}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 100})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
     docs = dl.get("documents") or []
 
     daily_matches: list[tuple[str, str]] = []
@@ -435,35 +898,27 @@ def sync_weekly_summary(
     if not daily_matches:
         return {"ok": True, "skipped": True, "week": target_week, "reason": "no daily logs found for this week"}
 
-    merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
-    seen: set[str] = set()
-    for day_str, did in daily_matches:
-        d_full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
-        body = str(d_full.get("content_markdown") or d_full.get("content") or "")
-        sec_map = _extract_section_bullets(body)
-        for sec, items in sec_map.items():
-            for it in items:
-                norm = f"{sec}:{it}"
-                if norm not in seen:
-                    seen.add(norm)
-                    # 在周报条目中补上日期前缀，便于回溯
-                    merged[sec].append(it.replace("- **", f"- **{day_str} ", 1) if it.startswith("- **") else f"- [{day_str}] {it[2:]}")
-
+    merged = _collect_daily_docs(url, pat, log_space_id, daily_matches, call_fn=call_fn)
     days_list = ", ".join(d for d, _ in daily_matches)
+    fm = build_frontmatter(project=room, tier="weekly", week=target_week, month=daily_matches[-1][0][:7], vectorize=True)
     lines: list[str] = [
+        fm,
+        "",
         f"# {target_week} · 周度总结提炼（{room}）",
         "",
-        f"> 汇总自 `{room} / {LOG_SUBSPACE_NAME}` 本周每日作战日志（覆盖日期：{days_list}）。"
-        f"经人工审阅后，可将成熟结论择优晋升至第一层 `{room}` 正式知识空间。",
+        f"> 汇总自 `{room} / {LOG_SUBSPACE_NAME}` 本周每日作战日志（覆盖日期：{days_list}；零 LLM 确定性归档，保留全部精确锚点与 `raw:` 溯源指针）。",
         "",
         "## 1. 本周核心决策 (ADR)",
-        *(merged[SECTION_ADR] or ["- （本周无新增 ADR 决策）"]),
+        "",
+        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- （本周无新增 ADR 决策）"]),
         "",
         "## 2. 本周合流里程碑",
-        *(merged[SECTION_MILESTONES] or ["- （本周无合流里程碑）"]),
+        "",
+        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- （本周无合流里程碑）"]),
         "",
         "## 3. 本周红线与避坑提炼",
-        *(merged[SECTION_RULES] or ["- （本周无新增红线记录）"]),
+        "",
+        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- （本周无新增红线记录）"]),
         "",
     ]
     weekly_md = "\n".join(lines)
@@ -558,32 +1013,26 @@ def sync_monthly_summary(
     if not daily_matches:
         return {"ok": True, "skipped": True, "month": target_month, "reason": "no daily logs found for this month"}
 
-    merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
-    seen: set[str] = set()
-    for day_str, did in daily_matches:
-        d_full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
-        body = str(d_full.get("content_markdown") or d_full.get("content") or "")
-        sec_map = _extract_section_bullets(body)
-        for sec, items in sec_map.items():
-            for it in items:
-                norm = f"{sec}:{it}"
-                if norm not in seen:
-                    seen.add(norm)
-                    merged[sec].append(it.replace("- **", f"- **{day_str} ", 1) if it.startswith("- **") else f"- [{day_str}] {it[2:]}")
-
+    merged = _collect_daily_docs(url, pat, log_space_id, daily_matches, call_fn=call_fn)
+    fm = build_frontmatter(project=room, tier="monthly", month=target_month, vectorize=True)
     lines: list[str] = [
+        fm,
+        "",
         f"# {target_month} · 月度总结提炼（{room}）",
         "",
-        f"> 汇总自 `{room} / {LOG_SUBSPACE_NAME}` {target_month} 完整月份的 {len(daily_matches)} 天作战日志（零 LLM 确定性归档，原始细节可回溯对应日/周日志或用 `context_pack` 定点检索）。",
+        f"> 汇总自 `{room} / {LOG_SUBSPACE_NAME}` {target_month} 完整月份的 {len(daily_matches)} 天作战日志（零 LLM 确定性归档，保留全部精确锚点与 `raw:` 溯源指针）。",
         "",
         "## 1. 本月核心决策 (ADR)",
-        *(merged[SECTION_ADR] or ["- （本月无新增 ADR 决策）"]),
+        "",
+        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- （本月无新增 ADR 决策）"]),
         "",
         "## 2. 本月合流里程碑",
-        *(merged[SECTION_MILESTONES] or ["- （本月无合流里程碑）"]),
+        "",
+        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- （本月无合流里程碑）"]),
         "",
         "## 3. 本月红线与避坑提炼",
-        *(merged[SECTION_RULES] or ["- （本月无新增红线记录）"]),
+        "",
+        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- （本月无新增红线记录）"]),
         "",
     ]
     monthly_md = "\n".join(lines)

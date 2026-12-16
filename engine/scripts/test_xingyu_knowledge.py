@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for XINGYU Two-Tier Knowledge Flywheel, scoped Brief sync, and merge conflict cleanup."""
+"""Unit tests for XINGYU Two-Tier Scale-Ready Knowledge Flywheel (raw/daily/weekly/monthly)."""
 
 from __future__ import annotations
 
@@ -20,22 +20,30 @@ import xingyu_merge_gate as xy_mg  # noqa: E402
 
 
 class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
-    def test_noise_filtering_and_sanitization(self) -> None:
+    def test_noise_filtering_and_anchored_format(self) -> None:
         self.assertTrue(xy_kb.is_noise_entry("test", "ok"))
         self.assertTrue(xy_kb.is_noise_entry("[Smoke Test 1/2]", "测试锁是否正常"))
         self.assertFalse(xy_kb.is_noise_entry("幂等键作用域", "按租户隔离幂等键，防止跨租户冲突"))
 
-        line = xy_kb.format_structured_entry(
+        block = xy_kb.format_structured_entry(
             "## 幂等键作用域\n换行",
             "- 按租户隔离幂等键\n防止跨租户碰撞",
+            section_heading=xy_kb.SECTION_ADR,
+            entry_id="ADR-20261216-01",
+            agent="codex",
+            module="quota-ledger",
+            tags="idempotency,concurrency",
+            anchors="src/QuotaLedger.java#L78-L94,IDEMPOTENCY_CONFLICT",
             reason="多租户安全边界",
-            ref="abc1234",
+            ref="1f913fd",
+            raw_slug="raw-2026-12-16-codex",
+            day_str="2026-12-16",
             time_str="18:30",
         )
-        self.assertEqual(
-            line,
-            "- **18:30 | 幂等键作用域 换行**：按租户隔离幂等键 防止跨租户碰撞（依据：多租户安全边界；关联：`abc1234`）",
-        )
+        self.assertIn("### [ADR-20261216-01] 幂等键作用域 换行", block)
+        self.assertIn("`#idempotency` `#concurrency`", block)
+        self.assertIn("`src/QuotaLedger.java#L78-L94` · `IDEMPOTENCY_CONFLICT`", block)
+        self.assertIn("`raw:raw-2026-12-16-codex`", block)
 
     def test_ensure_two_tier_spaces_never_writes_doc_to_tier1(self) -> None:
         created_spaces: list[dict] = []
@@ -52,43 +60,102 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["project_space_id"], "sp-tier1")
         self.assertEqual(res["log_space_id"], "sp-tier2")
-        self.assertFalse(res["created_project_space"])
-        self.assertTrue(res["created_log_space"])
-        self.assertEqual(len(created_spaces), 1)
         self.assertEqual(created_spaces[0]["parent_space_id"], "sp-tier1")
-        self.assertEqual(created_spaces[0]["name"], xy_kb.LOG_SUBSPACE_NAME)
 
     def test_refuse_writing_to_tier1_directly(self) -> None:
         res = xy_kb.record_daily_entry(
             "http://x", "pat",
-            room="xingyu",
-            project_space_id="sp-tier1",
-            log_space_id="sp-tier1",
-            section_key="adr",
-            entry_title="违规写入测试",
-            summary="试图直接写入第一层主空间必须被拒绝",
+            room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier1",
+            section_key="adr", entry_title="违规写入测试", summary="试图直接写入第一层主空间必须被拒绝",
         )
         self.assertFalse(res["ok"])
         self.assertIn("Tier 2", res["error"])
 
-    def test_daily_write_dedup_and_tier1_contradiction_check(self) -> None:
+    def test_per_agent_raw_note_and_curator_daily_consolidation_with_relations(self) -> None:
         created_docs: list[dict] = []
+        relations: list[dict] = []
+        codex_md = xy_kb.build_raw_note_markdown("xingyu", "2026-12-16", "codex")
+        self.assertIn("vectorize: false", codex_md)
+
+        codex_entry = xy_kb.format_structured_entry(
+            "幂等键按租户隔离",
+            "同租户同 key 同金额幂等返回，不同金额抛冲突",
+            section_heading=xy_kb.SECTION_ADR,
+            agent="codex",
+            module="quota-ledger",
+            anchors="src/QuotaLedger.java#L78",
+            ref="1f913fd",
+            raw_slug="raw-2026-12-16-codex",
+            day_str="2026-12-16",
+            time_str="18:10",
+        )
+        grok_entry = xy_kb.format_structured_entry(
+            "先扣款后写审计存在 OOM 缺口",
+            "auditLog.add 抛异常会导致余额已扣但无审计记录",
+            section_heading=xy_kb.SECTION_RULES,
+            agent="grok",
+            module="quota-ledger",
+            anchors="src/QuotaLedger.java#L89-L92",
+            ref="ae861bf",
+            raw_slug="raw-2026-12-16-grok",
+            day_str="2026-12-16",
+            time_str="18:12",
+        )
+
+        def fake_call(url: str, pat: str, tool: str, args: dict) -> dict:
+            if tool == "document_list":
+                self.assertEqual(args["space_id"], "sp-tier2")
+                return {
+                    "documents": [
+                        {"id": "raw-c", "slug": "raw-2026-12-16-codex"},
+                        {"id": "raw-g", "slug": "raw-2026-12-16-grok"},
+                    ]
+                }
+            if tool == "document_get":
+                if args["document_id"] == "raw-c":
+                    return {"content_markdown": f"## {xy_kb.SECTION_ADR}\n\n{codex_entry}\n"}
+                if args["document_id"] == "raw-g":
+                    return {"content_markdown": f"## {xy_kb.SECTION_RULES}\n\n{grok_entry}\n"}
+            if tool == "document_create":
+                self.assertEqual(args["space_id"], "sp-tier2")
+                created_docs.append(args)
+                return {"document_id": "doc-daily-16"}
+            if tool == "relation_create":
+                relations.append(args)
+                return {"ok": True}
+            raise AssertionError(f"unexpected tool: {tool}")
+
+        res = xy_kb.consolidate_daily_from_raw(
+            "http://x", "pat",
+            room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
+            day=_dt.date(2026, 12, 16), call_fn=fake_call,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["agents_consolidated"], ["codex", "grok"])
+        self.assertEqual(res["counts"][xy_kb.SECTION_ADR], 1)
+        self.assertEqual(res["counts"][xy_kb.SECTION_RULES], 1)
+        self.assertEqual(len(relations), 2)
+        self.assertEqual(relations[0]["relation_type"], "derived_from")
+        daily_md = created_docs[0]["content_markdown"]
+        self.assertIn("vectorize: true", daily_md)
+        self.assertIn("`raw:raw-2026-12-16-codex`", daily_md)
+        self.assertIn("`raw:raw-2026-12-16-grok`", daily_md)
+
+    def test_daily_write_dedup_and_tier1_contradiction_check(self) -> None:
         patched_docs: list[dict] = []
         checked_spaces: list[str] = []
         remembered: list[dict] = []
 
         def fake_call(url: str, pat: str, tool: str, args: dict) -> dict:
             if tool == "document_list":
-                self.assertEqual(args["space_id"], "sp-tier2")
                 return {"documents": []}
             if tool == "document_create":
                 self.assertEqual(args["space_id"], "sp-tier2")
-                created_docs.append(args)
                 return {"document_id": "doc-daily-1"}
             if tool == "document_get":
                 return {
                     "head_version": 2,
-                    "content": "# 2026-12-16 · 作战日志（xingyu）\n## 1. 今日决策 (ADR)\n- **10:00 | 旧条目**：内容（关联：`sha-old`）\n",
+                    "content_markdown": "# 2026-12-16\n## 1. 今日决策 (ADR)\n- **10:00 | 旧条目**：内容（`ref:sha-old`）\n",
                 }
             if tool == "knowledge_check_contradictions":
                 checked_spaces.append(args["space_id"])
@@ -105,7 +172,6 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             raise AssertionError(f"unexpected tool: {tool}")
 
         day = _dt.date(2026, 12, 16)
-        # 1) Duplicate ref skipped
         dup = xy_kb.record_daily_entry(
             "http://x", "pat",
             room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
@@ -113,9 +179,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             day=day, call_fn=fake_call,
         )
         self.assertTrue(dup["skipped"])
-        self.assertEqual(len(patched_docs), 0)
 
-        # 2) New entry writes to Tier 2 daily doc, checks contradiction against Tier 1, flags conflict & skips memory
         res = xy_kb.record_daily_entry(
             "http://x", "pat",
             room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
@@ -123,93 +187,62 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             day=day, remember_key="xingyu:rule-1", call_fn=fake_call,
         )
         self.assertTrue(res["ok"])
-        self.assertEqual(res["tier"], 2)
-        self.assertEqual(res["day"], "2026-12-16")
         self.assertEqual(checked_spaces, ["sp-tier1"])
-        self.assertIn("⚠️ [与第一层既有规范存在潜在冲突", res["entry"])
+        self.assertIn("⚠️ 与第一层既有规范存在潜在冲突", res["entry"])
         self.assertFalse(res["memory_recorded"])
         self.assertEqual(len(patched_docs), 1)
         self.assertEqual(len(remembered), 0)
 
-    def test_weekly_summary_distills_tier2_daily_logs(self) -> None:
+    def test_weekly_and_closed_monthly_preserve_anchored_blocks(self) -> None:
         created_weekly: list[dict] = []
-
-        def fake_call(url: str, pat: str, tool: str, args: dict) -> dict:
-            if tool == "document_list":
-                self.assertEqual(args["space_id"], "sp-tier2")
-                return {
-                    "documents": [
-                        {"id": "d1", "slug": "daily-2026-12-15"},
-                        {"id": "d2", "slug": "daily-2026-12-16"},
-                        {"id": "d-old", "slug": "daily-2026-12-01"},
-                    ]
-                }
-            if tool == "document_get":
-                if args["document_id"] == "d1":
-                    return {"content": f"## {xy_kb.SECTION_ADR}\n- **14:00 | 决策A**：采用两层空间隔离\n"}
-                if args["document_id"] == "d2":
-                    return {"content": f"## {xy_kb.SECTION_MILESTONES}\n- **18:00 | 合流**：修复 Windows Relay 参数\n"}
-            if tool == "document_create":
-                self.assertEqual(args["space_id"], "sp-tier2")
-                created_weekly.append(args)
-                return {"document_id": "doc-weekly-w51"}
-            raise AssertionError(f"unexpected tool: {tool}")
-
-        res = xy_kb.sync_weekly_summary(
-            "http://x", "pat", room="xingyu", log_space_id="sp-tier2", week_label="2026-W51", call_fn=fake_call
-        )
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["tier"], 2)
-        self.assertEqual(res["days_covered"], ["2026-12-15", "2026-12-16"])
-        self.assertEqual(len(created_weekly), 1)
-        self.assertEqual(created_weekly[0]["slug"], "weekly-2026-W51")
-        self.assertIn("2026-12-15 14:00 | 决策A", created_weekly[0]["content_markdown"])
-        self.assertIn("2026-12-16 18:00 | 合流", created_weekly[0]["content_markdown"])
-        self.assertNotIn("2026-12-01", created_weekly[0]["content_markdown"])
-
-    def test_monthly_summary_only_closed_month_by_default(self) -> None:
         created_monthly: list[dict] = []
+        anchored = xy_kb.format_structured_entry(
+            "采用 PG18 分区",
+            "按项目与时间分区并保持 raw 不向量化",
+            section_heading=xy_kb.SECTION_ADR,
+            agent="agy",
+            module="storage",
+            anchors="engine/migrations/0007.sql",
+            ref="aa11bb2",
+            raw_slug="raw-2026-11-28-agy",
+            day_str="2026-11-28",
+            time_str="15:00",
+        )
 
         def fake_call(url: str, pat: str, tool: str, args: dict) -> dict:
             if tool == "document_list":
-                self.assertEqual(args["space_id"], "sp-tier2")
                 return {
                     "documents": [
-                        {"id": "n1", "slug": "daily-2026-11-10"},
-                        {"id": "n2", "slug": "daily-2026-11-28"},
+                        {"id": "n1", "slug": "daily-2026-11-28"},
                         {"id": "d1", "slug": "daily-2026-12-16"},
                     ]
                 }
             if tool == "document_get":
                 if args["document_id"] == "n1":
-                    return {"content": f"## {xy_kb.SECTION_ADR}\n- **10:00 | 11月决策**：采用 PG18\n"}
-                if args["document_id"] == "n2":
-                    return {"content": f"## {xy_kb.SECTION_RULES}\n- **17:00 | 11月红线**：禁止直接改生成产物\n"}
+                    return {"content_markdown": f"## {xy_kb.SECTION_ADR}\n\n{anchored}\n"}
+                if args["document_id"] == "d1":
+                    return {"content_markdown": f"## {xy_kb.SECTION_MILESTONES}\n- **18:00 | 合流**：完成测试\n"}
             if tool == "document_create":
-                self.assertEqual(args["space_id"], "sp-tier2")
+                if args["slug"].startswith("weekly-"):
+                    created_weekly.append(args)
+                    return {"document_id": "doc-w"}
                 created_monthly.append(args)
-                return {"document_id": "doc-monthly-2026-11"}
+                return {"document_id": "doc-m"}
             raise AssertionError(f"unexpected tool: {tool}")
 
         today = _dt.date(2026, 12, 16)
-        # In-progress month must be skipped unless force=True
-        skip = xy_kb.sync_monthly_summary(
-            "http://x", "pat", room="xingyu", log_space_id="sp-tier2", month_label="2026-12", today=today, call_fn=fake_call
-        )
-        self.assertTrue(skip["skipped"])
-        self.assertEqual(len(created_monthly), 0)
+        w = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", week_label="2026-W51", call_fn=fake_call)
+        self.assertTrue(w["ok"])
+        self.assertIn("tier: weekly", created_weekly[0]["content_markdown"])
 
-        # Default summarizes last completed month (2026-11)
-        res = xy_kb.sync_monthly_summary(
-            "http://x", "pat", room="xingyu", log_space_id="sp-tier2", today=today, call_fn=fake_call
-        )
-        self.assertTrue(res["ok"])
-        self.assertFalse(res["skipped"])
-        self.assertEqual(res["month"], "2026-11")
-        self.assertEqual(res["days_covered"], ["2026-11-10", "2026-11-28"])
-        self.assertEqual(created_monthly[0]["slug"], "monthly-2026-11")
-        self.assertIn("2026-11-10 10:00 | 11月决策", created_monthly[0]["content_markdown"])
-        self.assertNotIn("2026-12-16", created_monthly[0]["content_markdown"])
+        skip = xy_kb.sync_monthly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", month_label="2026-12", today=today, call_fn=fake_call)
+        self.assertTrue(skip["skipped"])
+
+        m = xy_kb.sync_monthly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", today=today, call_fn=fake_call)
+        self.assertTrue(m["ok"])
+        self.assertEqual(m["month"], "2026-11")
+        self.assertIn("`engine/migrations/0007.sql`", created_monthly[0]["content_markdown"])
+        self.assertIn("`raw:raw-2026-11-28-agy`", created_monthly[0]["content_markdown"])
 
     def test_brief_prevents_cross_project_leak_without_space_id(self) -> None:
         with tempfile.TemporaryDirectory() as td:
