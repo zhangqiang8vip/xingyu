@@ -671,6 +671,9 @@ def _extract_section_entries(markdown: str) -> dict[str, list[str]]:
             else:
                 current_block.append(st)
         elif st.startswith("- "):
+            # 跳过模板空占位行，避免汇总到周报/月报里出现“（当日无…）”噪音
+            if re.match(r"^-\s*（(当日无|本周无|本月无|待补充|重大技术选型|通过 `xingyu)", st):
+                continue
             buckets[current_sec].append(st)
     flush_block()
     return buckets
@@ -805,14 +808,16 @@ def consolidate_daily_from_raw(
         daily_doc_id = str(created.get("document_id") or created.get("id") or "")
         head_ver = 1
 
-    # Graph-first O(1) traceability: link daily -> each raw note
+    # Graph-first O(1) traceability: link daily -> each raw note with verified MCP schema
     linked_raws: list[str] = []
     for _ag, slug, rid in raw_docs:
         try:
             call_fn(url, pat, "relation_create", {
-                "from_document_id": daily_doc_id,
-                "to_document_id": rid,
-                "relation_type": "derived_from",
+                "source_document_id": daily_doc_id,
+                "target_document_id": rid,
+                "target_uri": f"xingyu://documents/{rid}",
+                "relation_type": "derived",
+                "idempotency_key": f"xy-rel:{daily_doc_id}:{rid}:derived",
             })
             linked_raws.append(slug)
         except Exception:
@@ -1075,3 +1080,33 @@ def sync_monthly_summary(
         "days_covered": [d for d, _ in daily_matches],
         "counts": {k: len(v) for k, v in merged.items()},
     }
+
+
+def build_curator_dispatch_prompt(
+    *,
+    room: str,
+    log_space_id: str,
+    day_str: str,
+    repo_dir: str,
+) -> str:
+    """
+    Build the prompt for a dedicated Knowledge Curator running in an isolated session (`session="curator"`).
+    The curator is encouraged to read source code or ask authoring agents if any raw note is unclear,
+    then synthesize a cohesive, readable daily article with strict anchors and O(1) derived relations.
+    """
+    return (
+        f"[XINGYU Knowledge Curator — Isolated Session `curator` | room={room} | date={day_str}]\n"
+        f"You are the dedicated Knowledge Curator (separate from coding sessions). Do NOT edit repository source code.\n"
+        f"Your goal: produce a clear, cohesive, high-signal daily article for `{room}` in Tier-2 space `{log_space_id}` (`daily-{day_str}`), and refresh this week's summary.\n\n"
+        f"Workflow:\n"
+        f"1. Read all per-agent raw notes (`raw-{day_str}-*`) in Tier-2 space `{log_space_id}` via XINGYU MCP (`document_list` + `document_get`).\n"
+        f"2. Verify clarity & accuracy: if any claim, line number, or root cause is vague or contradictory, you MAY:\n"
+        f"   - Read the actual repository files under `{repo_dir}` (read-only) to verify exact file paths, symbols, and line numbers;\n"
+        f"   - Or post a targeted `kind=\"question\"` in War Room `{room}` to the authoring agent if critical context is missing.\n"
+        f"3. Run deterministic rollup & relation linking first:\n"
+        f"   `Remove-Item Env:SSLKEYLOGFILE -ErrorAction SilentlyContinue; uv run --no-project python E:\\ProjectMyNew\\xingyu\\engine\\scripts\\xingyu.py daily --dir \"{repo_dir}\" --date {day_str}`\n"
+        f"4. Polish `daily-{day_str}` (ONLY in Tier-2 space `{log_space_id}`, NEVER touch Tier-1) by adding a crisp `## 0. 今日核心摘要` (3-5 lines synthesizing how today's findings connect into one coherent story) via `document_patch`, while keeping YAML frontmatter and all `### [ADR/MS/RULE-...]` anchored blocks intact.\n"
+        f"5. Refresh the weekly rollup:\n"
+        f"   `Remove-Item Env:SSLKEYLOGFILE -ErrorAction SilentlyContinue; uv run --no-project python E:\\ProjectMyNew\\xingyu\\engine\\scripts\\xingyu.py weekly --dir \"{repo_dir}\"`\n"
+        f"6. Reply concisely with: daily doc_id, weekly doc_id, linked_raws count, and any code verifications or follow-up questions raised."
+    )

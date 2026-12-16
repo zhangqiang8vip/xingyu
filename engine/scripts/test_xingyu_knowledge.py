@@ -135,7 +135,9 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertEqual(res["counts"][xy_kb.SECTION_ADR], 1)
         self.assertEqual(res["counts"][xy_kb.SECTION_RULES], 1)
         self.assertEqual(len(relations), 2)
-        self.assertEqual(relations[0]["relation_type"], "derived_from")
+        self.assertEqual(relations[0]["relation_type"], "derived")
+        self.assertEqual(relations[0]["source_document_id"], "doc-daily-16")
+        self.assertTrue(relations[0]["target_uri"].startswith("xingyu://documents/"))
         daily_md = created_docs[0]["content_markdown"]
         self.assertIn("vectorize: true", daily_md)
         self.assertIn("`raw:raw-2026-12-16-codex`", daily_md)
@@ -221,7 +223,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
                 if args["document_id"] == "n1":
                     return {"content_markdown": f"## {xy_kb.SECTION_ADR}\n\n{anchored}\n"}
                 if args["document_id"] == "d1":
-                    return {"content_markdown": f"## {xy_kb.SECTION_MILESTONES}\n- **18:00 | 合流**：完成测试\n"}
+                    return {"content_markdown": f"## {xy_kb.SECTION_MILESTONES}\n- （当日无合流里程碑）\n- **18:00 | 合流**：完成测试\n"}
             if tool == "document_create":
                 if args["slug"].startswith("weekly-"):
                     created_weekly.append(args)
@@ -234,6 +236,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         w = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", week_label="2026-W51", call_fn=fake_call)
         self.assertTrue(w["ok"])
         self.assertIn("tier: weekly", created_weekly[0]["content_markdown"])
+        self.assertNotIn("当日无合流里程碑", created_weekly[0]["content_markdown"])
 
         skip = xy_kb.sync_monthly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", month_label="2026-12", today=today, call_fn=fake_call)
         self.assertTrue(skip["skipped"])

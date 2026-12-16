@@ -13,6 +13,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - merge     : Squash-merge an approved agent branch into target and optionally prune worktree
   - raw       : Record an agent's own isolated daily raw note (raw-YYYY-MM-DD-<agent>, vectorize=false)
   - daily     : Consolidate all per-agent raw notes for a day into daily-YYYY-MM-DD with O(1) relation links
+  - curate    : Dispatch a dedicated Knowledge Curator in an isolated `curator` session to verify code & polish daily/weekly docs
   - distill   : Record a single anchored entry (ADR/rule/milestone) directly into Tier-2 daily log
   - weekly    : Distill this week's Tier-2 daily logs into a clean weekly summary document
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
@@ -504,6 +505,54 @@ def cmd_daily(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_curate(args: argparse.Namespace) -> int:
+    import datetime as _dt
+
+    cfg = load_config()
+    repo_dir = Path(args.dir).resolve()
+    room = args.room or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    node_id = args.node_id or cfg.get("node_id", "")
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` first.", file=sys.stderr)
+        return 2
+    project_spaces = dict(cfg.get("project_spaces") or {})
+    existing = project_spaces.get(room) or {}
+    ensured = xy_kb.ensure_project_knowledge(
+        url,
+        pat,
+        room,
+        project_space_id=str(existing.get("project_space_id") or existing.get("space_id") or ""),
+        log_space_id=str(existing.get("log_space_id") or ""),
+        auto_create=False,
+    )
+    if not ensured.get("ok"):
+        print(json.dumps(ensured, ensure_ascii=False, indent=2))
+        return 1
+    day_str = args.date.strip() or _dt.date.today().isoformat()
+    prompt = xy_kb.build_curator_dispatch_prompt(
+        room=room,
+        log_space_id=ensured["log_space_id"],
+        day_str=day_str,
+        repo_dir=str(repo_dir),
+    )
+    dispatch_args: dict = {
+        "room": room,
+        "from_agent": "commander",
+        "to_agent": args.agent,
+        "kind": "dispatch",
+        "session": "curator",
+        "session_title": f"{room} 知识整理员",
+        "body": prompt,
+    }
+    if node_id:
+        dispatch_args["target_node"] = node_id
+    res = xy_kb.mcp_call(url, pat, "room_post", dispatch_args)
+    print(json.dumps({"ok": True, "session": "curator", "agent": args.agent, "dispatch": res}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_weekly(args: argparse.Namespace) -> int:
     cfg = load_config()
     repo_dir = Path(args.dir).resolve()
@@ -675,6 +724,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_dy.add_argument("--url", default="")
     p_dy.add_argument("--pat", default="")
     p_dy.set_defaults(func=cmd_daily)
+
+    p_cu = sub.add_parser("curate", help="Dispatch a dedicated Knowledge Curator in isolated session=curator")
+    p_cu.add_argument("--dir", default=".")
+    p_cu.add_argument("--room", default="")
+    p_cu.add_argument("--agent", default="codex", help="Designated curator CLI (default: codex)")
+    p_cu.add_argument("--date", default="", help="Date YYYY-MM-DD (default: today)")
+    p_cu.add_argument("--node-id", default="")
+    p_cu.add_argument("--url", default="")
+    p_cu.add_argument("--pat", default="")
+    p_cu.set_defaults(func=cmd_curate)
 
     p_ds = sub.add_parser("distill", help="Record a clean daily entry (ADR/rule/milestone) into Tier-2 War Room log space")
     p_ds.add_argument("--dir", default=".")
