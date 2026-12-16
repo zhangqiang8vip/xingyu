@@ -68,7 +68,7 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     !hasSessionCookie(request);
 
   const apiCacheKey = isCacheablePublicGet
-    ? new Request(`https://cache.xingyu.internal/api-v1${targetPath}${url.search}`, { method: "GET" })
+    ? new Request(new URL(`/__xy_api_cache${targetPath}${url.search}`, url.origin), { method: "GET" })
     : null;
 
   if (apiCacheKey) {
