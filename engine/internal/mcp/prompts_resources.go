@@ -174,7 +174,8 @@ XINGYU is a cross-client AI memory, knowledge base, publishing engine, and multi
 - Record major technical choices with room_post(kind="decision", git_commit="<sha>", rejected_alternatives=["..."], body="..."). Future context_pack calls automatically return recent_decisions so new models inherit past rationale and avoid repeating rejected dead-ends.
 - Run knowledge_health to inspect drifted_docs (docs referencing code paths modified in recent Git commits reported by online relays) alongside open proposals, conflicts, and stale docs.
 - When a session reaches a milestone or checkpoint, distill durable conclusions into the knowledge base using document_patch or document_create, save project-scoped rules/pitfalls via memory_remember, and link related docs via relation_create.
-- Local Relay v2.6 compiles a compact, token-budgeted per-project brief (.xingyu-context.md <= 1600 chars) injected only on turn 1 of new CLI sessions, runs native CLIs non-interactively, and escalates true blocking choices via [NEED_DECISION] -> kind="question".
+- Local Relay v2.6 dynamically probes which CLIs are actually installed & signed in (--agents auto) and only advertises those in online_relays[].agents — never dispatch to an agent not listed there.
+- Human-in-the-Loop Decision Loop: when a CLI encounters a true blocking choice, it outputs [NEED_DECISION] and Relay posts kind="question". Present the numbered options to the user; once the user decides, call room_post(room, session=<same>, to_agent=<same>, kind="dispatch", reply_to_id=<question_id>, body="<user decision>") — XINGYU automatically closes the question and resumes the exact same local CLI session.
 `
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {

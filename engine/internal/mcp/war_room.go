@@ -125,6 +125,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var msgID uuid.UUID
 	var createdAt time.Time
 	var matchingNodes []string
+	var availableOnRoom []string
 	var candidates []relayCandidate
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		// Pre-flight multi-PC safety checks for dispatch BEFORE inserting
@@ -167,6 +168,24 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 					}
 				}
 				rows.Close()
+			}
+
+			// If no node matched this specific agent, inspect what agents ARE actually online for this room
+			if len(matchingNodes) == 0 && toAgent != "" {
+				arows, aerr := tx.Query(ctx, `
+					SELECT DISTINCT unnest(agents) FROM agent_relay_nodes
+					WHERE status = 'online' AND last_seen_at > NOW() - INTERVAL '90 seconds' AND $1 = ANY(rooms)
+				`, room)
+				if aerr == nil {
+					defer arows.Close()
+					for arows.Next() {
+						var ag string
+						if arows.Scan(&ag) == nil && ag != "" {
+							availableOnRoom = append(availableOnRoom, ag)
+						}
+					}
+					arows.Close()
+				}
 			}
 
 			// Rule 1: Refuse blind racing when >=2 PCs are online for the same project and user didn't pick target_node
@@ -215,9 +234,13 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 
-		// If this is a result replying to a dispatch/handoff, mark parent message done
-		if rid, err := uuid.Parse(strings.TrimSpace(in.ReplyToID)); err == nil && kind == "result" {
-			_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1`, rid)
+		// Close parent message when replying with a result, or when a human/coordinator answers an open [NEED_DECISION] question
+		if rid, err := uuid.Parse(strings.TrimSpace(in.ReplyToID)); err == nil {
+			if kind == "result" {
+				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1`, rid)
+			} else if kind == "dispatch" || kind == "decision" || kind == "handoff" {
+				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND kind = 'question' AND status = 'open'`, rid)
+			}
 		}
 		return tx.QueryRow(ctx, `
 			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id)
@@ -261,7 +284,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		}
 		out["online_relays"] = matchingNodes
 		if len(matchingNodes) == 0 {
-			out["warning"] = fmt.Sprintf("no online relay node is currently listening on room %q for agent %q; task is queued until a relay connects", room, toAgent)
+			if len(availableOnRoom) > 0 {
+				out["available_agents"] = availableOnRoom
+				out["warning"] = fmt.Sprintf("agent %q is not available on any online relay for room %q; actually connected CLIs on this room: %s", toAgent, room, strings.Join(availableOnRoom, ", "))
+			} else {
+				out["warning"] = fmt.Sprintf("no online relay node is currently listening on room %q for agent %q; task is queued until a relay connects", room, toAgent)
+			}
 		}
 	}
 	return out, nil

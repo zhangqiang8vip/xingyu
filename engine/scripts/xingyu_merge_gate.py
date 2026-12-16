@@ -68,11 +68,26 @@ def list_worktrees(repo: Path, base_ref: str = "HEAD") -> list[dict]:
     return out
 
 
-def pick_cross_reviewer(branch: str, explicit_reviewer: str = "") -> str:
+def pick_cross_reviewer(branch: str, explicit_reviewer: str = "", available_agents: list[str] | None = None) -> tuple[str, bool]:
+    """
+    Pick a reviewer from the user's ACTUALLY available local CLIs:
+      - Prefer a DIFFERENT model family than the author branch (true cross-model review).
+      - If the user only has 1 CLI installed/signed-in, gracefully fall back to a fresh
+        read-only adversarial session of that same CLI (same_family_fallback=True).
+    """
     if explicit_reviewer.strip():
-        return explicit_reviewer.strip().lower()
+        return explicit_reviewer.strip().lower(), False
     author_agent = branch.rstrip("/").split("/")[-1].lower() if "/" in branch else ""
-    return CROSS_REVIEWER_MAP.get(author_agent, "claude")
+    avail = available_agents if available_agents is not None else xr.probe_available_agents(None)[0]
+    preferred = CROSS_REVIEWER_MAP.get(author_agent, "claude")
+    if preferred in avail and preferred != author_agent:
+        return preferred, False
+    for alt in avail:
+        if alt != author_agent:
+            return alt, False
+    if avail:
+        return avail[0], True
+    return preferred, False
 
 
 def run_cross_review(
@@ -88,7 +103,7 @@ def run_cross_review(
     pat: str = "",
     post_room: str = "",
 ) -> dict:
-    chosen_reviewer = pick_cross_reviewer(branch, reviewer)
+    chosen_reviewer, same_family_fallback = pick_cross_reviewer(branch, reviewer)
     diff_stat = _git(repo, "diff", "--stat", f"{base_ref}...{branch}").stdout.strip()
     diff_full = _git(repo, "diff", f"{base_ref}...{branch}").stdout
     if not diff_full.strip():
@@ -139,6 +154,7 @@ def run_cross_review(
         "branch": branch,
         "base_ref": base_ref,
         "reviewer": chosen_reviewer,
+        "same_family_fallback": same_family_fallback,
         "approved": approved,
         "test_result": test_result,
         "diff_stat": diff_stat,

@@ -68,6 +68,54 @@ def resolve_agent_argv0(agent: str) -> list[str]:
     return argv
 
 
+def probe_agent(agent: str) -> tuple[bool, str]:
+    """Dynamically check whether a native CLI is actually installed and has local auth/config."""
+    a = agent.strip().lower()
+    if a not in OFFICIAL_AGENTS:
+        return (bool(shutil.which(a)), "on PATH" if shutil.which(a) else "binary not found")
+
+    spec = OFFICIAL_AGENTS[a]
+    if spec[0] == "node":
+        bin_ok = Path(spec[1]).exists() or bool(shutil.which(a))
+    else:
+        bin_ok = Path(spec[0]).exists() or bool(shutil.which(a))
+    if not bin_ok:
+        return False, "CLI not installed"
+
+    home = Path.home()
+    if a == "claude":
+        authed = bool(os.environ.get("ANTHROPIC_API_KEY")) or (home / ".claude" / ".credentials.json").exists() or (home / ".claude" / "projects").is_dir()
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.claude)")
+    if a == "codex":
+        authed = bool(os.environ.get("OPENAI_API_KEY")) or (home / ".codex" / "auth.json").exists() or (home / ".codex" / "sessions").is_dir() or (home / ".codex" / ".codex-global-state.json").exists()
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.codex)")
+    if a == "agy":
+        authed = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS")) or (home / ".gemini" / "antigravity").is_dir()
+        return (True, "ready") if authed else (False, "installed but not initialized (~/.gemini/antigravity)")
+    if a == "grok":
+        authed = bool(os.environ.get("XAI_API_KEY")) or (home / ".grok").is_dir()
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.grok)")
+    if a == "gemini":
+        authed = bool(os.environ.get("GEMINI_API_KEY")) or (home / ".gemini" / "oauth_creds.json").exists() or (home / ".gemini" / "google_accounts.json").exists()
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.gemini)")
+    return True, "ready"
+
+
+def probe_available_agents(requested: list[str] | None = None, *, skip_probe: bool = False) -> tuple[list[str], dict[str, str]]:
+    """Return (active_agents, status_map) dynamically based on what is actually installed & signed in."""
+    candidates = [a.strip().lower() for a in (requested or list(OFFICIAL_AGENTS.keys())) if a.strip()]
+    if skip_probe:
+        return candidates, {a: "forced (--no-probe)" for a in candidates}
+    active: list[str] = []
+    report: dict[str, str] = {}
+    for a in candidates:
+        ok, reason = probe_agent(a)
+        report[a] = reason
+        if ok:
+            active.append(a)
+    return active, report
+
+
 def resolve_node_id(explicit: str) -> str:
     """Require an explicit human-readable computer name (e.g. '家里台式机' / '公司笔记本') and remember it locally."""
     name = explicit.strip()
@@ -569,7 +617,8 @@ def main() -> int:
     p.add_argument("--node-id", default=os.environ.get("XINGYU_NODE_ID", ""), help="Explicit human-readable computer name (e.g. '家里台式机' / '公司笔记本')")
     p.add_argument("--projects", help="Path to JSON file mapping room_name -> local directory")
     p.add_argument("--map", action="append", default=[], help="Inline mapping room=path (repeatable)")
-    p.add_argument("--agents", default="claude,codex,agy,grok,gemini", help="Comma-separated native CLI handles")
+    p.add_argument("--agents", default="auto", help="Comma-separated native CLI handles, or 'auto' (default) to dynamically detect installed & signed-in CLIs")
+    p.add_argument("--no-probe", action="store_true", help="Skip dynamic CLI install/auth probing when explicit --agents are passed")
     p.add_argument("--default-model", action="append", default=[], help="Optional default model per agent, e.g. --default-model claude=sonnet")
     p.add_argument("--worktree", action="store_true", help="Isolate each (room, session, agent) in its own git worktree & branch")
     p.add_argument("--enforce-lease-hook", action="store_true", help="Install hard PreToolUse lease guard hook (.claude/settings.local.json) to prevent file collisions")
@@ -588,13 +637,19 @@ def main() -> int:
         print("Error: provide at least one --map room=path or --projects file", file=sys.stderr)
         return 2
 
-    agents = [a.strip().lower() for a in args.agents.split(",") if a.strip()]
+    raw_agents = args.agents.strip().lower()
+    requested_agents = None if raw_agents in ("", "auto") else [a.strip().lower() for a in raw_agents.split(",") if a.strip()]
+    agents, probe_report = probe_available_agents(requested_agents, skip_probe=args.no_probe)
+    skipped = {k: v for k, v in probe_report.items() if k not in agents}
+    if not agents:
+        print(f"Error: no usable local CLI detected ({probe_report}). Sign in to at least one CLI or pass --agents <name> --no-probe.", file=sys.stderr)
+        return 2
     default_models = load_default_models(args.default_model)
     rooms = list(projects.keys())
     node_id = resolve_node_id(args.node_id)
     print(
         f"[xingyu-relay v2.6] node={node_id} url={args.url} rooms={rooms} "
-        f"agents={agents} default_models={default_models} worktree={args.worktree} safe={args.safe}",
+        f"active_agents={agents} skipped={skipped or 'none'} default_models={default_models} worktree={args.worktree} safe={args.safe}",
         flush=True,
     )
 
