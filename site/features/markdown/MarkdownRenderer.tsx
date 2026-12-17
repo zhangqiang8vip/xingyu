@@ -115,13 +115,21 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
     {hasMath && <MarkdownKatexStyles />}
     {hasDocument && <XingyuDocumentStyles />}
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives]}
-      rehypePlugins={[
-        rehypeRaw,
-        [rehypeSanitize, markdownSchema],
-        [rehypeHighlight, { detect: true, plainText: ["mermaid", "xingyu-block", "xingyu-document", "plaintext", "text", "txt"] }],
-        rehypeKatex,
-      ]}
+      remarkPlugins={hasMath
+        ? [remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives]
+        : [remarkGfm, remarkDirective, remarkXingyuDirectives]}
+      rehypePlugins={hasMath
+        ? [
+            rehypeRaw,
+            [rehypeSanitize, markdownSchema],
+            [rehypeHighlight, { detect: false, plainText: ["mermaid", "xingyu-block", "xingyu-document", "plaintext", "text", "txt"] }],
+            rehypeKatex,
+          ]
+        : [
+            rehypeRaw,
+            [rehypeSanitize, markdownSchema],
+            [rehypeHighlight, { detect: false, plainText: ["mermaid", "xingyu-block", "xingyu-document", "plaintext", "text", "txt"] }],
+          ]}
       components={{
       a({ href, title, children: linkChildren, ...props }) {
         const attachment = attachmentDetails(href, title, linkChildren);

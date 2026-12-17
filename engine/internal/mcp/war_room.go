@@ -15,6 +15,16 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
+// Shared pooled HTTP client for outbound LLM calls (war room checkpoints, contradiction checks).
+var mcpLLMHTTPClient = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
 func normalizeRoom(room string) string {
 	r := strings.TrimSpace(room)
 	if r == "" {
@@ -715,7 +725,7 @@ func (s *Server) summarizeRoomWithLLM(ctx context.Context, room, transcript stri
 	}
 	req.Header.Set("Authorization", "Bearer "+s.llmAPIKey)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := mcpLLMHTTPClient.Do(req)
 	if err != nil {
 		return "", err
 	}

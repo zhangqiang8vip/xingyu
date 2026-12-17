@@ -74,6 +74,24 @@ export default defineConfig(async ({ command, mode }) => {
           return code.replaceAll("font-display:block", "font-display:swap");
         },
       },
+      {
+        // Mermaid diagrams only render in the browser (useEffect); stubbing it in
+        // non-client environments drops ~5 MB of unused diagram/cytoscape chunks from the Worker bundle.
+        name: "xingyu-ssr-no-mermaid",
+        enforce: "pre",
+        resolveId(id: string) {
+          if (id === "mermaid" && this.environment?.name && this.environment.name !== "client") {
+            return "\0virtual:xingyu-mermaid-ssr-stub";
+          }
+          return null;
+        },
+        load(id: string) {
+          if (id === "\0virtual:xingyu-mermaid-ssr-stub") {
+            return "export default { initialize() {}, render: async () => ({ svg: '' }) };";
+          }
+          return null;
+        },
+      },
       vinext(),
       sites(),
       cloudflare({

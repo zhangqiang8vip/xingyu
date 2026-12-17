@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/doc"
@@ -201,8 +200,7 @@ Respond ONLY with valid JSON:
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+s.llmAPIKey)
 	httpReq.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(httpReq)
+	resp, err := mcpLLMHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}

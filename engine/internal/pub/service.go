@@ -79,6 +79,18 @@ type publicListInflight struct {
 	err   error
 }
 
+type publicBlobCacheEntry struct {
+	tenantID  uuid.UUID
+	ok        bool
+	expiresAt time.Time
+}
+
+type publicBlobInflight struct {
+	done     chan struct{}
+	tenantID uuid.UUID
+	ok       bool
+}
+
 type Service struct {
 	appPool      *db.Pool
 	authSvc      *auth.Service
@@ -87,12 +99,18 @@ type Service struct {
 	listMu       sync.Mutex
 	listCache    map[string]publicListCacheEntry
 	listInflight map[string]*publicListInflight
+	blobMu       sync.Mutex
+	blobCache    map[uuid.UUID]publicBlobCacheEntry
+	blobInflight map[uuid.UUID]*publicBlobInflight
 }
 
 func (s *Service) invalidatePublicListCache() {
 	s.listMu.Lock()
 	s.listCache = nil
 	s.listMu.Unlock()
+	s.blobMu.Lock()
+	s.blobCache = nil
+	s.blobMu.Unlock()
 }
 
 func NewService(appPool *db.Pool, authSvc *auth.Service, catalog *components.Catalog, publicBase string) *Service {
@@ -443,6 +461,38 @@ func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID)
 	if blobID == uuid.Nil {
 		return uuid.Nil, false
 	}
+
+	now := time.Now()
+	s.blobMu.Lock()
+	if s.blobCache != nil {
+		if entry, ok := s.blobCache[blobID]; ok && now.Before(entry.expiresAt) {
+			s.blobMu.Unlock()
+			return entry.tenantID, entry.ok
+		}
+	}
+	if s.blobInflight == nil {
+		s.blobInflight = make(map[uuid.UUID]*publicBlobInflight)
+	}
+	if inflight, ok := s.blobInflight[blobID]; ok {
+		s.blobMu.Unlock()
+		select {
+		case <-inflight.done:
+			return inflight.tenantID, inflight.ok
+		case <-ctx.Done():
+			return uuid.Nil, false
+		}
+	}
+	inflight := &publicBlobInflight{done: make(chan struct{})}
+	s.blobInflight[blobID] = inflight
+	s.blobMu.Unlock()
+
+	defer func() {
+		s.blobMu.Lock()
+		delete(s.blobInflight, blobID)
+		s.blobMu.Unlock()
+		close(inflight.done)
+	}()
+
 	needle := "/blobs/" + strings.ToLower(blobID.String())
 	var tenantID uuid.UUID
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
@@ -458,10 +508,32 @@ func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID)
 			LIMIT 1
 		`, needle).Scan(&tenantID)
 	})
-	if err != nil || tenantID == uuid.Nil {
-		return uuid.Nil, false
+	ok := err == nil && tenantID != uuid.Nil
+	if !ok {
+		tenantID = uuid.Nil
 	}
-	return tenantID, true
+	inflight.tenantID = tenantID
+	inflight.ok = ok
+
+	// Only cache when context was not cancelled so transient aborts don't poison negative cache.
+	if ctx.Err() == nil {
+		ttl := 30 * time.Second
+		if !ok {
+			ttl = 5 * time.Second
+		}
+		s.blobMu.Lock()
+		if s.blobCache == nil || len(s.blobCache) >= 1024 {
+			s.blobCache = make(map[uuid.UUID]publicBlobCacheEntry, 64)
+		}
+		s.blobCache[blobID] = publicBlobCacheEntry{
+			tenantID:  tenantID,
+			ok:        ok,
+			expiresAt: time.Now().Add(ttl),
+		}
+		s.blobMu.Unlock()
+	}
+
+	return tenantID, ok
 }
 
 // GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx.

@@ -108,12 +108,18 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     if (val) fwdHeaders.set(h, val);
   }
   const hasBody = method !== "GET" && method !== "HEAD";
+  const acceptHeader = (request.headers.get("accept") || "").toLowerCase();
+  const isStreamRequest =
+    acceptHeader.includes("text/event-stream") ||
+    targetPath.endsWith("/events") ||
+    targetPath.endsWith("/stream");
   const started = performance.now();
   try {
     const upstream = await fetch(targetUrl, {
       method,
       headers: fwdHeaders,
       body: hasBody ? request.body : undefined,
+      signal: isStreamRequest ? undefined : AbortSignal.timeout(20_000),
     });
     const outHeaders = new Headers();
     for (const h of ["content-type", "content-encoding", "vary", "etag", "last-modified"]) {
@@ -240,18 +246,26 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
         }
         const method = request.method.toUpperCase();
         const hasBody = method !== "GET" && method !== "HEAD";
-        const upstream = await fetch(target, {
-          method,
-          headers: fwdHeaders,
-          body: hasBody ? request.body : undefined,
-        });
-        const outHeaders = new Headers(upstream.headers);
-        outHeaders.set("Cache-Control", "no-store");
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: outHeaders,
-        });
+        try {
+          const upstream = await fetch(target, {
+            method,
+            headers: fwdHeaders,
+            body: hasBody ? request.body : undefined,
+            signal: AbortSignal.timeout(15_000),
+          });
+          const outHeaders = new Headers(upstream.headers);
+          outHeaders.set("Cache-Control", "no-store");
+          return new Response(upstream.body, {
+            status: upstream.status,
+            statusText: upstream.statusText,
+            headers: outHeaders,
+          });
+        } catch {
+          return Response.json(
+            { error: "upstream_gateway_timeout" },
+            { status: 502, headers: { "Cache-Control": "no-store" } },
+          );
+        }
       }
     }
 
@@ -268,18 +282,27 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       }
       const method = request.method.toUpperCase();
       const hasBody = method !== "GET" && method !== "HEAD";
-      const upstream = await fetch(target, {
-        method,
-        headers: fwdHeaders,
-        body: hasBody ? request.body : undefined,
-      });
-      const outHeaders = new Headers(upstream.headers);
-      outHeaders.set("Cache-Control", "no-store");
-      return new Response(upstream.body, {
-        status: upstream.status,
-        statusText: upstream.statusText,
-        headers: outHeaders,
-      });
+      const isMcpStream = method === "GET" && (request.headers.get("accept") || "").toLowerCase().includes("text/event-stream");
+      try {
+        const upstream = await fetch(target, {
+          method,
+          headers: fwdHeaders,
+          body: hasBody ? request.body : undefined,
+          signal: isMcpStream ? undefined : AbortSignal.timeout(25_000),
+        });
+        const outHeaders = new Headers(upstream.headers);
+        outHeaders.set("Cache-Control", "no-store");
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: outHeaders,
+        });
+      } catch {
+        return Response.json(
+          { error: "mcp_upstream_unreachable" },
+          { status: 502, headers: { "Cache-Control": "no-store" } },
+        );
+      }
     }
 
     if (url.pathname === "/_vinext/image") {
