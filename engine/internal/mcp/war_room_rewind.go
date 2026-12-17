@@ -56,7 +56,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 	}
 	var in RewindRequest
 	if err := json.Unmarshal(raw, &in); err != nil {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", err)
+		return nil, domain.WrapError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", err)
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	if action == "" {
@@ -90,7 +90,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 	}
 	anchorID, err := uuid.Parse(anchorRaw)
 	if err != nil {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "valid to_message_id or retract_id UUID is required", err)
+		return nil, domain.WrapError(http.StatusBadRequest, domain.ErrBadRequest, "valid to_message_id or retract_id UUID is required", err)
 	}
 
 	batchID := "rw-" + uuid.NewString()[:8]
