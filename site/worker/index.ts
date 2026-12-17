@@ -15,6 +15,12 @@ import { cspHeaderFor, cspModeLabel, summarizeCspReport, CSP_REPORT_PATH } from 
 import { hasRequestIdentity, isHtmlDocumentRequest, isPublicDocumentRequest, publicDocumentCacheControl, publicDocumentCacheKey, publicDocumentCategory, publicDocumentStorageCacheControl, readPublicContentRevision, responseAllowsPublicStorage } from "./public-document-cache";
 import { normalizeImageOutputFormat } from "@/domain/media/image-transform";
 
+declare const __XINGYU_BUILD_ID__: string | undefined;
+const WORKER_BUILD_ID =
+  typeof __XINGYU_BUILD_ID__ === "string" && __XINGYU_BUILD_ID__.length > 0
+    ? __XINGYU_BUILD_ID__
+    : "dev";
+
 function isOAuthPath(pathname: string): boolean {
   return pathname === "/.well-known/oauth-authorization-server"
     || pathname === "/.well-known/openid-configuration"
@@ -289,13 +295,14 @@ const worker = {
     if (goPublicHtmlCacheable) {
       const lang = readLangCookie(request);
       const goHtmlKeyUrl = new URL(url);
-      goHtmlKeyUrl.searchParams.set("__xy_go_v", `1.${lang}`);
+      goHtmlKeyUrl.searchParams.set("__xy_go_v", `${WORKER_BUILD_ID}.${lang}`);
       const goHtmlKey = new Request(goHtmlKeyUrl, { method: "GET" });
       const cached = await edgeCache.match(goHtmlKey);
       if (cached) {
         const headers = new Headers(cached.headers);
         applyCsp(headers, env, true);
         headers.set("X-Xingyu-Cache", "HIT");
+        headers.set("X-Xingyu-Build", WORKER_BUILD_ID);
         headers.set("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=600");
         headers.set("Server-Timing", `edge-cache;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
         return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
@@ -303,6 +310,7 @@ const worker = {
       const appResponse = await handler.fetch(request, env, ctx);
       const response = addSecurityHeaders(appResponse, url, true, "go", false, true);
       applyCsp(response.headers, env, true);
+      response.headers.set("X-Xingyu-Build", WORKER_BUILD_ID);
       response.headers.set("Server-Timing", `app;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
       if (response.ok && !response.headers.has("Set-Cookie")) {
         response.headers.set("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=600");

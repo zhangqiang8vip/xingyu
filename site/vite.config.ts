@@ -53,8 +53,12 @@ export default defineConfig(async ({ command, mode }) => {
 
   // Wrangler snapshots its log path while the Cloudflare plugin is imported.
   const { cloudflare } = await import("@cloudflare/vite-plugin");
+  const xingyuBuildId = (process.env.XINGYU_BUILD_ID || Date.now().toString(36)).trim();
 
   return {
+    define: {
+      __XINGYU_BUILD_ID__: JSON.stringify(xingyuBuildId),
+    },
     server: {
       host: "127.0.0.1",
       ...(isCodexSeatbeltSandbox
