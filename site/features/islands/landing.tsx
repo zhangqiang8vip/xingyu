@@ -45,7 +45,7 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
 
       {publication ? <div className="is-profiles">
         <a className="is-profile is-site-card" data-reveal="" style={{ "--stagger": 0 } as CSSProperties} href={blogUrl(publication)} data-route-transition="none">
-          <div className="is-scenery"><img alt="" src={"/images/islands/" + publication.cover + ".webp"} /></div>
+          <div className="is-scenery"><img loading="lazy" decoding="async" alt="" src={"/images/islands/" + publication.cover + ".webp"} /></div>
           <div className="is-caption">
             <Portrait profile={publication} />
             <div>
@@ -66,7 +66,7 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
           if (post.image) {
             return (
               <a className="is-profile is-photo-card" data-reveal="" style={staggerStyle} key={post.slug} href={href} data-route-transition="none">
-                <div className="is-scenery"><img loading="lazy" alt="" src={post.image} /></div>
+                <div className="is-scenery"><img loading="lazy" decoding="async" alt="" src={post.image} /></div>
                 <div className="is-caption">
                   <div>
                     <h3>{post.title}</h3>
@@ -165,7 +165,7 @@ function Features({ t }: Locale) {
       </div>)}
     </div>
     <div className="is-feature-stage" data-reveal="" style={{ "--stagger": 2 } as CSSProperties}>
-      <img loading="lazy" key={selected} className="is-feature-art" src={"/images/islands/" + choices[selected].image + ".webp"} alt="" />
+      <img loading="lazy" decoding="async" key={selected} className="is-feature-art" src={"/images/islands/" + choices[selected].image + ".webp"} alt="" />
     </div>
   </section>;
 }

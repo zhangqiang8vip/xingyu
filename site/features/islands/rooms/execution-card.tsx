@@ -1,10 +1,31 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "../icons";
 import { AgentIcon } from "./agent-icons";
 import { time, type Message, type Translate } from "./api";
 import { buildXingyuOpenCommand, parseRelayTelemetry } from "./protocol";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
+
+/** Fast zero-dependency renderer for inline `code` and **bold** in short war-room cards. */
+function renderLightInline(text: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let key = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const token = m[0];
+    if (token.startsWith("`")) {
+      parts.push(<code key={key++}>{token.slice(1, -1)}</code>);
+    } else {
+      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    }
+    last = m.index + token.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
 
 type Props = {
   message: Message;
@@ -163,13 +184,13 @@ export default function ExecutionCard({
 
       {/* Borderless Editorial Markdown Body (Zero Inner Scrollbar!) */}
       <div className="markdown-body rm-clean-prose">
-        {/```|^#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\[[^\]]+\]\([^)]+\)|\*\*|__|~~|`[^`]+`|\$|^\s*>/m.test(telemetry.cleanMarkdown) ? (
+        {/```|^#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\[[^\]]+\]\([^)]+\)|\|.+\||\$\$|^\s*>/m.test(telemetry.cleanMarkdown) ? (
           <Suspense fallback={<p className="st-muted">{telemetry.plainPreview}</p>}>
             <Markdown>{telemetry.cleanMarkdown}</Markdown>
           </Suspense>
         ) : (
           telemetry.cleanMarkdown.split(/\n{2,}/).filter(Boolean).map((para, idx) => (
-            <p key={idx}>{para}</p>
+            <p key={idx}>{renderLightInline(para)}</p>
           ))
         )}
       </div>

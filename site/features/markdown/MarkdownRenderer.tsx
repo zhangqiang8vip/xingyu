@@ -1,23 +1,22 @@
 import type { Root } from "mdast";
-import { isValidElement, memo, type ReactNode } from "react";
+import { isValidElement, lazy, memo, Suspense, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
-import rehypeKatex from "rehype-katex";
-import rehypeHighlight from "rehype-highlight";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkDirective from "remark-directive";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import { visit } from "unist-util-visit";
+import rehypeCoreHighlight from "./rehype-core-highlight";
 import MarkdownMermaid from "./MarkdownMermaid";
 import MarkdownCollapsibleCode from "./MarkdownCollapsibleCode";
-import MarkdownKatexStyles from "./MarkdownKatexStyles";
 import "../islands/overflow-kit.css";
 import XingyuBlockView from "../document-blocks/XingyuBlockView";
 import { parseXingyuBlock } from "../document-blocks/schema";
 import XingyuDocumentView from "../document-blocks/XingyuDocumentView";
 import XingyuDocumentStyles from "../document-blocks/XingyuDocumentStyles";
 import { parseXingyuDocument } from "../document-blocks/xingyu-document";
+
+const MarkdownMathView = lazy(() => import("./MarkdownMathView"));
 
 const calloutNames = new Set(["tip", "note", "warning", "quote"]);
 const calloutLabels: Record<string, string> = { tip: "提示", note: "笔记", warning: "注意", quote: "摘录" };
@@ -111,26 +110,13 @@ const markdownSchema = {
 const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken }: { children: string; previewToken?: string }) {
   const hasMath = /(^|[^\\])\$\$[\s\S]+?\$\$|(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$/m.test(children);
   const hasDocument = /^```xingyu-document\s*$/m.test(children);
-  return <>
-    {hasMath && <MarkdownKatexStyles />}
-    {hasDocument && <XingyuDocumentStyles />}
-    <ReactMarkdown
-      remarkPlugins={hasMath
-        ? [remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives]
-        : [remarkGfm, remarkDirective, remarkXingyuDirectives]}
-      rehypePlugins={hasMath
-        ? [
-            rehypeRaw,
-            [rehypeSanitize, markdownSchema],
-            [rehypeHighlight, { detect: false, plainText: ["mermaid", "xingyu-block", "xingyu-document", "plaintext", "text", "txt"] }],
-            rehypeKatex,
-          ]
-        : [
-            rehypeRaw,
-            [rehypeSanitize, markdownSchema],
-            [rehypeHighlight, { detect: false, plainText: ["mermaid", "xingyu-block", "xingyu-document", "plaintext", "text", "txt"] }],
-          ]}
-      components={{
+  const baseRemarkPlugins = [remarkGfm, remarkDirective, remarkXingyuDirectives];
+  const baseRehypePlugins: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
+    rehypeRaw,
+    [rehypeSanitize, markdownSchema],
+    rehypeCoreHighlight,
+  ];
+  const sharedComponents: Parameters<typeof ReactMarkdown>[0]["components"] = {
       a({ href, title, children: linkChildren, ...props }) {
         const attachment = attachmentDetails(href, title, linkChildren);
         if (!attachment) return <a href={href} title={title} {...props}>{linkChildren}</a>;
@@ -189,9 +175,36 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
         const title = String((props as Record<string, unknown>)["data-title"] || (props as Record<string, unknown>).dataTitle || "说明");
         return <aside {...props}><strong>{title}</strong>{asideChildren}</aside>;
       },
-      }}
-    >{children}</ReactMarkdown>
-  </>;
+  };
+
+  const plainView = (
+    <ReactMarkdown
+      remarkPlugins={baseRemarkPlugins}
+      rehypePlugins={baseRehypePlugins}
+      components={sharedComponents}
+    >
+      {children}
+    </ReactMarkdown>
+  );
+
+  return (
+    <>
+      {hasDocument && <XingyuDocumentStyles />}
+      {hasMath ? (
+        <Suspense fallback={plainView}>
+          <MarkdownMathView
+            remarkPlugins={baseRemarkPlugins}
+            rehypePlugins={baseRehypePlugins}
+            components={sharedComponents}
+          >
+            {children}
+          </MarkdownMathView>
+        </Suspense>
+      ) : (
+        plainView
+      )}
+    </>
+  );
 });
 
 export default MarkdownRenderer;

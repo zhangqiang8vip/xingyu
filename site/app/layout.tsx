@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import "@/features/ui/ui.css";
 import DismissibleDetails from "@/features/markdown/DismissibleDetails";
-import GlobalAskWidget from "@/features/islands/global-ask/GlobalAskWidget";
+import GlobalAskLauncher from "@/features/islands/global-ask/GlobalAskLauncher";
 import FocusReturnTracker from "@/features/ui/FocusReturnTracker";
 import ToastProvider from "@/features/ui/ToastProvider";
 
@@ -31,7 +31,7 @@ export default function RootLayout({
         <ToastProvider>
           <FocusReturnTracker />
           {children}
-          <GlobalAskWidget />
+          <GlobalAskLauncher />
           <DismissibleDetails />
         </ToastProvider>
       </body>
