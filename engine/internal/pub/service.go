@@ -91,6 +91,19 @@ type publicBlobInflight struct {
 	ok       bool
 }
 
+type publicPostCacheEntry struct {
+	site      *Site
+	post      *Publication
+	expiresAt time.Time
+}
+
+type publicPostInflight struct {
+	done chan struct{}
+	site *Site
+	post *Publication
+	err  error
+}
+
 type Service struct {
 	appPool      *db.Pool
 	authSvc      *auth.Service
@@ -102,6 +115,9 @@ type Service struct {
 	blobMu       sync.Mutex
 	blobCache    map[uuid.UUID]publicBlobCacheEntry
 	blobInflight map[uuid.UUID]*publicBlobInflight
+	postMu       sync.Mutex
+	postCache    map[string]publicPostCacheEntry
+	postInflight map[string]*publicPostInflight
 }
 
 func (s *Service) invalidatePublicListCache() {
@@ -111,6 +127,9 @@ func (s *Service) invalidatePublicListCache() {
 	s.blobMu.Lock()
 	s.blobCache = nil
 	s.blobMu.Unlock()
+	s.postMu.Lock()
+	s.postCache = nil
+	s.postMu.Unlock()
 }
 
 func NewService(appPool *db.Pool, authSvc *auth.Service, catalog *components.Catalog, publicBase string) *Service {
@@ -536,8 +555,50 @@ func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID)
 	return tenantID, ok
 }
 
-// GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx.
+// GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx
+// with a bounded 15s micro-cache + panic-safe singleflight (invalidated on Publish/Withdraw).
 func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) (*Site, *Publication, error) {
+	normHandle := strings.ToLower(strings.TrimSpace(handleOrHost))
+	cacheKey := normHandle + "\x00" + slug
+
+	now := time.Now()
+	s.postMu.Lock()
+	if s.postCache != nil {
+		if entry, ok := s.postCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+			s.postMu.Unlock()
+			siteCopy := *entry.site
+			postCopy := *entry.post
+			return &siteCopy, &postCopy, nil
+		}
+	}
+	if s.postInflight == nil {
+		s.postInflight = make(map[string]*publicPostInflight)
+	}
+	if inflight, ok := s.postInflight[cacheKey]; ok {
+		s.postMu.Unlock()
+		select {
+		case <-inflight.done:
+			if inflight.err != nil {
+				return nil, nil, inflight.err
+			}
+			siteCopy := *inflight.site
+			postCopy := *inflight.post
+			return &siteCopy, &postCopy, nil
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	inflight := &publicPostInflight{done: make(chan struct{})}
+	s.postInflight[cacheKey] = inflight
+	s.postMu.Unlock()
+
+	defer func() {
+		s.postMu.Lock()
+		delete(s.postInflight, cacheKey)
+		s.postMu.Unlock()
+		close(inflight.done)
+	}()
+
 	var site Site
 	var p Publication
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
@@ -545,7 +606,7 @@ func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) 
 			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
 			FROM publication_sites
 			WHERE (handle = $1 OR custom_domain = $1) AND status = 'active'
-		`, strings.ToLower(strings.TrimSpace(handleOrHost))).Scan(&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle, &site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt); err != nil {
+		`, normHandle).Scan(&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle, &site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt); err != nil {
 			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "public site not found", err)
 		}
 		var authorsRaw []byte
@@ -564,7 +625,28 @@ func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) 
 		p.FallbackMarkdown = s.catalog.RenderFallbackMarkdown(p.SnapshotMarkdown)
 		return nil
 	})
-	return &site, &p, err
+	if err != nil {
+		inflight.err = err
+		return &site, &p, err
+	}
+
+	siteStored := site
+	postStored := p
+	inflight.site = &siteStored
+	inflight.post = &postStored
+
+	s.postMu.Lock()
+	if s.postCache == nil || len(s.postCache) >= 512 {
+		s.postCache = make(map[string]publicPostCacheEntry, 32)
+	}
+	s.postCache[cacheKey] = publicPostCacheEntry{
+		site:      &siteStored,
+		post:      &postStored,
+		expiresAt: time.Now().Add(15 * time.Second),
+	}
+	s.postMu.Unlock()
+
+	return &site, &p, nil
 }
 
 // RenderRSS generates a clean RSS 2.0 XML feed using static fallback markdown (never raw JS widgets).

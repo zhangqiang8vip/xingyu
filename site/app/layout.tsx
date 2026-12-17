@@ -19,6 +19,20 @@ export const metadata: Metadata = {
   },
 };
 
+const speculationRules = JSON.stringify({
+  prerender: [
+    {
+      where: {
+        and: [
+          { href_matches: ["/", "/blog", "/blog/*", "/studio"] },
+          { not: { href_matches: ["/api/*", "/oauth/*", "/mcp*"] } },
+        ],
+      },
+      eagerness: "moderate",
+    },
+  ],
+});
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -26,7 +40,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{ __html: themeBootstrap }} /></head>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
+        <script type="speculationrules" dangerouslySetInnerHTML={{ __html: speculationRules }} />
+      </head>
       <body id="page-content">
         <ToastProvider>
           <FocusReturnTracker />

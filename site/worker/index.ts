@@ -90,7 +90,18 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     !url.searchParams.has("access_token");
 
   const apiCacheKey = isCacheablePublicGet
-    ? new Request(new URL(`/__xy_api_cache${targetPath}${url.search}`, url.origin), { method: "GET" })
+    ? new Request(
+        new URL(
+          `/__xy_api_cache${targetPath}${url.search}${
+            /^\/api\/v1\/blobs\/[0-9a-f-]{36}$/i.test(targetPath) &&
+            (request.headers.get("accept") || "").includes("image/webp")
+              ? (url.search ? "&" : "?") + "__fmt=webp"
+              : ""
+          }`,
+          url.origin,
+        ),
+        { method: "GET" },
+      )
     : null;
 
   if (apiCacheKey) {
@@ -141,6 +152,49 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     outHeaders.set("Server-Timing", `engine;dur=${(performance.now() - started).toFixed(1)}`);
     if (apiCacheKey && upstream.ok && setCookies.length === 0) {
       const isPublicBlob = /^\/api\/v1\/blobs\/[0-9a-f-]{36}$/i.test(targetPath);
+      const wantsWebp = isPublicBlob && (request.headers.get("accept") || "").includes("image/webp");
+      const isTransformableRaster =
+        wantsWebp &&
+        /^image\/(png|jpeg|jpg)$/i.test(outCt.split(";", 1)[0].trim()) &&
+        env.IMAGES &&
+        upstream.body;
+
+      if (isTransformableRaster) {
+        try {
+          const [toTransform, fallbackStream] = upstream.body!.tee();
+          const reqW = Number(url.searchParams.get("width") || url.searchParams.get("w") || 0);
+          const targetW = reqW >= 160 && reqW <= 1600 ? Math.round(reqW) : 1200;
+          const transformed = await env.IMAGES
+            .input(toTransform)
+            .transform({ width: targetW, fit: "scale-down" })
+            .output({ format: "image/webp", quality: 78 });
+          const imgResp = transformed.response();
+          if (imgResp.ok) {
+            void fallbackStream.cancel();
+            const imgHeaders = new Headers(imgResp.headers);
+            imgHeaders.set("Cache-Control", "public, max-age=600, s-maxage=1800, stale-while-revalidate=86400");
+            imgHeaders.set("Vary", "Accept");
+            imgHeaders.set("X-Xingyu-Cache", "MISS");
+            imgHeaders.set("X-Xingyu-Img", `webp-${targetW}`);
+            const out = new Response(imgResp.body, { status: 200, headers: imgHeaders });
+            const toCache = out.clone();
+            toCache.headers.set("Cache-Control", "public, max-age=1800");
+            ctx.waitUntil(edgeCache.put(apiCacheKey, toCache));
+            return out;
+          }
+          // Fall back to original bytes if Images returned non-OK
+          outHeaders.set("Cache-Control", "public, max-age=120, s-maxage=300, stale-while-revalidate=3600");
+          outHeaders.set("X-Xingyu-Cache", "MISS");
+          const resp = new Response(fallbackStream, { status: upstream.status, headers: outHeaders });
+          const toCache = resp.clone();
+          toCache.headers.set("Cache-Control", "public, max-age=300");
+          ctx.waitUntil(edgeCache.put(apiCacheKey, toCache));
+          return resp;
+        } catch {
+          // Fall through to raw proxy if env.IMAGES is unavailable in local dev
+        }
+      }
+
       outHeaders.set(
         "Cache-Control",
         isPublicBlob
@@ -356,7 +410,7 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
         applyCsp(headers, env, true);
         headers.set("X-Xingyu-Cache", "HIT");
         headers.set("X-Xingyu-Build", WORKER_BUILD_ID);
-        headers.set("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=600");
+        headers.set("Cache-Control", "public, max-age=30, s-maxage=300, stale-while-revalidate=3600");
         headers.set("Server-Timing", `edge-cache;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
         return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
       }
@@ -366,10 +420,10 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       response.headers.set("X-Xingyu-Build", WORKER_BUILD_ID);
       response.headers.set("Server-Timing", `app;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
       if (response.ok && !response.headers.has("Set-Cookie")) {
-        response.headers.set("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=600");
+        response.headers.set("Cache-Control", "public, max-age=30, s-maxage=300, stale-while-revalidate=3600");
         response.headers.delete("CDN-Cache-Control");
         const toCache = response.clone();
-        toCache.headers.set("Cache-Control", "public, max-age=60");
+        toCache.headers.set("Cache-Control", "public, max-age=300");
         toCache.headers.set("X-Xingyu-Cache", "HIT");
         ctx.waitUntil(edgeCache.put(goHtmlKey, toCache));
         response.headers.set("X-Xingyu-Cache", "MISS");
