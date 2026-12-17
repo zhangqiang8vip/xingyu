@@ -1,0 +1,209 @@
+import { lazy, Suspense, useMemo, useState } from "react";
+import { Icon } from "../icons";
+import { AgentIcon } from "./agent-icons";
+import { time, type Message, type Translate } from "./api";
+import { buildXingyuOpenCommand, parseRelayTelemetry } from "./protocol";
+
+const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
+
+type Props = {
+  message: Message;
+  variant?: "desk" | "feed";
+  defaultFolded?: boolean;
+  lang: string;
+  t: Translate;
+  canPost: boolean;
+  onReplySession: (msg: Message) => void;
+  onFocusAgent: (agent: string) => void;
+  onSaveMemory: (room: string, body: string) => void;
+};
+
+/**
+ * Zed / Codex 极简零胶囊噪音内容渲染器：
+ * - 所有遥测浓缩为一行单色中点分隔微字（无胶囊堆砌、无嵌套滚动窗）
+ * - 已拍板决策与历史步骤支持一键折叠成单行结论印章（Stamp Folding）
+ */
+export default function ExecutionCard({
+  message,
+  variant = "desk",
+  defaultFolded = false,
+  lang,
+  t,
+  canPost,
+  onReplySession,
+  onFocusAgent,
+  onSaveMemory,
+}: Props) {
+  const telemetry = useMemo(() => parseRelayTelemetry(message.body), [message.body]);
+  const [folded, setFolded] = useState(defaultFolded);
+  const [copied, setCopied] = useState(false);
+
+  const actorLabel = (a?: string) => (!a ? "" : a === "human" ? t("我", "You") : `@${a}`);
+  const sessionSlug = message.session || telemetry.session;
+  const deviceNode = message.claimed_by_node || message.target_node;
+  const modelName = message.model || telemetry.model;
+
+  const targetCliAgent =
+    message.from_agent && message.from_agent !== "human"
+      ? message.from_agent
+      : message.to_agent && message.to_agent !== "human"
+        ? message.to_agent
+        : undefined;
+
+  const openCmd = targetCliAgent
+    ? buildXingyuOpenCommand(targetCliAgent, message.room, sessionSlug)
+    : undefined;
+
+  async function copyOpenCmd() {
+    if (!openCmd) return;
+    try {
+      await navigator.clipboard.writeText(openCmd);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  // Quiet 1-line telemetry tokens (Codex / Zed style — zero bordered pills!)
+  const teleTokens = [
+    `#${message.room}${sessionSlug ? "/" + sessionSlug : ""}`,
+    deviceNode,
+    telemetry.branch,
+    modelName,
+    telemetry.duration,
+    message.git_commit ? `git:${message.git_commit.slice(0, 7)}` : undefined,
+    telemetry.sid ? `sid:${telemetry.sid.slice(0, 8)}` : undefined,
+  ].filter((x): x is string => Boolean(x));
+
+  // Folded 1-Line Stamp View (Eigent / Magentic-UI resolved stamp folding)
+  if (folded) {
+    return (
+      <div className={`rm-stamp is-${message.kind}`}>
+        <button type="button" className="rm-stamp-toggle" onClick={() => setFolded(false)}>
+          <span className="rm-chevron">▸</span>
+          <AgentIcon name={message.from_agent} size={13} />
+          <strong>
+            {actorLabel(message.from_agent)}
+            {message.to_agent ? ` → ${actorLabel(message.to_agent)}` : ""}
+          </strong>
+          <span className="rm-stamp-summary">
+            {telemetry.headline || telemetry.plainPreview.slice(0, 64)}
+          </span>
+          {telemetry.diff && (
+            <span className="rm-side-diff">
+              <b className="is-add">+{telemetry.diff.insertions}</b>
+              <b className="is-del">-{telemetry.diff.deletions}</b>
+            </span>
+          )}
+          <time className="rm-meta-quiet">{time(message.at, lang)}</time>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <article className={variant === "desk" ? "rm-desk-doc" : `rm-feed-item is-${message.kind}`}>
+      {/* Quiet Single-Row Header */}
+      <header className="rm-doc-head">
+        <div className="rm-doc-who">
+          {variant === "feed" && (
+            <button
+              type="button"
+              className="rm-fold-icon"
+              onClick={() => setFolded(true)}
+              aria-label={t("折叠此条", "Fold item")}
+              title={t("折叠为单行摘要", "Fold into 1-line summary")}
+            >
+              ▾
+            </button>
+          )}
+          <button
+            type="button"
+            className="rm-who-btn"
+            onClick={() => message.from_agent !== "human" && onFocusAgent(message.from_agent)}
+          >
+            <AgentIcon name={message.from_agent} size={15} />
+            <strong>
+              {actorLabel(message.from_agent)}
+              {message.to_agent ? ` → ${actorLabel(message.to_agent)}` : ""}
+            </strong>
+          </button>
+          <span className="rm-tele-line">{teleTokens.join(" · ")}</span>
+        </div>
+
+        <div className="rm-doc-actions">
+          {openCmd && variant === "feed" && (
+            <button
+              type="button"
+              className="rm-text-btn is-mono"
+              onClick={() => void copyOpenCmd()}
+              title={openCmd}
+            >
+              {copied ? t("✓ 已复制", "✓ Copied") : t("终端命令", "CLI cmd")}
+            </button>
+          )}
+          {message.kind === "decision" && (
+            <button
+              type="button"
+              className="rm-text-btn"
+              onClick={() => onSaveMemory(message.room, telemetry.cleanMarkdown)}
+            >
+              {t("沉淀记忆", "Remember")}
+            </button>
+          )}
+          {canPost && variant === "feed" && (
+            <button type="button" className="rm-text-btn" onClick={() => onReplySession(message)}>
+              {t("续派", "Reply")}
+            </button>
+          )}
+          <time className="rm-meta-quiet">{time(message.at, lang)}</time>
+        </div>
+      </header>
+
+      {/* Borderless Editorial Markdown Body (Zero Inner Scrollbar!) */}
+      <div className="markdown-body rm-clean-prose">
+        <Suspense fallback={<p className="st-muted">{telemetry.plainPreview}</p>}>
+          <Markdown>{telemetry.cleanMarkdown}</Markdown>
+        </Suspense>
+      </div>
+
+      {/* Compact Zed-style Minimal Diff Footprint */}
+      {telemetry.diff && (
+        <div className="rm-diff-strip" aria-label={t("工作区文件变更统计", "Worktree file diff summary")}>
+          <div className="rm-diff-summary">
+            <span>{telemetry.diff.filesChanged} {t("个文件变更", "files changed")}</span>
+            <span className="rm-side-diff">
+              <b className="is-add">+{telemetry.diff.insertions}</b>
+              <b className="is-del">-{telemetry.diff.deletions}</b>
+            </span>
+          </div>
+          {telemetry.diff.files.map(f => {
+            const max = Math.max(1, f.additions + f.deletions);
+            const addPct = Math.round((f.additions / max) * 100);
+            return (
+              <div className="rm-diff-line" key={f.path}>
+                <code>{f.path}</code>
+                <div className="rm-diff-bar" aria-hidden="true">
+                  <span className="is-add" style={{ width: `${addPct}%` }} />
+                  <span className="is-del" style={{ width: `${100 - addPct}%` }} />
+                </div>
+                <small>
+                  <b className="is-add">+{f.additions}</b> <b className="is-del">-{f.deletions}</b>
+                </small>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Compact Rejected Alternatives Line for Decisions */}
+      {message.rejected_alternatives && message.rejected_alternatives.length > 0 && (
+        <div className="rm-rejected-line">
+          <span>{t("已排除：", "Rejected: ")}</span>
+          {message.rejected_alternatives.join("  ·  ")}
+        </div>
+      )}
+    </article>
+  );
+}

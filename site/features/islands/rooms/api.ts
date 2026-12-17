@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { request, type StudioProps } from "../studio-kit";
 
 export type Translate = StudioProps["locale"]["t"];
+
 export type LocalSession = {
   agent: string;
   id: string;
@@ -9,68 +10,152 @@ export type LocalSession = {
   xy_tagged?: boolean;
   updated_at?: string;
 };
+
+export type RoomGitMeta = {
+  branch?: string;
+  head_sha?: string;
+  dirty_files?: number;
+  head_ts?: number;
+  sessions?: LocalSession[];
+};
+
 export type Relay = {
-  node_id: string; agents: string[]; rooms: string[]; last_seen_at: string;
-  safe_mode: boolean; worktree_mode: boolean;
-  rooms_meta?: Record<string, {
-    branch?: string; head_sha?: string; dirty_files?: number; head_ts?: number;
-    sessions?: LocalSession[];
-  }>;
+  node_id: string;
+  agents: string[];
+  rooms: string[];
+  last_seen_at: string;
+  safe_mode: boolean;
+  worktree_mode: boolean;
+  rooms_meta?: Record<string, RoomGitMeta>;
 };
-export type Question = { id: string; room: string; from_agent: string; body: string; at: string; session?: string };
+
+export type Question = {
+  id: string;
+  room: string;
+  from_agent: string;
+  to_agent?: string;
+  body: string;
+  at: string;
+  session?: string;
+  session_title?: string;
+};
+
+export type DecisionSummary = Question & {
+  git_commit?: string;
+  rejected_alternatives?: string[];
+};
+
 export type Message = Question & {
-  kind: string; status: string; to_agent?: string; session_title?: string; model?: string;
-  target_node?: string; claimed_by_node?: string; reply_to_id?: string; git_commit?: string;
+  kind: string;
+  status: string;
+  model?: string;
+  target_node?: string;
+  claimed_by_node?: string;
+  reply_to_id?: string;
+  git_commit?: string;
+  native_session_id?: string;
+  rejected_alternatives?: string[];
 };
-export type Lease = { resource_key: string; holder_agent: string; room: string; expires_at: string; note: string };
+
+export type Lease = {
+  resource_key: string;
+  holder_agent: string;
+  room: string;
+  expires_at: string;
+  note: string;
+};
+
 export type Overview = {
   online_relays: Relay[];
   pending_decisions: Question[];
-  recent_decisions: (Question & { git_commit?: string })[];
+  recent_decisions: DecisionSummary[];
   active_leases: Lease[];
   knowledge_health?: {
-    summary: { drifted_docs: number; stale_documents: number; open_proposals: number; open_conflicts: number };
-    drifted_docs: { document_id: string; title: string; changed_files: string[] }[];
+    summary: {
+      drifted_docs: number;
+      stale_documents: number;
+      open_proposals: number;
+      open_conflicts: number;
+    };
+    drifted_docs: {
+      document_id: string;
+      title: string;
+      changed_files: string[];
+    }[];
   };
 };
+
 type Activity = { rooms: string[]; messages: Message[]; can_post: boolean };
 export type Snapshot = Activity & Overview & { room: string; updated: Date };
 
-export type ParsedHeader = {
-  ok?: boolean;
-  duration?: string;
-  branch?: string;
-  mode?: string;
-  session?: string;
-  title?: string;
-  model?: string;
-  cleanBody: string;
-};
-
-/** 解析 xingyu_relay.py 回传的 `[ok=True | agent=... | 53.2s]` 机器头，提取结构化字段并还原人话正文。 */
-export function parseRelayBody(raw: string): ParsedHeader {
-  const trimmed = raw.trimStart();
-  if (!trimmed.startsWith("[")) return { cleanBody: raw };
-  const nl = trimmed.indexOf("\n");
-  const firstLine = (nl >= 0 ? trimmed.slice(0, nl) : trimmed).trim();
-  if (!firstLine.endsWith("]") || !firstLine.includes(" | ")) return { cleanBody: raw };
-  const inner = firstLine.slice(1, -1);
-  const parts = inner.split(" | ").map(p => p.trim());
-  const out: ParsedHeader = { cleanBody: (nl >= 0 ? trimmed.slice(nl + 1) : "").trim() || raw };
-  for (const part of parts) {
-    if (part.startsWith("ok=")) out.ok = part.slice(3).toLowerCase() === "true";
-    else if (part.startsWith("session=")) out.session = part.slice(8);
-    else if (part.startsWith("title=")) out.title = part.slice(6).replace(/^\[XY:[^\]]+\]\s*/, "");
-    else if (part.startsWith("model=")) { const v = part.slice(6); if (v && v !== "(default)") out.model = v; }
-    else if (part.startsWith("branch=")) out.branch = part.slice(7);
-    else if (part.startsWith("mode=")) out.mode = part.slice(5);
-    else if (/^\d+(\.\d+)?s$/.test(part)) out.duration = part;
-  }
-  return out;
-}
-
 let activityEndpointSupported: boolean | null = null;
 const ROOM_SNAPSHOT_CACHE = new Map<string, Snapshot>();
+
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items = raw.map(v => String(v ?? "").trim()).filter(Boolean);
+  return items.length ? items : undefined;
+}
+
+/** 用全量活动流补齐 Overview 中被截断的待确认正文、会话标识与已排除备选方案。 */
+function enrichSnapshot(room: string, overview: Overview, activity: Activity, discoveredRooms: Set<string>): Snapshot {
+  const byId = new Map<string, Message>();
+  const recentById = new Map<string, DecisionSummary>();
+  for (const d of overview.recent_decisions ?? []) recentById.set(d.id, d);
+
+  const messages = (activity.messages ?? []).map((msg): Message => {
+    const rec = recentById.get(msg.id);
+    const merged: Message = {
+      ...msg,
+      git_commit: msg.git_commit || rec?.git_commit,
+      rejected_alternatives: msg.rejected_alternatives ?? normalizeStringArray(rec?.rejected_alternatives),
+    };
+    byId.set(merged.id, merged);
+    return merged;
+  });
+
+  const pending_decisions = (overview.pending_decisions ?? []).map((q): Question => {
+    const full = byId.get(q.id);
+    return full
+      ? {
+          ...q,
+          body: full.body.length >= q.body.length ? full.body : q.body,
+          session: q.session || full.session,
+          session_title: q.session_title || full.session_title,
+          to_agent: q.to_agent || full.to_agent,
+        }
+      : q;
+  });
+
+  const recent_decisions = (overview.recent_decisions ?? []).map((d): DecisionSummary => {
+    const full = byId.get(d.id);
+    return full
+      ? {
+          ...d,
+          body: full.body.length >= d.body.length ? full.body : d.body,
+          session: d.session || full.session,
+          session_title: d.session_title || full.session_title,
+          git_commit: d.git_commit || full.git_commit,
+          rejected_alternatives: normalizeStringArray(d.rejected_alternatives) ?? full.rejected_alternatives,
+        }
+      : {
+          ...d,
+          rejected_alternatives: normalizeStringArray(d.rejected_alternatives),
+        };
+  });
+
+  const rooms = new Set([...(activity.rooms ?? []), ...discoveredRooms]);
+  return {
+    ...overview,
+    ...activity,
+    messages,
+    pending_decisions,
+    recent_decisions,
+    room,
+    rooms: [...rooms],
+    updated: new Date(),
+  };
+}
 
 export function seedRoomOverview(raw: unknown) {
   if (!raw || typeof raw !== "object" || ROOM_SNAPSHOT_CACHE.has("")) return;
@@ -87,7 +172,12 @@ export function seedRoomOverview(raw: unknown) {
   ].filter(Boolean))];
   const messages: Message[] = [
     ...pending.map(q => ({ ...q, kind: "question", status: "open" })),
-    ...recent.map(d => ({ ...d, kind: "decision", status: "closed" })),
+    ...recent.map(d => ({
+      ...d,
+      kind: "decision",
+      status: "closed",
+      rejected_alternatives: normalizeStringArray(d.rejected_alternatives),
+    })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   ROOM_SNAPSHOT_CACHE.set("", {
     online_relays: relays,
@@ -124,11 +214,10 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   if (directActivity) {
     activity = directActivity;
   } else {
-    // Graceful parallel fallback when Go engine VPS has not yet rolled out /api/v1/war-room/activity
     const targetRooms = room ? [room] : [...discoveredRooms].slice(0, 3);
     const settled = await Promise.all(targetRooms.map(async (rName) => {
       try {
-        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 20, full: true });
+        const res = await callMcpTool<{ messages?: Array<Record<string, unknown>> }>("room_read", { room: rName, limit: 30, full: true });
         return (res.messages ?? []).map((m): Message => {
           const meta = (m.metadata && typeof m.metadata === "object" ? m.metadata : {}) as Record<string, unknown>;
           return {
@@ -147,6 +236,8 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
             model: meta.model ? String(meta.model) : undefined,
             reply_to_id: meta.reply_to_id ? String(meta.reply_to_id) : undefined,
             git_commit: meta.git_commit ? String(meta.git_commit) : undefined,
+            native_session_id: meta.native_session_id ? String(meta.native_session_id) : undefined,
+            rejected_alternatives: normalizeStringArray(meta.rejected_alternatives),
           };
         });
       } catch {
@@ -159,15 +250,19 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
         fetched.push({ ...q, kind: "question", status: "open" });
       }
       for (const d of overview.recent_decisions ?? []) {
-        fetched.push({ ...d, kind: "decision", status: "closed" });
+        fetched.push({
+          ...d,
+          kind: "decision",
+          status: "closed",
+          rejected_alternatives: normalizeStringArray(d.rejected_alternatives),
+        });
       }
     }
     fetched.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     activity = { rooms: [...discoveredRooms], messages: fetched, can_post: true };
   }
 
-  const rooms = new Set([...(activity.rooms ?? []), ...discoveredRooms]);
-  const snap: Snapshot = { ...overview, ...activity, room, rooms: [...rooms], updated: new Date() };
+  const snap = enrichSnapshot(room, overview, activity, discoveredRooms);
   ROOM_SNAPSHOT_CACHE.set(room, snap);
   return snap;
 }
@@ -225,10 +320,21 @@ export function useRoom(room: string) {
 
 export type Post = {
   kind: "dispatch" | "status" | "question" | "decision" | "handoff" | "review";
-  room: string; body: string; session?: string; session_title?: string; target_node?: string;
-  to_agent?: string; reply_to_id?: string; confirm_stale?: boolean;
-  native_session_id?: string; model?: string; auto_attach?: boolean; rejected_alternatives?: string[];
+  room: string;
+  body: string;
+  session?: string;
+  session_title?: string;
+  target_node?: string;
+  to_agent?: string;
+  reply_to_id?: string;
+  confirm_stale?: boolean;
+  native_session_id?: string;
+  model?: string;
+  auto_attach?: boolean;
+  git_commit?: string;
+  rejected_alternatives?: string[];
 };
+
 type Receipt = { message_id: string; warning?: string };
 type McpResponse = { error?: { message: string }; result?: { content: { text: string }[] } };
 
@@ -241,17 +347,21 @@ async function callMcpTool<T>(name: string, args: Record<string, unknown>): Prom
   return JSON.parse(reply.result?.content?.[0]?.text || "{}") as T;
 }
 
-/** 复用 MCP 黑板的 writer 鉴权、派单路由及多机防冲突校验。 */
+/** 复用 MCP 协作总线的 writer 鉴权、派单路由及多机防冲突校验。 */
 export async function postMessage(post: Post): Promise<Receipt> {
   const item = await callMcpTool<Receipt>("room_post", { ...post, from_agent: "human" });
   if (!item.message_id) throw new Error("Missing message receipt");
   return item;
 }
 
-/** 通过 MCP room_lease 申请、续期或释放文件/资源硬锁。 */
+/** 通过 MCP room_lease 申请、续期或释放文件锁。 */
 export async function leaseResource(input: {
-  room: string; resource_key: string; agent_name: string; action: "acquire" | "renew" | "release";
-  ttl_minutes?: number; note?: string;
+  room: string;
+  resource_key: string;
+  agent_name: string;
+  action: "acquire" | "renew" | "release";
+  ttl_minutes?: number;
+  note?: string;
 }) {
   return callMcpTool<Record<string, unknown>>("room_lease", input);
 }
@@ -271,6 +381,10 @@ export async function distillDecisionToMemory(room: string, body: string) {
 
 export function time(value: string, lang: string) {
   return new Date(value).toLocaleString(lang === "zh" ? "zh-CN" : "en-US", {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
   });
 }
