@@ -70,6 +70,37 @@ function parseRoundStartPrompt(raw: string): ParsedRoundStart {
   };
 }
 
+function normalizeLatexDelimiters(markdown: string): string {
+  if (!markdown || (!markdown.includes("\\[") && !markdown.includes("\\("))) {
+    return markdown;
+  }
+  const parts = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part
+        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `\n$$\n${inner.trim()}\n$$\n`)
+        .replace(/\\\(([^\n]+?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+    })
+    .join("");
+}
+
+function stripTruncatedMarker(markdown: string): { text: string; truncated: boolean } {
+  const truncated = /\.\.\.\[truncated\]\s*$/i.test(markdown);
+  if (!truncated) return { text: markdown, truncated: false };
+  return {
+    text: markdown.replace(/\s*\.\.\.\[truncated\]\s*$/i, "").trimEnd(),
+    truncated: true,
+  };
+}
+
+function formatCharCount(len: number, zh: boolean): string {
+  if (len >= 1000) {
+    return zh ? `${(len / 1000).toFixed(1)}k 字` : `${(len / 1000).toFixed(1)}k chars`;
+  }
+  return zh ? `${len} 字` : `${len} chars`;
+}
+
 function explainErrorText(raw: string, t: Translate): string {
   const low = (raw || "").toLowerCase();
   if (low.includes("qa_only_low_token")) {
@@ -223,6 +254,7 @@ export default function ExecutionCard({
 
   const [folded, setFolded] = useState(defaultFolded);
   const [promptExpanded, setPromptExpanded] = useState(false);
+  const [bodyExpanded, setBodyExpanded] = useState(false);
   const [showTechDetails, setShowTechDetails] = useState(false);
   const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [copiedBody, setCopiedBody] = useState(false);
@@ -368,7 +400,9 @@ export default function ExecutionCard({
 
   // Role A: User Prompt / Dispatch / Roundtable Topic Bubble (ChatGPT / Claude style)
   if (isPromptTurn) {
-    const promptBody = roundStart.isRoundStart ? roundStart.body : telemetry.cleanMarkdown;
+    const rawPromptBody = roundStart.isRoundStart ? roundStart.body : telemetry.cleanMarkdown;
+    const { text: strippedPrompt, truncated: promptTruncated } = stripTruncatedMarker(rawPromptBody);
+    const promptBody = normalizeLatexDelimiters(strippedPrompt);
     const isLongPrompt = promptBody.length > 360 || promptBody.split(/\r?\n/).length > 7;
     const headerTitle = roundStart.isRoundStart
       ? `${t("圆桌议题", "Topic")}${roundStart.roundLabel ? ` · ${roundStart.roundLabel}` : ""}${roundStart.title ? `：${roundStart.title}` : ""}`
@@ -396,6 +430,11 @@ export default function ExecutionCard({
               <Markdown>{promptBody || roundStart.title || telemetry.cleanMarkdown}</Markdown>
             </Suspense>
           </div>
+          {promptTruncated && (
+            <div className="rm-truncated-note">
+              {t("议题摘要已由后端截断，完整记录可在「详情」查看 CLI 命令。", "Summary truncated by server; check Details for CLI log.")}
+            </div>
+          )}
 
           {liveStream && <LiveStreamPanel stream={liveStream} t={t} />}
 
@@ -496,6 +535,13 @@ export default function ExecutionCard({
   }
 
   // Role B: Borderless Editorial AI Answer (Claude.ai / ChatGPT Clean Reading Flow)
+  const { text: strippedBody, truncated: isTruncatedByBackend } = stripTruncatedMarker(telemetry.cleanMarkdown);
+  const displayMarkdown = normalizeLatexDelimiters(strippedBody);
+  const isLongBody =
+    !liveStream &&
+    (displayMarkdown.length > 520 || displayMarkdown.split(/\r?\n/).length > 10);
+  const zh = lang === "zh";
+
   return (
     <article className="rm-turn-ai" data-msg-id={message.id}>
       <header className="rm-ai-head">
@@ -514,8 +560,17 @@ export default function ExecutionCard({
           {message.kind === "question" && message.status === "open" && (
             <span className="rm-side-badge is-warn">{t("待拍板", "Choice")}</span>
           )}
+          {message.kind === "question" && message.status !== "open" && (
+            <span className="rm-side-badge is-qa">{t("开题/议题", "Proposal")}</span>
+          )}
           {message.kind === "decision" && (
             <span className="rm-side-badge is-ok">{t("已决策", "Decided")}</span>
+          )}
+          {telemetry.diff && (
+            <span className="rm-side-diff">
+              <b className="is-add">+{telemetry.diff.insertions}</b>
+              <b className="is-del">-{telemetry.diff.deletions}</b>
+            </span>
           )}
         </button>
 
@@ -536,11 +591,36 @@ export default function ExecutionCard({
         )}
       </header>
 
-      <div className="markdown-body rm-clean-prose">
+      <div
+        className={
+          isLongBody && !bodyExpanded
+            ? "markdown-body rm-clean-prose rm-prose-clamped"
+            : "markdown-body rm-clean-prose"
+        }
+      >
         <Suspense fallback={<p className="st-muted">{telemetry.plainPreview}</p>}>
-          <Markdown>{telemetry.cleanMarkdown}</Markdown>
+          <Markdown>{displayMarkdown}</Markdown>
         </Suspense>
       </div>
+
+      {isLongBody && (
+        <button
+          type="button"
+          className="rm-expand-body-btn"
+          onClick={() => setBodyExpanded(v => !v)}
+          aria-expanded={bodyExpanded}
+        >
+          {bodyExpanded
+            ? t("收起正文 ▴", "Collapse ▴")
+            : t(`展开全文（${formatCharCount(displayMarkdown.length, zh)}）▾`, `Show full (${formatCharCount(displayMarkdown.length, zh)}) ▾`)}
+        </button>
+      )}
+
+      {isTruncatedByBackend && (
+        <div className="rm-truncated-note">
+          {t("后端列表已截断超长正文，完整输出可在「详情」复制本地 CLI 会话命令查看。", "Long output truncated by API; open Details for the local CLI session command.")}
+        </div>
+      )}
 
       {liveStream && <LiveStreamPanel stream={liveStream} t={t} />}
 
