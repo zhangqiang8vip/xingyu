@@ -384,6 +384,33 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       }, allowedWidths);
     }
 
+    if (url.pathname === "/login" && (request.method === "GET" || request.method === "HEAD")) {
+      const next = new URLSearchParams();
+      const rawMode = url.searchParams.get("mode") ?? "";
+      const mode = ["login", "register", "forgot-password", "reset-password"].includes(rawMode) ? rawMode : "login";
+      next.set("mode", mode);
+      const returnTo = url.searchParams.get("return_to") ?? "";
+      if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/login")) {
+        next.set("return_to", returnTo);
+      }
+      const token = url.searchParams.get("token");
+      if (token) next.set("token", token);
+      return addSecurityHeaders(
+        new Response(null, {
+          status: 307,
+          headers: {
+            Location: `${url.origin}/studio?${next.toString()}`,
+            "Cache-Control": "no-store",
+          },
+        }),
+        url,
+        false,
+        null,
+        false,
+        false,
+      );
+    }
+
     // Fast-path 2: Go-mode public HTML edge cache for /, /saas, /blog/* (skips D1 ensureDatabase & revision query!)
     const htmlDocument = isHtmlDocumentRequest(request);
     const goPublicHtmlCacheable =

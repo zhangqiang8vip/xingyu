@@ -53,6 +53,9 @@ func (r *Router) registerParityRoutes() {
 		if strings.TrimSpace(in.ClientName) == "" {
 			in.ClientName = "MCP Client"
 		}
+		if in.RedirectURIs == nil {
+			in.RedirectURIs = []string{}
+		}
 		var tenantID uuid.UUID
 		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
 			domain.WriteError(w, "", err)
