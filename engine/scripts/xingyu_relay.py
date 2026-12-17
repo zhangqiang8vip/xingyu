@@ -512,7 +512,7 @@ def build_official_cli_cmd(
             if fork_session:
                 cmd += ["--fork-session"]
         if safe:
-            cmd += ["--permission-mode", "plan", "--always-approve"]
+            cmd += ["--permission-mode", "plan", "--always-approve", "--disallowed-tools", "use_tool,ask_user_question"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions", "--always-approve"]
         cmd += ["--single", prompt, "--output-format", "streaming-messages-json" if stream else "json"]
@@ -669,7 +669,18 @@ def extract_cli_json_error(stdout: str) -> str:
         return ""
     for obj in objects:
         if obj.get("is_error") is True:
-            err_msg = obj.get("result") if isinstance(obj.get("result"), str) else obj.get("error")
+            err_msg = (
+                obj.get("result")
+                if isinstance(obj.get("result"), str) and obj.get("result").strip()
+                else obj.get("error")
+            )
+            if not err_msg and isinstance(obj.get("errors"), list):
+                err_msg = "; ".join(str(x).strip() for x in obj["errors"] if str(x).strip())
+            if not err_msg:
+                sub = str(obj.get("subtype") or "").strip()
+                stop_r = str(obj.get("stop_reason") or "").strip()
+                if sub or stop_r:
+                    err_msg = f"{sub} (stop_reason={stop_r})" if (sub and stop_r) else (sub or f"stop_reason={stop_r}")
             return str(err_msg or "cli returned is_error=true").strip()
         nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
         candidates = [obj, nested_res] if nested_res else [obj]
@@ -1036,12 +1047,14 @@ def invoke_native_agent(
                 "elapsed_s": round(time.time() - started, 1),
             }
         cli_err = extract_cli_json_error(stdout_txt or "")
-        if proc.returncode != 0 and not cli_err and (stderr_txt or "").strip():
+        clean_terminal = xy_stream.has_clean_terminal_result(stdout_txt or "")
+        proc_ok = proc.returncode == 0 or clean_terminal
+        if not proc_ok and not cli_err and (stderr_txt or "").strip():
             cli_err = extract_cli_json_error(stderr_txt or "")
         text, new_sid = parse_cli_json_output(stdout_txt or "")
         if cli_err:
             text = ""
-        if agent.strip().lower() == "claude-us" and not new_sid and proc.returncode == 0 and not cli_err and bool(text):
+        if agent.strip().lower() == "claude-us" and not new_sid and proc_ok and not cli_err and bool(text):
             new_sid = prev_sid if (prev_sid and not fork_session) else f"x99-{sanitize_slug(room)}-{sanitize_slug(session_name)}-{int(started)}"
         final_sid = new_sid or prev_sid
         if final_sid:
@@ -1056,11 +1069,11 @@ def invoke_native_agent(
                 unified_title=unified_title,
                 cwd=str(cwd),
             )
-            if proc.returncode == 0 and not cli_err and rewind_note:
+            if proc_ok and not cli_err and rewind_note:
                 xy_rewind.clear_rewind_context_note(room, session_name, agent)
         turn_wm = xy_rewind.get_session_turn_watermark(agent, final_sid) if final_sid else 0
         res_dict = {
-            "ok": proc.returncode == 0 and not cli_err and bool(text),
+            "ok": proc_ok and not cli_err and bool(text),
             "agent": agent,
             "model": display_model,
             "effort": clean_effort,
@@ -1077,16 +1090,65 @@ def invoke_native_agent(
         if cli_err:
             res_dict["error"] = cli_err
         return res_dict
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         if proc is not None:
             xy_rewind._kill_proc_tree(proc)
             try:
                 proc.communicate(timeout=3)
             except Exception:
                 pass
-        return {
+        p_out = str(getattr(exc, "partial_stdout", "") or "")
+        p_err = str(getattr(exc, "partial_stderr", "") or "")
+        snap = getattr(exc, "snapshot", None) or {}
+        reason = str(getattr(exc, "reason", "") or "timeout")
+        # 若超时前其实已经收齐完整终包结果且无错误，直接收口返回成功不丢答案
+        if p_out and xy_stream.has_clean_terminal_result(p_out) and not extract_cli_json_error(p_out):
+            rec_text, rec_sid = parse_cli_json_output(p_out)
+            if rec_text:
+                final_sid = rec_sid or prev_sid
+                if final_sid:
+                    xy_sess.save_session_entry(
+                        skey,
+                        final_sid,
+                        room=room,
+                        session_name=session_name,
+                        agent=agent,
+                        unified_title=unified_title,
+                        cwd=str(cwd),
+                    )
+                return {
+                    "ok": True,
+                    "recovered_from_post_result": True,
+                    "agent": agent,
+                    "model": display_model,
+                    "effort": clean_effort,
+                    "session": session_name,
+                    "session_id": final_sid,
+                    "unified_title": unified_title,
+                    "session_resolution": resolved.get("resolution", ""),
+                    "exit_code": proc.returncode if proc is not None else 0,
+                    "text": rec_text,
+                    "stderr_tail": p_err[-1200:],
+                    "elapsed_s": round(time.time() - started, 1),
+                }
+        last_action = str(snap.get("last_action") or snap.get("current_action") or "").strip()
+        files_touched = snap.get("files_touched") or []
+        out_tail = str(snap.get("output_tail") or "").strip()
+        summary_parts: list[str] = []
+        if last_action:
+            summary_parts.append(f"last_action={last_action}")
+        if files_touched:
+            summary_parts.append(f"files={','.join(str(x) for x in files_touched[:8])}")
+        if out_tail:
+            summary_parts.append(f"partial_output:\n{out_tail[-600:]}")
+        partial_summary = " | ".join(summary_parts[:2]) + (f"\n{summary_parts[2]}" if len(summary_parts) > 2 else "")
+        err_desc = f"{reason} after {round(time.time() - started, 1)}s"
+        if partial_summary:
+            err_desc = f"{err_desc}\n[保留中断现场]\n{partial_summary}"
+        out_timeout: dict[str, Any] = {
             "ok": False,
             "aborted": xy_rewind.is_task_aborted(task_id),
+            "timeout_reason": reason,
             "agent": agent,
             "model": display_model,
             "effort": clean_effort,
@@ -1094,9 +1156,14 @@ def invoke_native_agent(
             "session_id": prev_sid,
             "unified_title": unified_title,
             "session_resolution": resolved.get("resolution", ""),
-            "error": f"timeout after {timeout_sec + 30}s",
+            "error": err_desc,
             "elapsed_s": round(time.time() - started, 1),
         }
+        if partial_summary:
+            out_timeout["partial_summary"] = partial_summary
+        if files_touched:
+            out_timeout["files_touched"] = list(files_touched)
+        return out_timeout
     finally:
         xy_rewind.unregister_active_proc(task_id)
 
@@ -1314,7 +1381,7 @@ def main() -> int:
     p.add_argument("--safe", action="store_true", help="Use read-only/sandbox/plan CLI flags")
     p.add_argument("--workers", type=int, default=3, help="Max concurrent native CLI workers")
     p.add_argument("--interval", type=float, default=3.0, help="Polling interval in seconds")
-    p.add_argument("--timeout", type=int, default=150, help="Per-task CLI timeout in seconds")
+    p.add_argument("--timeout", type=int, default=420, help="Per-task CLI idle timeout in seconds (extends automatically while streaming output)")
     p.add_argument("--once", action="store_true", help="Poll once, wait for claimed tasks, then exit")
     args = p.parse_args()
 

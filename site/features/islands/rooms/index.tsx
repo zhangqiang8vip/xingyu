@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { useRegisterAskContext } from "../global-ask/context-bus";
 import { studioUrl, type StudioProps } from "../studio-kit";
@@ -29,6 +29,44 @@ import {
 import RewindDialog, { type RewindDialogTarget } from "./rewind-dialog";
 import Topology from "./topology";
 import "./rooms.css";
+
+function findLiveStreamForMsg(msg: Message, streams?: LiveAgentStream[]): LiveAgentStream | undefined {
+  if (!streams?.length || msg.retracted) return undefined;
+  if (msg.kind !== "handoff" && msg.kind !== "dispatch" && msg.kind !== "status") return undefined;
+  if (msg.status === "done") return undefined;
+  const msgRoom = msg.room.toLowerCase();
+  const msgTo = (msg.to_agent || "").toLowerCase();
+  const msgFrom = (msg.from_agent || "").toLowerCase();
+  const msgSess = (msg.session || "").toLowerCase();
+  return streams.find(st => {
+    if (st.room.toLowerCase() !== msgRoom) return false;
+    if (st.reply_to_id && st.reply_to_id === msg.id) return true;
+    const ag = st.agent.toLowerCase();
+    if (msgTo !== ag && msgFrom !== ag) return false;
+    return !msgSess || msgSess === (st.session || "default").toLowerCase();
+  });
+}
+
+function isRedundantHandoff(msg: Message, all: Message[], streams?: LiveAgentStream[]): boolean {
+  if (msg.kind !== "handoff" || msg.retracted) return false;
+  if (findLiveStreamForMsg(msg, streams)) return false;
+  if (msg.status === "done") return true;
+  const target = (msg.to_agent || "").toLowerCase();
+  if (!target) return false;
+  const mRoom = msg.room.toLowerCase();
+  const mSess = (msg.session || "").toLowerCase();
+  const mTs = Date.parse(msg.at);
+  return all.some(
+    other =>
+      !other.retracted &&
+      other.id !== msg.id &&
+      other.room.toLowerCase() === mRoom &&
+      (other.session || "").toLowerCase() === mSess &&
+      (other.from_agent || "").toLowerCase() === target &&
+      (other.kind === "result" || other.kind === "question" || other.kind === "decision") &&
+      Date.parse(other.at) >= mTs,
+  );
+}
 
 function LiveRooms({
   room,
@@ -70,8 +108,9 @@ export default function Rooms(props: StudioProps) {
   // Four-layer folding state: Top Graph, Left Mini-Rail, Right Inspector, Timeline/Lane Folding
   const [graphExpanded, setGraphExpanded] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [showRail, setShowRail] = useState(true);
+  const [showRail, setShowRail] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<"diff" | "locks" | "env">("diff");
+  const canvasRef = useRef<HTMLDivElement>(null);
   const [feedAllFolded, setFeedAllFolded] = useState(false);
   const [foldedLanes, setFoldedLanes] = useState<Record<string, boolean>>({});
   const [mobilePane, setMobilePane] = useState<"fleet" | "desk" | "rail">("desk");
@@ -662,23 +701,51 @@ export default function Rooms(props: StudioProps) {
     return data.pending_decisions[0];
   }, [activeOpenQuestion, data?.pending_decisions]);
 
-  function matchLiveStream(msg: Message): LiveAgentStream | undefined {
-    const streams = data?.live_streams;
-    if (!streams?.length || msg.retracted) return undefined;
-    if (msg.kind !== "handoff" && msg.kind !== "dispatch" && msg.kind !== "status") return undefined;
-    if (msg.status === "done") return undefined;
-    const msgRoom = msg.room.toLowerCase();
-    const msgTo = (msg.to_agent || "").toLowerCase();
-    const msgFrom = (msg.from_agent || "").toLowerCase();
-    const msgSess = (msg.session || "").toLowerCase();
-    return streams.find(st => {
-      if (st.room.toLowerCase() !== msgRoom) return false;
-      if (st.reply_to_id && st.reply_to_id === msg.id) return true;
-      const ag = st.agent.toLowerCase();
-      if (msgTo !== ag && msgFrom !== ag) return false;
-      return !msgSess || msgSess === (st.session || "default").toLowerCase();
-    });
-  }
+  const matchLiveStream = (msg: Message) => findLiveStreamForMsg(msg, data?.live_streams);
+
+  // Chronological conversation thread for Desk: includes topic/prompt context + target agent's turns (oldest -> newest)
+  const deskThreadMessages = useMemo(() => {
+    if (!data || !activeAgentName) return [];
+    const direct = data.messages.filter(
+      m =>
+        !m.retracted &&
+        !m.rewind_event &&
+        (m.from_agent?.toLowerCase() === activeAgentName ||
+          m.to_agent?.toLowerCase() === activeAgentName),
+    );
+    const sessions = new Set(
+      direct.map(m => `${m.room.toLowerCase()}::${(m.session || "").toLowerCase()}`),
+    );
+    const selectedIds = new Set<string>();
+    const combined: Message[] = [];
+    for (const m of data.messages) {
+      if (m.rewind_event) continue;
+      const isDirect =
+        m.from_agent?.toLowerCase() === activeAgentName ||
+        m.to_agent?.toLowerCase() === activeAgentName;
+      const sk = `${m.room.toLowerCase()}::${(m.session || "").toLowerCase()}`;
+      const fromLow = (m.from_agent || "").toLowerCase();
+      const isSessionContext =
+        !m.retracted &&
+        sessions.has(sk) &&
+        !m.to_agent &&
+        (fromLow === "orchestrator" || fromLow === "human" || m.kind === "status" || m.kind === "dispatch");
+      if (!isDirect && !isSessionContext) continue;
+      if (isRedundantHandoff(m, data.messages, data.live_streams)) continue;
+      if (!selectedIds.has(m.id)) {
+        selectedIds.add(m.id);
+        combined.push(m);
+      }
+    }
+    return combined.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }, [activeAgentName, data]);
+
+  // Smoothly auto-scroll the reading canvas to the latest turn when messages or streams update
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || (stage !== "desk" && stage !== "timeline")) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [activeAgentName, room, stage, deskThreadMessages.length, data?.messages.length, data?.live_streams?.length]);
 
   const gridClass = [
     "rm-panes",
@@ -810,11 +877,13 @@ export default function Rooms(props: StudioProps) {
                 <>
                   <div className="rm-desk-ident">
                     <strong>
-                      {stage === "timeline"
-                        ? t("全部协作动态", "All Activity")
-                        : stage === "lanes"
-                          ? t("并行会话泳道", "Session Swimlanes")
-                          : t("关键技术决策", "Decisions Archive")}
+                      {stage === "desk"
+                        ? t("当前对话", "Conversation")
+                        : stage === "timeline"
+                          ? t("全员对话", "All Turns")
+                          : stage === "lanes"
+                            ? t("并行会话泳道", "Session Swimlanes")
+                            : t("关键技术决策", "Decisions Archive")}
                     </strong>
                     {notice && (
                       <span className="rm-inline-toast" role="status">
@@ -862,49 +931,50 @@ export default function Rooms(props: StudioProps) {
             {failure && <p className="rm-inline-err" role="alert">{failure}</p>}
 
             {/* Center Clean Viewport Canvas */}
-            <div className="rm-canvas">
+            <div className="rm-canvas" ref={canvasRef}>
               {!data && !failure && (
                 <p className="st-muted">{t("正在同步多端协作流…", "Syncing workspace…")}</p>
               )}
 
-              {/* Mode 1 (Default): Single-Step Agent Desk */}
+              {/* Mode 1 (Default): Claude / ChatGPT Continuous Conversation Thread */}
               {data && stage === "desk" && (() => {
                 const deskLive = activeProfile?.liveStream;
-                const matchedOnStep = currentStepMsg ? matchLiveStream(currentStepMsg) : undefined;
-                if (currentStepMsg) {
+                const matchedOnThread = deskLive
+                  ? deskThreadMessages.some(m => matchLiveStream(m)?.agent === deskLive.agent)
+                  : false;
+                if (deskThreadMessages.length > 0 || deskLive) {
                   return (
-                    <>
-                      {deskLive && !matchedOnStep && (
+                    <div className="rm-thread">
+                      {deskThreadMessages.map((msg, idx) => (
+                        <ExecutionCard
+                          key={`${msg.id}:${msg.retracted ? "r" : "a"}`}
+                          message={msg}
+                          liveStream={matchLiveStream(msg)}
+                          variant="desk"
+                          hasLaterSteps={idx < deskThreadMessages.length - 1}
+                          lang={lang}
+                          t={t}
+                          canPost={data.can_post}
+                          onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
+                          onSaveMemory={saveDecisionToMemory}
+                          onRequestRewind={requestRewind}
+                          onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
+                          onReplySession={m => {
+                            const tele = parseRelayTelemetry(m.body);
+                            focusConsole({
+                              kind: "dispatch",
+                              room: m.room,
+                              session: m.session || tele.session || "",
+                              to_agent: activeAgentName,
+                            });
+                          }}
+                        />
+                      ))}
+                      {deskLive && !matchedOnThread && (
                         <LiveStreamPanel stream={deskLive} t={t} standalone />
                       )}
-                      <ExecutionCard
-                        key={`${currentStepMsg.id}:${effectiveStepIdx}`}
-                        message={currentStepMsg}
-                        liveStream={matchedOnStep}
-                        variant="desk"
-                        hasLaterSteps={effectiveStepIdx < agentSteps.length - 1}
-                        lang={lang}
-                        t={t}
-                        canPost={data.can_post}
-                        onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
-                        onSaveMemory={saveDecisionToMemory}
-                        onRequestRewind={requestRewind}
-                        onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
-                        onReplySession={m => {
-                          const tele = parseRelayTelemetry(m.body);
-                          focusConsole({
-                            kind: "dispatch",
-                            room: m.room,
-                            session: m.session || tele.session || "",
-                            to_agent: activeAgentName,
-                          });
-                        }}
-                      />
-                    </>
+                    </div>
                   );
-                }
-                if (deskLive) {
-                  return <LiveStreamPanel stream={deskLive} t={t} standalone />;
                 }
                 return (
                   <div className="rm-standby-desk">
@@ -922,15 +992,16 @@ export default function Rooms(props: StudioProps) {
                 );
               })()}
 
-              {/* Mode 2: Compact Foldable Timeline */}
+              {/* Mode 2: Chronological All-Participants Conversation Thread */}
               {data && stage === "timeline" && (() => {
-                // 把连续同一 retract_batch_id 的已撤回消息合并为一行“已回退 N 步 · 撤销回退”印章
+                const ordered = [...data.messages].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
                 const timelineNodes: Array<
                   | { type: "msg"; msg: Message; idx: number }
                   | { type: "batch"; batchId: string; room: string; mode?: string; count: number; items: Message[] }
                 > = [];
-                data.messages.forEach((msg, idx) => {
+                ordered.forEach((msg, idx) => {
                   if (msg.rewind_event) return;
+                  if (isRedundantHandoff(msg, ordered, data.live_streams)) return;
                   if (msg.retracted && msg.retract_batch_id) {
                     const last = timelineNodes[timelineNodes.length - 1];
                     if (last && last.type === "batch" && last.batchId === msg.retract_batch_id) {
@@ -950,8 +1021,14 @@ export default function Rooms(props: StudioProps) {
                     timelineNodes.push({ type: "msg", msg, idx });
                   }
                 });
+                const unmatchedStreams = (data.live_streams ?? []).filter(
+                  st => !ordered.some(m => {
+                    const matched = matchLiveStream(m);
+                    return matched && matched.agent === st.agent && (matched.session || "default") === (st.session || "default");
+                  }),
+                );
                 return (
-                  <div className="rm-feed">
+                  <div className="rm-thread">
                     {timelineNodes.map(node =>
                       node.type === "batch" ? (
                         <div className="rm-stamp is-retracted" key={`batch:${node.batchId}`}>
@@ -980,8 +1057,8 @@ export default function Rooms(props: StudioProps) {
                           message={node.msg}
                           liveStream={matchLiveStream(node.msg)}
                           variant="feed"
-                          defaultFolded={matchLiveStream(node.msg) ? false : (feedAllFolded || node.idx >= 2)}
-                          hasLaterSteps={node.idx > 0}
+                          defaultFolded={matchLiveStream(node.msg) ? false : feedAllFolded}
+                          hasLaterSteps={node.idx < ordered.length - 1}
                           lang={lang}
                           t={t}
                           canPost={data.can_post}
@@ -998,12 +1075,20 @@ export default function Rooms(props: StudioProps) {
                               kind: "dispatch",
                               room: m.room,
                               session: m.session || tele.session || "",
-                              to_agent: m.from_agent !== "human" ? m.from_agent : m.to_agent || "",
+                              to_agent: m.from_agent !== "human" && m.from_agent !== "orchestrator" ? m.from_agent : m.to_agent || "",
                             });
                           }}
                         />
                       ),
                     )}
+                    {unmatchedStreams.map(st => (
+                      <LiveStreamPanel
+                        key={`${st.room}:${st.session}:${st.agent}`}
+                        stream={st}
+                        t={t}
+                        standalone
+                      />
+                    ))}
                   </div>
                 );
               })()}
@@ -1147,7 +1232,11 @@ export default function Rooms(props: StudioProps) {
                         key={step.id}
                         type="button"
                         className={`rm-scrub-node${active ? " is-active" : ""}${isOpenQ ? " is-warn" : ""}`}
-                        onClick={() => setStepCursor(idx)}
+                        onClick={() => {
+                          setStepCursor(idx);
+                          const target = canvasRef.current?.querySelector(`[data-msg-id="${step.id}"]`);
+                          target?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }}
                         title={tele.headline || tele.plainPreview.slice(0, 60)}
                       >
                         <i />

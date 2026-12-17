@@ -196,7 +196,7 @@ def run_bounded_pipeline(
     auto_curate: bool = False,
     curator_agent: str = "codex",
     node_id: str = "",
-    timeout_sec: int = 180,
+    timeout_sec: int = 300,
     # Injectable hooks for deterministic unit testing
     invoke_author_fn: Callable[..., dict[str, Any]] | None = None,
     review_fn: Callable[..., dict[str, Any]] | None = None,
@@ -419,7 +419,7 @@ def run_parallel_workstreams(
     curator_agent: str = "codex",
     node_id: str = "",
     default_models: dict[str, str] | None = None,
-    timeout_sec: int = 240,
+    timeout_sec: int = 480,
     # Injectable hooks for deterministic unit testing
     invoke_stream_fn: Callable[[dict[str, Any], Path, str], dict[str, Any]] | None = None,
     merge_fn: Callable[..., dict[str, Any]] = xy_mg.squash_merge_branch,
@@ -691,6 +691,15 @@ def build_roundtable_prompt(
         if clean_prior
         else ""
     )
+    tool_contract = (
+        f"3. Prioritize local read-only file/search tools and web search whenever verification or prior context helps; "
+        f"do NOT call MCP `use_tool` or `room_post` (the orchestrator already posts kickoff and your final answer), "
+        f"do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
+        if agent_name.strip().lower() == "grok"
+        else f"3. Prioritize using available read-only tools, XINGYU MCP (e.g. context_pack / knowledge_search / room_read), "
+        f"and web search whenever verification or prior context helps; do NOT call `room_post` (the orchestrator already "
+        f"posts kickoff and your final answer), do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
+    )
     return (
         f"[XINGYU MULTI-AGENT ROUNDTABLE — READ-ONLY | Room: {room} | {round_label}]\n"
         f"Your seat: @{participant['sender']} (CLI={participant['agent']}, model={participant['display_model']})\n"
@@ -700,7 +709,7 @@ def build_roundtable_prompt(
         f"[OUTPUT CONTRACT]\n"
         f"1. Start with a concise `{summary_heading}` (1-3 bullets stating your core position or algorithm/design choice).\n"
         f"2. Provide concrete reasoning, edge cases, complexity/trade-off proof, and counterexamples.\n"
-        f"3. Prioritize using available read-only tools, XINGYU MCP (e.g. context_pack / knowledge_search / room_read), and web search whenever verification or prior context helps; do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
+        f"{tool_contract}"
     )
 
 
@@ -716,7 +725,7 @@ def run_roundtable_discussion(
     session_title: str = "",
     round_label: str = "Round 1",
     prior_context: str = "",
-    timeout_sec: int = 180,
+    timeout_sec: int = 300,
     max_post_chars: int = 3600,
     default_models: dict[str, str] | None = None,
     ensure_spaces: bool = True,

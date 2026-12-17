@@ -226,6 +226,102 @@ class TestXingyuStream(unittest.TestCase):
             self.assertEqual(hb_calls[0][1]["status"], "online")
             self.assertEqual(hb_calls[-1][1]["status"], "offline")
 
+    def test_event_driven_activity_extends_idle_and_post_result_early_return(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            snap_dir = Path(td) / "live"
+
+            # A. 活跃续期：总耗时 (~1.0s) > idle_timeout_sec (0.55s)，因持续有流式行输出而顺利跑完不被误杀
+            active_script = (
+                "import json, time\n"
+                "for i in range(5):\n"
+                "    print(json.dumps({'event':'step_update','step_update':{'step_type':'tool','state':'ACTIVE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':f'step-{i}'}}}}), flush=True)\n"
+                "    time.sleep(0.18)\n"
+                "print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'EXTENDED_OK'}}), flush=True)\n"
+            )
+            p1 = subprocess.Popen(
+                [sys.executable, "-c", active_script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            out1, _ = xs.run_streaming_subprocess(
+                p1,
+                agent="agy",
+                room="demo",
+                session_name="active",
+                idle_timeout_sec=0.55,
+                hard_timeout_sec=4.0,
+                emit_terminal=False,
+                snapshots_dir=snap_dir,
+            )
+            self.assertEqual(xr.parse_cli_json_output(out1)[0], "EXTENDED_OK")
+
+            # B. 静默假死：首行后无任何新输出，应按 idle_timeout_sec 精准中断并保留现场快照
+            stuck_script = (
+                "import json, time\n"
+                "print(json.dumps({'event':'step_update','step_update':{'step_type':'tool','state':'ACTIVE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':'hang-cmd'}}}}), flush=True)\n"
+                "time.sleep(10)\n"
+            )
+            p2 = subprocess.Popen(
+                [sys.executable, "-c", stuck_script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            try:
+                with self.assertRaises(xs.StreamTimeoutError) as ctx:
+                    xs.run_streaming_subprocess(
+                        p2,
+                        agent="agy",
+                        room="demo",
+                        session_name="stuck",
+                        idle_timeout_sec=0.45,
+                        hard_timeout_sec=4.0,
+                        emit_terminal=False,
+                        snapshots_dir=snap_dir,
+                    )
+                self.assertEqual(ctx.exception.reason, "idle_timeout")
+                self.assertIn("hang-cmd", ctx.exception.partial_stdout)
+                self.assertIn("hang-cmd", ctx.exception.snapshot.get("last_action", ""))
+            finally:
+                p2.kill()
+                p2.wait(timeout=2)
+
+            # C. 终包即时收口：已收到 result 终包但子进程残留句柄挂起，应在 post_result_grace_sec 后直接收口返回
+            lingering_script = (
+                "import json, time\n"
+                "print(json.dumps({'type':'result','is_error':False,'result':'EARLY_DONE_OK'}), flush=True)\n"
+                "time.sleep(20)\n"
+            )
+            p3 = subprocess.Popen(
+                [sys.executable, "-c", lingering_script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            t0 = time.monotonic()
+            out3, _ = xs.run_streaming_subprocess(
+                p3,
+                agent="grok",
+                room="demo",
+                session_name="early",
+                idle_timeout_sec=5.0,
+                hard_timeout_sec=10.0,
+                post_result_grace_sec=0.30,
+                emit_terminal=False,
+                snapshots_dir=snap_dir,
+            )
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 3.0)
+            self.assertTrue(xs.has_clean_terminal_result(out3))
+            self.assertEqual(xr.parse_cli_json_output(out3)[0], "EARLY_DONE_OK")
+
 
 if __name__ == "__main__":
     unittest.main()

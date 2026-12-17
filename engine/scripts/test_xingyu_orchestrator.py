@@ -377,6 +377,8 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
             self.assertIn("--permission-mode", grok_safe)
             self.assertEqual(grok_safe[grok_safe.index("--permission-mode") + 1], "plan")
             self.assertIn("--always-approve", grok_safe)
+            self.assertIn("--disallowed-tools", grok_safe)
+            self.assertEqual(grok_safe[grok_safe.index("--disallowed-tools") + 1], "use_tool,ask_user_question")
             self.assertNotIn("--tools", grok_safe)
             self.assertNotIn("--disable-web-search", grok_safe)
 
@@ -399,6 +401,11 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         ok_json = '{"status":"SUCCESS","response":"结论完成","denied_actions":[{"action":"mcp","display_name":"McpTool"}]}'
         self.assertEqual(xy_relay.extract_cli_json_error(ok_json), "")
 
+        grok_cancel = '{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":"cancelled"}'
+        err_detail = xy_relay.extract_cli_json_error(grok_cancel)
+        self.assertIn("error_during_execution", err_detail)
+        self.assertIn("cancelled", err_detail)
+
         prompt = xy_orch.build_roundtable_prompt(
             room="cf-2291a",
             topic="test topic",
@@ -408,7 +415,17 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         )
         self.assertIn("Prioritize using available read-only tools, XINGYU MCP", prompt)
         self.assertIn("web search", prompt)
+        self.assertIn("do NOT call `room_post`", prompt)
         self.assertIn("do NOT modify repository files", prompt)
+
+        grok_prompt = xy_orch.build_roundtable_prompt(
+            room="cf-2291a",
+            topic="test topic",
+            round_label="Round 1",
+            participant={"sender": "grok", "agent": "grok", "display_model": "grok-4.7@high"},
+            roster_summary="@grok (grok-4.7@high)",
+        )
+        self.assertIn("do NOT call MCP `use_tool`", grok_prompt)
 
     def test_claude_us_command_builder_zh_toggle_and_stdin(self) -> None:
         from unittest import mock

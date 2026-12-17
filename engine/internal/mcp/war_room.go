@@ -259,12 +259,11 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND kind = 'question' AND status = 'open'`, rid)
 			}
 		}
-		err = tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id)
 			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10)
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID).Scan(&msgID, &createdAt)
-		if err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
