@@ -519,9 +519,8 @@ export function buildAgentFleet(
       liveSessionFromNode?.title ||
       latestAnyParsed?.headline;
 
-    const latestHealthyParsed = authoredMsgs
-      .map(m => parseRelayTelemetry(m.body))
-      .find(p => p.ok !== false);
+    const latestHealthyMsg = authoredMsgs.find(m => parseRelayTelemetry(m.body).ok !== false);
+    const latestHealthyParsed = latestHealthyMsg ? parseRelayTelemetry(latestHealthyMsg.body) : undefined;
 
     let currentHeadline: string;
     if (openQuestion) {
@@ -542,8 +541,15 @@ export function buildAgentFleet(
       currentHeadline = `${zh ? "接入异常：" : "Degraded: "}${degradedDevice?.runtime?.reason || (zh ? "本地探活失败" : "probe failed")}`;
     } else if (qaOnly && (!latestHealthyParsed || latestParsed?.ok === false)) {
       currentHeadline = zh ? "在线待命 · 仅问答模式" : "Online · Q&A only";
-    } else if (latestHealthyParsed) {
-      currentHeadline = latestHealthyParsed.headline || latestHealthyParsed.plainPreview.slice(0, 56);
+    } else if (latestHealthyParsed && latestHealthyMsg) {
+      const actionPrefix =
+        latestHealthyMsg.kind === "decision"
+          ? zh ? "决策：" : "Decided: "
+          : latestHealthyMsg.kind === "question"
+            ? zh ? "开题：" : "Proposed: "
+            : zh ? "回复：" : "Reply: ";
+      const snippet = latestHealthyParsed.headline || latestHealthyParsed.plainPreview.slice(0, 50);
+      currentHeadline = snippet ? `${actionPrefix}${snippet}` : actionPrefix;
     } else if (liveSessionFromNode?.title) {
       currentHeadline = liveSessionFromNode.title;
     } else {

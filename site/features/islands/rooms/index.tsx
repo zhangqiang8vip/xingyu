@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Icon } from "../icons";
 import { useRegisterAskContext } from "../global-ask/context-bus";
 import { studioUrl, type StudioProps } from "../studio-kit";
 import { AgentIcon } from "./agent-icons";
@@ -7,6 +6,7 @@ import {
   distillDecisionToMemory,
   leaseResource,
   rewindRoom,
+  time,
   useRoom,
   type Lease,
   type LiveAgentStream,
@@ -99,7 +99,7 @@ export default function Rooms(props: StudioProps) {
   const zh = lang === "zh";
 
   const [room, setRoom] = useState("");
-  const [stage, setStage] = useState<"desk" | "timeline" | "lanes" | "decisions">("desk");
+  const [stage, setStage] = useState<"desk" | "timeline" | "lanes" | "decisions">("timeline");
   const [selectedAgent, setSelectedAgent] = useState("");
   const [selectedNode, setSelectedNode] = useState("");
   const [stepCursorState, setStepCursorState] = useState<{ agent: string; value: number }>({ agent: "", value: -1 });
@@ -113,7 +113,13 @@ export default function Rooms(props: StudioProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [feedAllFolded, setFeedAllFolded] = useState(false);
   const [foldedLanes, setFoldedLanes] = useState<Record<string, boolean>>({});
-  const [mobilePane, setMobilePane] = useState<"fleet" | "desk" | "rail">("desk");
+
+  useEffect(() => {
+    document.body.dataset.xingyuRooms = "true";
+    return () => {
+      delete document.body.dataset.xingyuRooms;
+    };
+  }, []);
 
   const [consoleTarget, setConsoleTarget] = useState<ConsoleTarget>();
   const [copiedCmd, setCopiedCmd] = useState("");
@@ -712,6 +718,7 @@ export default function Rooms(props: StudioProps) {
   const activeOpenQuestion = useMemo(() => {
     if (!data) return undefined;
     if (stage === "desk" && activeProfile?.openQuestion) return activeProfile.openQuestion;
+    if (stage === "timeline" && data.pending_decisions.length > 0) return data.pending_decisions[0];
     return undefined;
   }, [activeProfile, data, stage]);
 
@@ -770,8 +777,7 @@ export default function Rooms(props: StudioProps) {
   const gridClass = [
     "rm-panes",
     leftCollapsed ? "is-left-mini" : "",
-    !showRail ? "is-no-rail" : "",
-    `is-mobile-${mobilePane}`,
+    !showRail ? "is-no-rail" : "is-mobile-rail-open",
   ]
     .filter(Boolean)
     .join(" ");
@@ -780,22 +786,9 @@ export default function Rooms(props: StudioProps) {
     <div className="rm-single-screen">
       {!demo && <LiveRooms room={room} onData={setLiveState} />}
 
-      {/* Mobile / Tablet Compact Single-Screen Switcher (hidden on desktop) */}
-      <div className="rm-mobile-tabs" role="tablist">
-        <button type="button" aria-selected={mobilePane === "fleet"} onClick={() => setMobilePane("fleet")}>
-          {t("多端编队", "Fleet")} ({data?.online_relays.length ?? 0})
-        </button>
-        <button type="button" aria-selected={mobilePane === "desk"} onClick={() => setMobilePane("desk")}>
-          {t("主工位", "Desk")}
-        </button>
-        <button type="button" aria-selected={mobilePane === "rail"} onClick={() => setMobilePane("rail")}>
-          {t("检视栏", "Inspect")}
-        </button>
-      </div>
-
       {/* Unified 100vh Single-Screen App Frame (Zero Outer Scroll!) */}
       <div className="rm-shell">
-        {/* Row 1: Collapsible 4-Endpoint Live Flow Orchestration Bar */}
+        {/* Row 1: Collapsible Multi-Endpoint Live Flow Orchestration Bar */}
         {data && (
           <FlowGraph
             data={data}
@@ -803,6 +796,8 @@ export default function Rooms(props: StudioProps) {
             room={room}
             rooms={rooms}
             selectedAgent={activeAgentName}
+            stage={stage}
+            decisionCount={data.pending_decisions.length + data.recent_decisions.length}
             expanded={graphExpanded}
             leftCollapsed={leftCollapsed}
             rightCollapsed={!showRail}
@@ -813,13 +808,13 @@ export default function Rooms(props: StudioProps) {
               setRoom(r);
               setStepCursor(-1);
             }}
+            onSelectStage={s => setStage(s)}
             onToggleExpand={() => setGraphExpanded(v => !v)}
             onToggleLeft={() => setLeftCollapsed(v => !v)}
             onToggleRight={() => setShowRail(v => !v)}
             onSelectAgent={ag => {
               setSelectedAgent(ag);
               setStage("desk");
-              setMobilePane("desk");
             }}
             onRefresh={refresh}
           />
@@ -843,88 +838,150 @@ export default function Rooms(props: StudioProps) {
                 setSelectedAgent(ag);
                 setSelectedNode(nodeId || "");
                 setStage("desk");
-                setMobilePane("desk");
               }}
-              onSelectStage={s => {
-                setStage(s);
-                setMobilePane("desk");
-              }}
+              onSelectStage={s => setStage(s)}
               onToggleCollapse={() => setLeftCollapsed(v => !v)}
             />
           )}
 
-          {/* Pane 2: Devin / Codex Single-Screen Agent Desk */}
+          {/* Pane 2: Multi-Agent Collaboration Desk */}
           <main className="rm-desk">
-            {/* Slim 40px Context Header */}
-            <div className="rm-desk-top">
-              {stage === "desk" && activeProfile ? (
-                <>
-                  <div className="rm-desk-ident">
-                    <AgentIcon name={activeProfile.agent} size={15} />
-                    <strong>@{activeProfile.agent}</strong>
-                    <span className="rm-tele-line">
-                      {[
-                        selectedNode || activeProfile.primaryNode,
-                        activeProfile.latestBranch,
-                        activeProfile.latestModel,
-                        activeProfile.latestDuration,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </div>
-                  <div className="rm-desk-tools">
-                    {notice && (
-                      <span className="rm-inline-toast" role="status">
-                        {notice}
+            {/* Compact Real-Time Agent Status & Focus Pill Strip (Always visible, including 668px half-screen) */}
+            {data && (
+              <div className="rm-member-strip" role="navigation" aria-label={t("成员实时状态与筛选", "Member live status & filter")}>
+                <button
+                  type="button"
+                  className={stage === "timeline" ? "rm-member-chip is-active" : "rm-member-chip"}
+                  onClick={() => setStage("timeline")}
+                >
+                  <span>{t("全员协作", "All")}</span>
+                  <small>{data.messages.length}</small>
+                </button>
+                {fleet.map(p => {
+                  const focused = stage === "desk" && activeAgentName === p.agent;
+                  const dotCls =
+                    p.state === "awaiting_input"
+                      ? "rm-dot is-warn"
+                      : p.state === "working"
+                        ? "rm-dot is-work"
+                        : p.state === "degraded"
+                          ? "rm-dot is-err"
+                          : p.state === "standby"
+                            ? "rm-dot is-ok"
+                            : "rm-dot";
+                  const tagText =
+                    p.state === "working"
+                      ? t("执行中", "Run")
+                      : p.state === "awaiting_input"
+                        ? t("待确认", "Ask")
+                        : p.state === "degraded"
+                          ? t("异常", "Err")
+                          : p.qaOnly
+                            ? t("仅问答", "Q&A")
+                            : null;
+                  return (
+                    <button
+                      key={p.agent}
+                      type="button"
+                      className={focused ? "rm-member-chip is-active" : "rm-member-chip"}
+                      title={p.degradedReason || p.currentHeadline}
+                      onClick={() => {
+                        if (focused) {
+                          setStage("timeline");
+                        } else {
+                          setSelectedAgent(p.agent);
+                          setSelectedNode(p.primaryNode || "");
+                          setStage("desk");
+                        }
+                      }}
+                    >
+                      <span className={dotCls} aria-hidden="true" />
+                      <AgentIcon name={p.agent} size={13} />
+                      <strong>@{p.agent}</strong>
+                      {tagText && <em className={`is-${p.state === "degraded" ? "err" : p.state === "working" ? "work" : p.state === "awaiting_input" ? "warn" : "qa"}`}>{tagText}</em>}
+                    </button>
+                  );
+                })}
+                {stage === "timeline" && (
+                  <button
+                    type="button"
+                    className="rm-member-fold-btn"
+                    onClick={() => setFeedAllFolded(v => !v)}
+                    title={feedAllFolded ? t("展开全员对话详情", "Expand all turns") : t("将全部对话折叠为单行摘要", "Fold all turns to 1 line")}
+                  >
+                    {feedAllFolded ? t("展开全部", "Unfold") : t("全折叠", "Fold")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Slim 36px Context Header (Shown only when inspecting one agent, view options, or inline toast) */}
+            {(notice || (stage === "desk" && activeProfile) || stage === "lanes" || stage === "decisions") && (
+              <div className="rm-desk-top">
+                {stage === "desk" && activeProfile ? (
+                  <>
+                    <div className="rm-desk-ident">
+                      <AgentIcon name={activeProfile.agent} size={15} />
+                      <strong>@{activeProfile.agent}</strong>
+                      <span className="rm-tele-line">
+                        {[
+                          selectedNode || activeProfile.primaryNode,
+                          activeProfile.latestBranch,
+                          activeProfile.latestModel,
+                          activeProfile.latestDuration,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
-                    )}
-                    {activeProfile.resumeCommand && (
-                      <button
-                        type="button"
-                        className="rm-text-btn is-mono rm-cli-open-btn"
-                        onClick={() => void copyText(activeProfile.resumeCommand!)}
-                        title={activeProfile.resumeCommand}
-                      >
-                        {copiedCmd === activeProfile.resumeCommand
-                          ? t("✓ 已复制命令", "✓ Copied")
-                          : activeProfile.resumeCommand}
-                      </button>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="rm-desk-ident">
-                    <strong>
-                      {stage === "desk"
-                        ? t("当前对话", "Conversation")
-                        : stage === "timeline"
-                          ? t("全员对话", "All Turns")
-                          : stage === "lanes"
-                            ? t("并行会话泳道", "Session Swimlanes")
-                            : t("关键技术决策", "Decisions Archive")}
-                    </strong>
-                    {notice && (
-                      <span className="rm-inline-toast" role="status">
-                        {notice}
-                      </span>
-                    )}
-                  </div>
-                  <div className="rm-desk-tools">
-                    {stage === "timeline" && (
+                    </div>
+                    <div className="rm-desk-tools">
+                      {notice && (
+                        <span className="rm-inline-toast" role="status">
+                          {notice}
+                        </span>
+                      )}
+                      {activeProfile.resumeCommand && (
+                        <button
+                          type="button"
+                          className="rm-text-btn is-mono rm-cli-open-btn"
+                          onClick={() => void copyText(activeProfile.resumeCommand!)}
+                          title={activeProfile.resumeCommand}
+                        >
+                          {copiedCmd === activeProfile.resumeCommand
+                            ? t("✓ 已复制", "✓ Copied")
+                            : activeProfile.resumeCommand}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="rm-text-btn"
-                        onClick={() => setFeedAllFolded(v => !v)}
+                        onClick={() => setStage("timeline")}
                       >
-                        {feedAllFolded ? t("展开全部", "Unfold all") : t("折叠为单行", "Fold all")}
+                        {t("返回全员", "All turns")}
                       </button>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="rm-desk-ident">
+                      <strong>
+                        {stage === "lanes"
+                          ? t("并行会话泳道", "Session Swimlanes")
+                          : stage === "decisions"
+                            ? t("关键技术决策", "Decisions Archive")
+                            : t("全员协作", "All Turns")}
+                      </strong>
+                      {notice && (
+                        <span className="rm-inline-toast" role="status">
+                          {notice}
+                        </span>
+                      )}
+                    </div>
+                    <div className="rm-desk-tools" />
+                  </>
+                )}
+              </div>
+            )}
 
             {/* 1-Line Non-Intrusive Jump Strip ONLY if user navigated away while another Agent needs choice */}
             {otherPendingQuestion && (
@@ -963,33 +1020,51 @@ export default function Rooms(props: StudioProps) {
                   ? deskThreadMessages.some(m => matchLiveStream(m)?.agent === deskLive.agent)
                   : false;
                 if (deskThreadMessages.length > 0 || deskLive) {
+                  let lastDeskSess = "";
                   return (
                     <div className="rm-thread">
-                      {deskThreadMessages.map((msg, idx) => (
-                        <ExecutionCard
-                          key={`${msg.id}:${msg.retracted ? "r" : "a"}`}
-                          message={msg}
-                          liveStream={matchLiveStream(msg)}
-                          variant="desk"
-                          hasLaterSteps={idx < deskThreadMessages.length - 1}
-                          lang={lang}
-                          t={t}
-                          canPost={data.can_post}
-                          onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
-                          onSaveMemory={saveDecisionToMemory}
-                          onRequestRewind={requestRewind}
-                          onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
-                          onReplySession={m => {
-                            const tele = parseRelayTelemetry(m.body);
-                            focusConsole({
-                              kind: "dispatch",
-                              room: m.room,
-                              session: m.session || tele.session || "",
-                              to_agent: activeAgentName,
-                            });
-                          }}
-                        />
-                      ))}
+                      {deskThreadMessages.map((msg, idx) => {
+                        const sessKey = `${msg.room}::${msg.session || "default"}`;
+                        const showDivider = sessKey !== lastDeskSess;
+                        lastDeskSess = sessKey;
+                        const tele = parseRelayTelemetry(msg.body);
+                        const topicLabel = msg.session_title || tele.title || msg.session || "default";
+                        return (
+                          <div className="rm-turn-slot" key={`${msg.id}:${msg.retracted ? "r" : "a"}`}>
+                            {showDivider && (
+                              <div className="rm-session-divider">
+                                <span />
+                                <em>
+                                  #{msg.room} · {topicLabel} · {time(msg.at, lang)}
+                                </em>
+                                <span />
+                              </div>
+                            )}
+                            <ExecutionCard
+                              message={msg}
+                              liveStream={matchLiveStream(msg)}
+                              variant="desk"
+                              hasLaterSteps={idx < deskThreadMessages.length - 1}
+                              lang={lang}
+                              t={t}
+                              canPost={data.can_post}
+                              onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
+                              onSaveMemory={saveDecisionToMemory}
+                              onRequestRewind={requestRewind}
+                              onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
+                              onReplySession={m => {
+                                const tParsed = parseRelayTelemetry(m.body);
+                                focusConsole({
+                                  kind: "dispatch",
+                                  room: m.room,
+                                  session: m.session || tParsed.session || "",
+                                  to_agent: activeAgentName,
+                                });
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
                       {deskLive && !matchedOnThread && (
                         <LiveStreamPanel stream={deskLive} t={t} standalone />
                       )}
@@ -1047,60 +1122,93 @@ export default function Rooms(props: StudioProps) {
                     return matched && matched.agent === st.agent && (matched.session || "default") === (st.session || "default");
                   }),
                 );
+                let lastFeedSess = "";
                 return (
                   <div className="rm-thread">
-                    {timelineNodes.map(node =>
-                      node.type === "batch" ? (
-                        <div className="rm-stamp is-retracted" key={`batch:${node.batchId}`}>
-                          <div className="rm-stamp-toggle">
-                            <span className="rm-chevron">⏪</span>
-                            <strong>{t(`已回退 ${node.count} 步记录`, `Rewound ${node.count} step(s)`)}</strong>
-                            <span className="rm-stamp-summary">
-                              {node.mode ? `${node.mode} · ` : ""}
-                              {node.items.map(x => `@${x.from_agent}`).join(", ")}
-                            </span>
-                            {data.can_post && (
-                              <button
-                                type="button"
-                                className="rm-text-btn"
-                                disabled={rewindBusy}
-                                onClick={() => void restoreRewindBatch(node.batchId, node.room)}
-                              >
-                                {t("撤销回退", "Undo rewind")}
-                              </button>
+                    {timelineNodes.map(node => {
+                      const nodeMsg = node.type === "msg" ? node.msg : node.items[0];
+                      const sessKey = nodeMsg ? `${nodeMsg.room}::${nodeMsg.session || "default"}` : "";
+                      const showDivider = Boolean(sessKey && sessKey !== lastFeedSess);
+                      if (sessKey) lastFeedSess = sessKey;
+                      const tele = nodeMsg ? parseRelayTelemetry(nodeMsg.body) : undefined;
+                      const topicLabel = nodeMsg ? (nodeMsg.session_title || tele?.title || nodeMsg.session || "default") : "";
+
+                      if (node.type === "batch") {
+                        return (
+                          <div className="rm-turn-slot" key={`batch:${node.batchId}`}>
+                            {showDivider && nodeMsg && (
+                              <div className="rm-session-divider">
+                                <span />
+                                <em>
+                                  #{nodeMsg.room} · {topicLabel} · {time(nodeMsg.at, lang)}
+                                </em>
+                                <span />
+                              </div>
                             )}
+                            <div className="rm-stamp is-retracted">
+                              <div className="rm-stamp-toggle">
+                                <span className="rm-chevron">⏪</span>
+                                <strong>{t(`已回退 ${node.count} 步记录`, `Rewound ${node.count} step(s)`)}</strong>
+                                <span className="rm-stamp-summary">
+                                  {node.mode ? `${node.mode} · ` : ""}
+                                  {node.items.map(x => `@${x.from_agent}`).join(", ")}
+                                </span>
+                                {data.can_post && (
+                                  <button
+                                    type="button"
+                                    className="rm-text-btn"
+                                    disabled={rewindBusy}
+                                    onClick={() => void restoreRewindBatch(node.batchId, node.room)}
+                                  >
+                                    {t("撤销回退", "Undo rewind")}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </div>
+                        );
+                      }
+
+                      return (
+                        <div className="rm-turn-slot" key={`${node.msg.id}:${feedAllFolded}:${node.msg.retracted ? "r" : "a"}`}>
+                          {showDivider && (
+                            <div className="rm-session-divider">
+                              <span />
+                              <em>
+                                #{node.msg.room} · {topicLabel} · {time(node.msg.at, lang)}
+                              </em>
+                              <span />
+                            </div>
+                          )}
+                          <ExecutionCard
+                            message={node.msg}
+                            liveStream={matchLiveStream(node.msg)}
+                            variant="feed"
+                            defaultFolded={matchLiveStream(node.msg) ? false : feedAllFolded}
+                            hasLaterSteps={node.idx < ordered.length - 1}
+                            lang={lang}
+                            t={t}
+                            canPost={data.can_post}
+                            onFocusAgent={ag => {
+                              setSelectedAgent(ag.toLowerCase());
+                              setStage("desk");
+                            }}
+                            onSaveMemory={saveDecisionToMemory}
+                            onRequestRewind={requestRewind}
+                            onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
+                            onReplySession={m => {
+                              const tParsed = parseRelayTelemetry(m.body);
+                              focusConsole({
+                                kind: "dispatch",
+                                room: m.room,
+                                session: m.session || tParsed.session || "",
+                                to_agent: m.from_agent !== "human" && m.from_agent !== "orchestrator" ? m.from_agent : m.to_agent || "",
+                              });
+                            }}
+                          />
                         </div>
-                      ) : (
-                        <ExecutionCard
-                          key={`${node.msg.id}:${feedAllFolded}:${node.msg.retracted ? "r" : "a"}`}
-                          message={node.msg}
-                          liveStream={matchLiveStream(node.msg)}
-                          variant="feed"
-                          defaultFolded={matchLiveStream(node.msg) ? false : feedAllFolded}
-                          hasLaterSteps={node.idx < ordered.length - 1}
-                          lang={lang}
-                          t={t}
-                          canPost={data.can_post}
-                          onFocusAgent={ag => {
-                            setSelectedAgent(ag.toLowerCase());
-                            setStage("desk");
-                          }}
-                          onSaveMemory={saveDecisionToMemory}
-                          onRequestRewind={requestRewind}
-                          onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
-                          onReplySession={m => {
-                            const tele = parseRelayTelemetry(m.body);
-                            focusConsole({
-                              kind: "dispatch",
-                              room: m.room,
-                              session: m.session || tele.session || "",
-                              to_agent: m.from_agent !== "human" && m.from_agent !== "orchestrator" ? m.from_agent : m.to_agent || "",
-                            });
-                          }}
-                        />
-                      ),
-                    )}
+                      );
+                    })}
                     {unmatchedStreams.map(st => (
                       <LiveStreamPanel
                         key={`${st.room}:${st.session}:${st.agent}`}
@@ -1228,59 +1336,7 @@ export default function Rooms(props: StudioProps) {
               )}
             </div>
 
-            {/* Devin-style DVR Step Timeline Scrubber Bar (1-click step time-travel without scrolling) */}
-            {data && stage === "desk" && agentSteps.length > 1 && (
-              <nav className="rm-scrubber" aria-label={t("步骤时光轴", "Step timeline scrubber")}>
-                <span className="rm-scrubber-label">{t("步骤回放", "Steps")}</span>
-                <div className="rm-scrubber-track">
-                  {agentSteps.map((step, idx) => {
-                    const tele = parseRelayTelemetry(step.body);
-                    const active = idx === effectiveStepIdx;
-                    const isOpenQ = step.kind === "question" && step.status === "open";
-                    const shortLabel =
-                      step.kind === "dispatch"
-                        ? t("指派", "Task")
-                        : isOpenQ
-                          ? t("待确认", "Choice")
-                          : step.kind === "decision"
-                            ? t("已确认", "Decided")
-                            : step.from_agent === "human"
-                              ? t("指令", "Input")
-                              : `@${step.from_agent}`;
-                    return (
-                      <button
-                        key={step.id}
-                        type="button"
-                        className={`rm-scrub-node${active ? " is-active" : ""}${isOpenQ ? " is-warn" : ""}`}
-                        onClick={() => {
-                          setStepCursor(idx);
-                          const target = canvasRef.current?.querySelector(`[data-msg-id="${step.id}"]`);
-                          target?.scrollIntoView({ behavior: "smooth", block: "center" });
-                        }}
-                        title={tele.headline || tele.plainPreview.slice(0, 60)}
-                      >
-                        <i />
-                        <span>
-                          {idx + 1}. {shortLabel}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {data.can_post && currentStepMsg && effectiveStepIdx < agentSteps.length - 1 && (
-                  <button
-                    type="button"
-                    className="rm-text-btn is-rewind"
-                    onClick={() => requestRewind(currentStepMsg, "rewind_to")}
-                  >
-                    {t(`⏪ 回退到第 ${effectiveStepIdx + 1} 步`, `⏪ Rewind to #${effectiveStepIdx + 1}`)}
-                  </button>
-                )}
-                <span className="rm-kbd-hint">←/→</span>
-              </nav>
-            )}
-
-            {/* Bottom Slot: Morphs in-place between Claude/Zed Choice Bar and Grok/Codex Prompt Box */}
+            {/* Bottom Slot: Morphs in-place between Choice Bar and Prompt Box */}
             {data &&
               (activeOpenQuestion && !freePromptOverride ? (
                 <ChoiceCard

@@ -4,12 +4,16 @@ import type { Snapshot, Translate } from "./api";
 import { brandOf } from "./agent-icons";
 import type { AgentProfile } from "./protocol";
 
+type StageMode = "desk" | "timeline" | "lanes" | "decisions";
+
 type Props = {
   data: Snapshot;
   fleet: AgentProfile[];
   room: string;
   rooms: string[];
   selectedAgent: string;
+  stage?: StageMode;
+  decisionCount?: number;
   expanded: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
@@ -17,6 +21,7 @@ type Props = {
   maxHeadByRoom: Record<string, number>;
   t: Translate;
   onChangeRoom: (next: string) => void;
+  onSelectStage?: (next: StageMode) => void;
   onToggleExpand: () => void;
   onToggleLeft: () => void;
   onToggleRight: () => void;
@@ -35,6 +40,8 @@ export default function FlowGraph({
   room,
   rooms,
   selectedAgent,
+  stage = "timeline",
+  decisionCount = 0,
   expanded,
   leftCollapsed,
   rightCollapsed,
@@ -42,6 +49,7 @@ export default function FlowGraph({
   maxHeadByRoom,
   t,
   onChangeRoom,
+  onSelectStage,
   onToggleExpand,
   onToggleLeft,
   onToggleRight,
@@ -106,6 +114,36 @@ export default function FlowGraph({
             onChange={onChangeRoom}
           />
 
+          {onSelectStage && (
+            <div className="rm-stage-pills" role="group" aria-label={t("视图切换", "View switcher")}>
+              <button
+                type="button"
+                className={stage === "timeline" || stage === "desk" ? "is-active" : undefined}
+                aria-pressed={stage === "timeline" || stage === "desk"}
+                onClick={() => onSelectStage("timeline")}
+              >
+                {t("协作流", "Stream")}
+              </button>
+              <button
+                type="button"
+                className={stage === "lanes" ? "is-active" : undefined}
+                aria-pressed={stage === "lanes"}
+                onClick={() => onSelectStage("lanes")}
+              >
+                {t("泳道", "Lanes")}
+              </button>
+              <button
+                type="button"
+                className={stage === "decisions" ? "is-active" : undefined}
+                aria-pressed={stage === "decisions"}
+                onClick={() => onSelectStage("decisions")}
+              >
+                {t("决策", "Decisions")}
+                {decisionCount > 0 ? <small>{decisionCount}</small> : null}
+              </button>
+            </div>
+          )}
+
           <div className="rm-endpoint-chain" aria-label={t("多端连接链路", "Connected endpoints")}>
             {hosts.map((h, idx) => {
               const entries = Object.entries(h.rooms_meta ?? {});
@@ -158,7 +196,7 @@ export default function FlowGraph({
 
           <button
             type="button"
-            className="rm-pane-btn is-text"
+            className="rm-pane-btn is-text is-rail-toggle"
             onClick={onToggleRight}
             aria-pressed={!rightCollapsed}
           >
