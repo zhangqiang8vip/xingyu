@@ -23,6 +23,9 @@
   padding: 16px 14px;
   position: sticky;
   top: 20px;
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -485,7 +488,7 @@ html[data-theme=dark] .wr-status-pill.is-dirty { color: #fcd34d; }
 }
 
 .wr-paper {
-  overflow: hidden;
+  overflow: clip;
   background: var(--paper);
   border: 1px solid var(--rule);
   border-radius: 22px;
@@ -788,6 +791,10 @@ html[data-theme=dark] .wr-vditor-host .vditor-hint {
   border-left: 1px solid var(--rule);
   background: color-mix(in srgb, var(--wash) 34%, var(--paper));
   padding: 18px 14px;
+  position: sticky;
+  top: 16px;
+  align-self: start;
+  max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -855,6 +862,7 @@ html[data-theme=dark] .wr-vditor-host .vditor-hint {
   position: fixed;
   z-index: 96;
   width: min(344px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
   border-radius: 17px;
   border: 1px solid var(--rule);
   background: var(--paper);

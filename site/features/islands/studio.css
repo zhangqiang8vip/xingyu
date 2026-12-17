@@ -248,7 +248,9 @@ html[data-theme=dark] .st-banner { background: linear-gradient(90deg, #122741 4%
   position: sticky;
   top: 0;
   align-self: start;
-  min-height: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -464,6 +466,8 @@ html[data-theme=dark] .ui-select-popover {
 }
 .ui-select-search input::placeholder { color: var(--faint); }
 .ui-select-list {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;

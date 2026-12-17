@@ -30,16 +30,17 @@ function measureMenu(trigger: HTMLElement, align: "start" | "end"): MenuPlacemen
   const vh = window.innerHeight;
   const margin = 10;
   const minWidth = Math.min(Math.max(rect.width, 188), vw - margin * 2);
-  const spaceBelow = vh - rect.bottom - margin;
-  const spaceAbove = rect.top - margin;
-  const flipUp = spaceBelow < 220 && spaceAbove > spaceBelow;
-  const maxHeight = Math.max(140, Math.min(320, (flipUp ? spaceAbove : spaceBelow) - 8));
+  const spaceBelow = Math.max(0, vh - rect.bottom - margin);
+  const spaceAbove = Math.max(0, rect.top - margin);
+  const flipUp = spaceBelow < 240 && spaceAbove > spaceBelow;
+  const avail = Math.max(88, (flipUp ? spaceAbove : spaceBelow) - 8);
+  const maxHeight = Math.min(320, avail);
   const rawLeft = align === "end" ? rect.right - minWidth : rect.left;
   const left = Math.max(margin, Math.min(rawLeft, vw - minWidth - margin));
 
   return flipUp
-    ? { left, width: minWidth, bottom: vh - rect.top + 6, maxHeight }
-    : { left, width: minWidth, top: rect.bottom + 6, maxHeight };
+    ? { left, width: minWidth, bottom: Math.max(margin, vh - rect.top + 6), maxHeight }
+    : { left, width: minWidth, top: Math.max(margin, rect.bottom + 6), maxHeight };
 }
 
 /**

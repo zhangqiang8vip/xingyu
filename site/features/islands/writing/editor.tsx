@@ -84,7 +84,7 @@ function BlockPalettePopover({
       aria-label={t("插入内容块", "Insert content block")}
       className="wr-block-popover"
       style={{
-        top: Math.min(anchor.top, window.innerHeight - 430),
+        top: Math.max(12, Math.min(anchor.top, window.innerHeight - 430)),
         left: Math.max(12, Math.min(anchor.left, window.innerWidth - 356)),
       }}
       onKeyDown={e => {
