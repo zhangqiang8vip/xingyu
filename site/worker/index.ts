@@ -1,7 +1,6 @@
 /** Cloudflare Worker entry point for the vinext-starter template. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
-import { handleWorkspaceUpload } from "@/server/workspace-upload";
 import { handleAttachmentUpload } from "@/server/attachment-upload";
 import { identityFromRequest } from "@/server/auth/identity-session";
 import { adminRuntimeEnv, requestHasAdminSession, validSessionSecret } from "@/db/admin-session";
@@ -454,16 +453,6 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
     const revision=cacheable?await readPublicContentRevision(env.DB,category??undefined):null;
     const revisionDuration=performance.now()-revisionStartedAt;
     const cacheKey=cacheable&&revision!==null?publicDocumentCacheKey(url,revision):null;
-
-    // Keep multipart workspace uploads out of Vinext's Server Action request
-    // classifier. The shared handler still requires same-origin and membership.
-    const uploadRoute = request.method === "POST"
-      ? /^\/api\/workspaces\/([1-9]\d*)\/attachments\/?$/.exec(url.pathname)
-      : null;
-    if (uploadRoute) {
-      const uploaded = await handleWorkspaceUpload(request, uploadRoute[1]);
-      return addSecurityHeaders(uploaded,url,false,null,identityBearing,false);
-    }
 
     // Multipart uploads to the original admin editor must bypass Vinext's Server Action classifier too.
     const attachmentUploadRoute = request.method === "POST" && url.pathname === "/api/attachments"
