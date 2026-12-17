@@ -2,7 +2,7 @@
 
 import "./islands.css";
 import "./status-page.css";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { Wordmark } from "./icons";
 
 export type StatusCode = 403 | 404 | 500 | 502 | 503;
@@ -127,6 +127,8 @@ function detectBrowserLanguage(initial?: "zh" | "en"): "zh" | "en" {
   return "zh";
 }
 
+const subscribeNoop = () => () => {};
+
 export default function StatusPage({
   code,
   language,
@@ -140,15 +142,9 @@ export default function StatusPage({
   pathHint?: string;
   onRetry?: () => void;
 }) {
-  const [lang, setLang] = useState<"zh" | "en">(language ?? "zh");
-  const [currentPath, setCurrentPath] = useState<string>(pathHint ?? "");
-
-  useEffect(() => {
-    setLang(detectBrowserLanguage(language));
-    if (!pathHint && typeof window !== "undefined") {
-      setCurrentPath(window.location.pathname);
-    }
-  }, [language, pathHint]);
+  const mounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const lang: "zh" | "en" = mounted ? detectBrowserLanguage(language) : (language ?? "zh");
+  const currentPath = pathHint ?? (mounted && typeof window !== "undefined" ? window.location.pathname : "");
 
   const cfg = STATUS_CONFIG[code];
   const copy = cfg[lang];

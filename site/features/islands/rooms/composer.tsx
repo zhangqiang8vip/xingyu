@@ -33,7 +33,19 @@ type Props = {
  * Grok / OpenAI Codex 同款「单框内嵌式智能指令栏」：
  * 外部零多余按钮堆砌，多端设备 + @Agent + 指令模式 + 活跃终端会话全部收纳进输入框底边内部。
  */
-export default function Composer({
+export default function Composer(props: Props) {
+  const [body, setBody] = useState("");
+  return (
+    <ComposerInner
+      key={props.target?.focusSeq ?? 0}
+      {...props}
+      body={body}
+      setBody={setBody}
+    />
+  );
+}
+
+function ComposerInner({
   target,
   activeRoom,
   defaultAgent,
@@ -45,17 +57,27 @@ export default function Composer({
   demo,
   onReturnChoice,
   sent,
-}: Props) {
+  body,
+  setBody,
+}: Props & {
+  body: string;
+  setBody: React.Dispatch<React.SetStateAction<string>>;
+}) {
   const zh = lang === "zh";
   const fallbackRoom = activeRoom || data.rooms[0] || "default";
 
-  const [kind, setKind] = useState<Post["kind"]>("dispatch");
-  const [room, setRoom] = useState(fallbackRoom);
-  const [routeKey, setRouteKey] = useState("");
-  const [nativeSessionId, setNativeSessionId] = useState("");
-  const [session, setSession] = useState("");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [kind, setKind] = useState<Post["kind"]>(target?.kind ?? "dispatch");
+  const [roomPick, setRoomPick] = useState<{ base: string; value: string }>(() => ({
+    base: activeRoom,
+    value: target?.room ?? "",
+  }));
+  const [routePick, setRoutePick] = useState<{ base: string; value: string }>({
+    base: "",
+    value: "",
+  });
+  const [nativeSessionId, setNativeSessionId] = useState(target?.native_session_id ?? "");
+  const [session, setSession] = useState(target?.session ?? "");
+  const [title, setTitle] = useState(target?.session_title ?? "");
   const [confirmStale, setConfirmStale] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,11 +86,13 @@ export default function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lock = useRef(false);
 
-  useEffect(() => {
-    if (activeRoom) setRoom(activeRoom);
-  }, [activeRoom]);
+  const effectiveRoom = (
+    (roomPick.base === activeRoom && roomPick.value) ||
+    fallbackRoom
+  ).trim();
 
-  const effectiveRoom = (room || fallbackRoom).trim();
+  const setRoom = (nextRoom: string) =>
+    setRoomPick({ base: activeRoom, value: nextRoom });
 
   // Build unified multi-endpoint routing pairs: "nodeId::agent" across all 3-4+ connected endpoints
   const routeOptions = useMemo(() => {
@@ -100,40 +124,34 @@ export default function Composer({
     return list;
   }, [data.online_relays, effectiveRoom, zh]);
 
-  // Sync default selected agent/device from Left Roster selection unless overridden
-  useEffect(() => {
-    if (!defaultAgent) return;
-    const match =
+  const routeDefaultBase = `${target?.to_agent ?? defaultAgent ?? ""}:${target?.target_node ?? defaultNode ?? ""}`;
+  const defaultMatchedRoute = useMemo(() => {
+    const preferredAgent = (target?.to_agent || defaultAgent || "").toLowerCase();
+    const preferredNode = target?.target_node || defaultNode || "";
+    if (!preferredAgent) return routeOptions[0];
+    return (
       routeOptions.find(
-        r => r.agent === defaultAgent.toLowerCase() && (!defaultNode || r.nodeId === defaultNode),
-      ) || routeOptions.find(r => r.agent === defaultAgent.toLowerCase());
-    if (match) {
-      setRouteKey(match.value);
-      setNativeSessionId("");
-      setConfirmStale(false);
-    }
-  }, [defaultAgent, defaultNode, routeOptions]);
+        r => r.agent === preferredAgent && (!preferredNode || r.nodeId === preferredNode),
+      ) ||
+      routeOptions.find(r => r.agent === preferredAgent) ||
+      routeOptions[0]
+    );
+  }, [defaultAgent, defaultNode, routeOptions, target?.target_node, target?.to_agent]);
+
+  const routeKey =
+    routePick.base === routeDefaultBase && routePick.value
+      ? routePick.value
+      : (defaultMatchedRoute?.value ?? "");
+
+  const setRouteKey = (val: string) =>
+    setRoutePick({ base: routeDefaultBase, value: val });
 
   useEffect(() => {
-    if (!target) return;
-    setKind(target.kind);
-    if (target.room) setRoom(target.room);
-    if (target.to_agent) {
-      const ag = target.to_agent.toLowerCase();
-      const match =
-        routeOptions.find(r => r.agent === ag && (!target.target_node || r.nodeId === target.target_node)) ||
-        routeOptions.find(r => r.agent === ag);
-      if (match) setRouteKey(match.value);
+    if (target?.focusSeq && target.focusSeq > 0) {
+      const id = window.setTimeout(() => textareaRef.current?.focus(), 40);
+      return () => window.clearTimeout(id);
     }
-    if (target.session !== undefined) setSession(target.session);
-    if (target.session_title !== undefined) setTitle(target.session_title);
-    if (target.native_session_id !== undefined) setNativeSessionId(target.native_session_id);
-    setConfirmStale(false);
-    setError("");
-    if (target.focusSeq > 0) {
-      window.setTimeout(() => textareaRef.current?.focus(), 40);
-    }
-  }, [routeOptions, target]);
+  }, [target?.focusSeq]);
 
   const activeRoute = routeOptions.find(r => r.value === routeKey) ?? routeOptions[0];
   const activeNode = activeRoute?.nodeId ?? "";

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
 import { useRegisterAskContext } from "../global-ask/context-bus";
 import { studioUrl, type StudioProps } from "../studio-kit";
@@ -60,8 +60,8 @@ export default function Rooms(props: StudioProps) {
   const [stage, setStage] = useState<"desk" | "timeline" | "lanes" | "decisions">("desk");
   const [selectedAgent, setSelectedAgent] = useState("");
   const [selectedNode, setSelectedNode] = useState("");
-  const [stepCursor, setStepCursor] = useState<number>(-1);
-  const [freePromptOverride, setFreePromptOverride] = useState(false);
+  const [stepCursorState, setStepCursorState] = useState<{ agent: string; value: number }>({ agent: "", value: -1 });
+  const [freePromptState, setFreePromptState] = useState<{ agent: string; value: boolean }>({ agent: "", value: false });
 
   // Four-layer folding state: Top Graph, Left Mini-Rail, Right Inspector, Timeline/Lane Folding
   const [graphExpanded, setGraphExpanded] = useState(false);
@@ -83,7 +83,11 @@ export default function Rooms(props: StudioProps) {
   const [leaseNote, setLeaseNote] = useState("");
   const [leaseBusy, setLeaseBusy] = useState(false);
 
-  const [demoState, setDemoState] = useState<Snapshot>(() => demoRoomSnapshot(lang, ""));
+  const demoScope = `${lang}:${room}`;
+  const [demoBundle, setDemoBundle] = useState<{ scope: string; snap: Snapshot }>(() => ({
+    scope: demoScope,
+    snap: demoRoomSnapshot(lang, room),
+  }));
   const [liveState, setLiveState] = useState<{
     data?: Snapshot;
     rooms: string[];
@@ -97,9 +101,19 @@ export default function Rooms(props: StudioProps) {
     refresh: () => {},
   });
 
-  useEffect(() => {
-    if (demo) setDemoState(demoRoomSnapshot(lang, room));
-  }, [demo, lang, room]);
+  const demoState = demoBundle.scope === demoScope ? demoBundle.snap : demoRoomSnapshot(lang, room);
+  const setDemoState = useCallback(
+    (updater: Snapshot | ((prev: Snapshot) => Snapshot)) => {
+      setDemoBundle(prev => {
+        const base = prev.scope === demoScope ? prev.snap : demoRoomSnapshot(lang, room);
+        return {
+          scope: demoScope,
+          snap: typeof updater === "function" ? updater(base) : updater,
+        };
+      });
+    },
+    [demoScope, lang, room],
+  );
 
   useEffect(() => {
     const sync = () => setOffline(!navigator.onLine);
@@ -142,6 +156,17 @@ export default function Rooms(props: StudioProps) {
   const activeProfile = useMemo(
     () => fleet.find(f => f.agent === activeAgentName),
     [activeAgentName, fleet],
+  );
+
+  const stepCursor = stepCursorState.agent === activeAgentName ? stepCursorState.value : -1;
+  const setStepCursor = useCallback(
+    (val: number) => setStepCursorState({ agent: activeAgentName, value: val }),
+    [activeAgentName],
+  );
+  const freePromptOverride = freePromptState.agent === activeAgentName ? freePromptState.value : false;
+  const setFreePromptOverride = useCallback(
+    (val: boolean) => setFreePromptState({ agent: activeAgentName, value: val }),
+    [activeAgentName],
   );
 
   // Chronological steps (oldest -> newest) for the selected Agent on the Devin-style DVR Scrubber
@@ -188,7 +213,7 @@ export default function Rooms(props: StudioProps) {
       );
     }
     return lines.join("\n\n");
-  }, [activeProfile, currentStepMsg?.body, data?.active_leases, data?.messages, room, rooms]);
+  }, [activeProfile, currentStepMsg, data, room, rooms]);
 
   useRegisterAskContext(20, {
     surface: "studio",
@@ -203,12 +228,6 @@ export default function Rooms(props: StudioProps) {
     content: roomAskSummary,
     bottomOffset: 88,
   });
-
-  // Reset step cursor & free-prompt override when switching agents
-  useEffect(() => {
-    setStepCursor(-1);
-    setFreePromptOverride(false);
-  }, [activeAgentName]);
 
   // Global Zed / Codex Keyboard Engine: J/K cycle agents, [/] fold rails, G toggle flow graph, Left/Right scrub steps
   useEffect(() => {
@@ -251,7 +270,7 @@ export default function Rooms(props: StudioProps) {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeAgentName, agentSteps.length, fleet, stage, stepCursor]);
+  }, [activeAgentName, agentSteps.length, fleet, setStepCursor, stage, stepCursor]);
 
   // Session Swimlanes (collapsible accordion lanes)
   const lanes = useMemo(() => {
@@ -536,7 +555,7 @@ export default function Rooms(props: StudioProps) {
     if (!data?.pending_decisions.length) return undefined;
     if (activeOpenQuestion) return undefined;
     return data.pending_decisions[0];
-  }, [activeOpenQuestion, data?.pending_decisions]);
+  }, [activeOpenQuestion, data]);
 
   const gridClass = [
     "rm-panes",

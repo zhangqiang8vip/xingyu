@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { getGouachePlaceholderSvg, renderGouacheAvatarDataUrl } from "./gouache-avatar";
 
 function hashSeed(input: string): string {
@@ -40,18 +40,21 @@ export function regenerateAvatarSeed(userId: string): string {
   return setStoredAvatarSeed(userId, next);
 }
 
+function subscribeAvatarChange(cb: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("xingyu:avatar-change", cb);
+  return () => window.removeEventListener("xingyu:avatar-change", cb);
+}
+
+const subscribeNoop = () => () => {};
+
 export function useUserAvatarSeed(userId: string): string {
-  const [seed, setSeed] = useState(userId || "xingyu");
-  useEffect(() => {
-    setSeed(getStoredAvatarSeed(userId));
-    function onChange(e: Event) {
-      const detail = (e as CustomEvent<{ userId: string; seed: string }>).detail;
-      if (detail?.userId === userId) setSeed(detail.seed);
-    }
-    window.addEventListener("xingyu:avatar-change", onChange);
-    return () => window.removeEventListener("xingyu:avatar-change", onChange);
-  }, [userId]);
-  return seed;
+  const fallback = userId || "xingyu";
+  return useSyncExternalStore(
+    subscribeAvatarChange,
+    () => getStoredAvatarSeed(userId),
+    () => fallback,
+  );
 }
 
 /**
@@ -60,11 +63,11 @@ export function useUserAvatarSeed(userId: string): string {
  */
 export function IslandAvatar({ seed, size = 36, className }: { seed: string; size?: number; className?: string }) {
   const normalized = seed || "xingyu";
-  const [src, setSrc] = useState<string>(() => getGouachePlaceholderSvg(normalized));
-
-  useEffect(() => {
-    setSrc(renderGouacheAvatarDataUrl(normalized));
-  }, [normalized]);
+  const mounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const src = useMemo(
+    () => (mounted ? renderGouacheAvatarDataUrl(normalized) : getGouachePlaceholderSvg(normalized)),
+    [mounted, normalized],
+  );
 
   return (
     <img

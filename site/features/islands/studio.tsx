@@ -50,7 +50,8 @@ export default function Studio({ demo, language, view: initialView, account, ini
   if (initialRoomOverview && !demo) {
     seedRoomOverview(initialRoomOverview);
   }
-  const [view, setView] = useState(initialView);
+  const [spaState, setSpaState] = useState<{ base: string; view: string } | null>(null);
+  const view = spaState?.base === initialView ? spaState.view : initialView;
   const [navSeq, setNavSeq] = useState(0);
   const props = { user, demo, view, locale };
   const [open,setOpen] = useState(false);
@@ -68,15 +69,11 @@ export default function Studio({ demo, language, view: initialView, account, ini
     bottomOffset: view === "rooms" ? 88 : view === "editor" ? 52 : 24,
   });
 
-  useEffect(() => {
-    setView(initialView);
-  }, [initialView]);
-
   // Client-side SPA navigation for /studio?... links (0ms view switching, preserves history & back/forward)
   useEffect(() => {
     function syncFromLocation() {
       const sp = new URLSearchParams(window.location.search);
-      setView(sp.get("view") || "home");
+      setSpaState({ base: initialView, view: sp.get("view") || "home" });
       setNavSeq(n => n + 1);
       setOpen(false);
     }
@@ -102,7 +99,7 @@ export default function Studio({ demo, language, view: initialView, account, ini
       window.removeEventListener("popstate", syncFromLocation);
       document.removeEventListener("click", onClick);
     };
-  }, []);
+  }, [initialView]);
 
   useEffect(() => {
     document.title = title + " · " + t("星屿","Xingyu");

@@ -42,18 +42,45 @@ export default function ChoiceCard({
     [spec.options],
   );
 
-  const [selectedId, setSelectedId] = useState<string>(defaultOptId);
-  const [note, setNote] = useState("");
+  const resetKey = `${question.id}:${defaultOptId}`;
+  const [formState, setFormState] = useState<{
+    key: string;
+    selectedId: string;
+    note: string;
+    error: string;
+  }>({
+    key: resetKey,
+    selectedId: defaultOptId,
+    note: "",
+    error: "",
+  });
+
+  const selectedId = formState.key === resetKey ? formState.selectedId : defaultOptId;
+  const note = formState.key === resetKey ? formState.note : "";
+  const error = formState.key === resetKey ? formState.error : "";
+
+  const setSelectedId = (id: string) =>
+    setFormState(prev =>
+      prev.key === resetKey
+        ? { ...prev, selectedId: id }
+        : { key: resetKey, selectedId: id, note: "", error: "" },
+    );
+  const setNote = (nextNote: string) =>
+    setFormState(prev =>
+      prev.key === resetKey
+        ? { ...prev, note: nextNote }
+        : { key: resetKey, selectedId: defaultOptId, note: nextNote, error: "" },
+    );
+  const setError = (nextError: string) =>
+    setFormState(prev =>
+      prev.key === resetKey
+        ? { ...prev, error: nextError }
+        : { key: resetKey, selectedId: defaultOptId, note: "", error: nextError },
+    );
+
   const [autoWake, setAutoWake] = useState(true);
   const [chosenNode, setChosenNode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    setSelectedId(defaultOptId);
-    setNote("");
-    setError("");
-  }, [question.id, defaultOptId]);
 
   const candidateNodes = useMemo(
     () =>
@@ -153,7 +180,7 @@ export default function ChoiceCard({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [enableHotkeys, spec.options]);
+  }, [enableHotkeys, resetKey, spec.options]);
 
   return (
     <section

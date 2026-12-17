@@ -13,6 +13,9 @@ const eslintConfig = defineConfig([
       // The admin route scopes a large prebuilt editor stylesheet; importing it
       // would duplicate Vditor's entire asset tree in the deployment output.
       "@next/next/no-css-tags": "off",
+      // Islands architecture intentionally uses standard <a> tags with
+      // data-route-transition="none" and browser Speculation Rules prerendering.
+      "@next/next/no-html-link-for-pages": "off",
     },
   },
   // Override default ignores of eslint-config-next.

@@ -38,15 +38,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
 
   useEffect(() => {
     const term = query.trim();
-    if (demo) {
-      const local = readDemo(lang).documents
-        .filter(d => !term || [d.title, d.summary, d.content_markdown].some(s => s.toLowerCase().includes(term.toLowerCase())))
-        .slice(0, 6)
-        .map(d => ({ document_id: d.id, title: d.title, snippet: d.summary, space_id: d.space_id }));
-      setHits(local);
-      return;
-    }
-    if (!term) { setHits([]); return; }
+    if (demo || !term) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearching(true);
@@ -64,7 +56,18 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
       }
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [query, demo, lang]);
+  }, [query, demo]);
+
+  const activeHits = useMemo<Hit[]>(() => {
+    const term = query.trim();
+    if (demo) {
+      return readDemo(lang).documents
+        .filter(d => !term || [d.title, d.summary, d.content_markdown].some(s => s.toLowerCase().includes(term.toLowerCase())))
+        .slice(0, 6)
+        .map(d => ({ document_id: d.id, title: d.title, snippet: d.summary, space_id: d.space_id }));
+    }
+    return term ? hits : [];
+  }, [demo, hits, lang, query]);
 
   const items = useMemo<CommandItem[]>(() => {
     const term = query.trim().toLowerCase();
@@ -81,7 +84,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
       ["settings", "tune", t("设置与 SSO", "Settings & SSO"), "settings sso scim"],
     ];
 
-    const docItems: CommandItem[] = hits.map(hit => ({
+    const docItems: CommandItem[] = activeHits.map(hit => ({
       id: "doc:" + hit.document_id,
       group: "doc",
       icon: "eye",
@@ -124,20 +127,20 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
     ] satisfies CommandItem[]).filter(a => !term || a.title.toLowerCase().includes(term));
 
     return [...docItems, ...navItems, ...actionItems];
-  }, [hits, query, demo, locale, t, close, onReadDoc]);
+  }, [activeHits, query, demo, locale, t, close, onReadDoc]);
 
-  useEffect(() => { setSelected(0); }, [query, items.length]);
+  const activeSelected = selected < items.length ? selected : 0;
 
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelected(s => items.length ? (s + 1) % items.length : 0);
+      setSelected(s => (items.length ? (Math.min(s, items.length - 1) + 1) % items.length : 0));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSelected(s => items.length ? (s - 1 + items.length) % items.length : 0);
-    } else if (e.key === "Enter" && items[selected]) {
+      setSelected(s => (items.length ? (Math.min(s, items.length - 1) - 1 + items.length) % items.length : 0));
+    } else if (e.key === "Enter" && items[activeSelected]) {
       e.preventDefault();
-      items[selected].run();
+      items[activeSelected].run();
     }
   }
 
@@ -147,7 +150,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
     <div className="cmd-box" onKeyDown={onKeyDown}>
       <div className="cmd-input-row">
         <Icon name="search" size={19} />
-        <input ref={input} value={query} onChange={e => setQuery(e.target.value)}
+        <input ref={input} value={query} onChange={e => { setQuery(e.target.value); setSelected(0); }}
           placeholder={t("搜索文档阅读、跳转模块或执行命令…", "Search docs to read, jump to views, or run actions…")} />
         {searching && <span className="st-muted" style={{ fontSize: 12 }}>{t("检索中…", "Searching…")}</span>}
         <kbd>Esc</kbd>
@@ -155,7 +158,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
       <div className="cmd-list" role="listbox">
         {!items.length && <p className="cmd-empty">{t("没有匹配的文档或命令。", "No matching documents or commands.")}</p>}
         {items.map((item, idx) => <button key={item.id} type="button" role="option"
-          aria-selected={idx === selected}
+          aria-selected={idx === activeSelected}
           className="cmd-item"
           onMouseEnter={() => setSelected(idx)}
           onClick={item.run}>
