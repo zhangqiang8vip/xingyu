@@ -160,7 +160,7 @@ function PublicPageView({ slug, sample, locale: { t } }: { slug: "about" | "conn
   useEffect(() => {
     if (sample) return;
     let active = true;
-    fetch("/api/engine/public/v1/pages/" + encodeURIComponent(slug), { cache: "no-store" })
+    fetch("/api/engine/public/v1/pages/" + encodeURIComponent(slug), { credentials: "omit" })
       .then(r => (r.ok ? (r.json() as Promise<{ title?: string; subtitle?: string; content_markdown?: string }>) : null))
       .then(data => { if (active) setFetched({ slug, data }); })
       .catch(() => { if (active) setFetched({ slug, data: null }); });

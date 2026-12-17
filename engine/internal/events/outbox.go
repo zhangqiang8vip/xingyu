@@ -90,17 +90,37 @@ func NewWorker(pool *db.Pool, consumerName string, handler Handler) *Worker {
 }
 
 func (w *Worker) Run(ctx context.Context) {
-	ticker := time.NewTicker(w.pollInterval)
-	defer ticker.Stop()
+	baseInterval := w.pollInterval
+	if baseInterval <= 0 {
+		baseInterval = 1 * time.Second
+	}
+	maxIdleInterval := 10 * time.Second
+	if baseInterval > maxIdleInterval {
+		maxIdleInterval = baseInterval
+	}
+	delay := baseInterval
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if err := w.processBatch(ctx); err != nil && ctx.Err() == nil {
+		case <-timer.C:
+			count, err := w.processBatchCount(ctx)
+			if err != nil && ctx.Err() == nil {
 				slog.Error("outbox worker batch error", "consumer", w.consumerName, "err", err)
 			}
+			if count > 0 {
+				// Active burst: drain quickly instead of waiting full idle interval.
+				delay = 200 * time.Millisecond
+			} else if delay < maxIdleInterval {
+				delay *= 2
+				if delay > maxIdleInterval {
+					delay = maxIdleInterval
+				}
+			}
+			timer.Reset(delay)
 		}
 	}
 }

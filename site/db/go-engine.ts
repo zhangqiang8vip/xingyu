@@ -93,6 +93,7 @@ export async function goFetchJson<T>(path: string, init?: RequestInit): Promise<
         ...(init?.headers || {}),
       },
       cache: "no-store",
+      signal: init?.signal ?? AbortSignal.timeout(8_000),
     });
     if (!res.ok) return null;
     return (await res.json()) as T;
