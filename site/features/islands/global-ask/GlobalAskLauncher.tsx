@@ -49,17 +49,39 @@ export default function GlobalAskLauncher() {
     if (!activated || !pendingEventRef.current) return;
     const pending = pendingEventRef.current;
     pendingEventRef.current = null;
-    // Replay open event after LazyGlobalAskWidget mounts its listeners.
-    const timer = window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent(pending.name, { detail: pending.detail }));
-    }, 60);
-    return () => window.clearTimeout(timer);
+    const detailObj = (pending.detail && typeof pending.detail === "object")
+      ? (pending.detail as Record<string, unknown>)
+      : null;
+    const hasPromptOrQuestion = Boolean(
+      (typeof detailObj?.prompt === "string" && detailObj.prompt.trim().length > 0) ||
+      (typeof detailObj?.question === "string" && detailObj.question.trim().length > 0),
+    );
+    if (!hasPromptOrQuestion) return;
+
+    // Replay custom prompt/question payload once LazyGlobalAskWidget mounts in DOM.
+    let cancelled = false;
+    let attempts = 0;
+    const pollAndReplay = () => {
+      if (cancelled) return;
+      if (document.querySelector("[data-testid=global-ask-root]")) {
+        window.dispatchEvent(new CustomEvent(pending.name, { detail: pending.detail }));
+        return;
+      }
+      if (attempts++ < 100) {
+        window.setTimeout(pollAndReplay, 50);
+      }
+    };
+    const timer = window.setTimeout(pollAndReplay, 30);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [activated]);
 
   if (activated) {
     return (
       <Suspense fallback={null}>
-        <LazyGlobalAskWidget />
+        <LazyGlobalAskWidget initialOpen />
       </Suspense>
     );
   }

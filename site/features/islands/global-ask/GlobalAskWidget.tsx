@@ -368,14 +368,14 @@ interface SelectionOverlay {
   left: number;
 }
 
-export default function GlobalAskWidget() {
+export default function GlobalAskWidget({ initialOpen = false }: { initialOpen?: boolean } = {}) {
   const host = useTopLayerPortalHost();
   const ctx = useAskContext();
   const byokCfg = useByokConfig();
   const agentActive = isByokReady(byokCfg);
   const zh = ctx.lang === "zh";
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
   const [wide, setWide] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [focusOnly, setFocusOnly] = useState(false);
