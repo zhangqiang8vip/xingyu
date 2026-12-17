@@ -531,7 +531,18 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					scopedMeta := rmeta
 					if !in.Full && len(rmeta) > 0 {
 						if cur, ok := rmeta[room]; ok {
-							scopedMeta = map[string]any{room: cur}
+							if curMap, ok2 := cur.(map[string]any); ok2 {
+								slim := make(map[string]any, len(curMap))
+								for k, v := range curMap {
+									if k == "recent_changed_files" {
+										continue // omit 25 file paths on routine room_read; pass full=true or use knowledge_health
+									}
+									slim[k] = v
+								}
+								scopedMeta = map[string]any{room: slim}
+							} else {
+								scopedMeta = map[string]any{room: cur}
+							}
 						} else {
 							scopedMeta = map[string]any{}
 						}

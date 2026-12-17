@@ -28,6 +28,48 @@ import (
 
 const ProtocolVersion = "2026-07-28"
 
+type mcpCtxKey string
+
+const mcpToolSetKey mcpCtxKey = "mcp_tool_set"
+
+// rawTextResponse lets a tool return pre-formatted compact Markdown directly without JSON-string escaping.
+type rawTextResponse string
+
+var mcpCoreToolSet = map[string]bool{
+	"context_pack":     true,
+	"document_get":     true,
+	"document_patch":   true,
+	"document_create":  true,
+	"document_list":    true,
+	"space_list":       true,
+	"memory_recall":    true,
+	"memory_remember":  true,
+	"room_read":        true,
+	"room_post":        true,
+	"room_lease":       true,
+	"knowledge_health": true,
+}
+
+var mcpWarRoomToolSet = map[string]bool{
+	"room_read":      true,
+	"room_post":      true,
+	"room_lease":     true,
+	"context_pack":   true,
+	"document_get":   true,
+	"document_patch": true,
+}
+
+func toolAllowedByProfile(name, profile string) bool {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "core", "slim":
+		return mcpCoreToolSet[name]
+	case "war-room", "warroom", "rooms":
+		return mcpWarRoomToolSet[name]
+	default:
+		return true
+	}
+}
+
 // RPCRequest is a JSON-RPC 2.0 request envelope.
 type RPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -136,7 +178,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "space_list", Profile: "reader", Description: "List readable knowledge spaces", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
 		{Name: "document_list", Profile: "reader", Description: "List document summaries in a space (or all readable spaces)", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
 		{Name: "knowledge_search", Profile: "reader", Description: "Hybrid BM25+Vector search returning snippets & line anchors (tier: canonical/monthly/weekly/daily/raw)", InputSchema: obj(map[string]any{"query": str, "tier": str, "top_k": num}, "query")},
-		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: hybrid search + memories + relations + ADR decisions (prefer over chaining)", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}}, "query")},
+		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: hybrid search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens)", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Description: "1-call workspace audit: open proposals, conflicts, stale/drifted docs, search misses", InputSchema: obj(map[string]any{"limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Description: "Check if a statement/decision contradicts existing docs or memories", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 		{Name: "room_read", Profile: "reader", Description: "Read War Room messages, active leases & online relays (compact=true folds history; full=true disables body cap; claim_for+node_id claims tasks)", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": map[string]any{"type": "boolean"}, "claim_for": str, "node_id": str, "compact": map[string]any{"type": "boolean"}, "full": map[string]any{"type": "boolean"}, "max_body_chars": num, "include_archived": map[string]any{"type": "boolean"}, "limit": num})},
@@ -226,6 +268,11 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request, pc *domain.P
 		respPV = "2025-03-26"
 	}
 	reqCtx := r.Context()
+	if prof := strings.TrimSpace(r.URL.Query().Get("profile")); prof != "" {
+		reqCtx = context.WithValue(reqCtx, mcpToolSetKey, prof)
+	} else if prof := strings.TrimSpace(r.Header.Get("X-Xingyu-MCP-Profile")); prof != "" {
+		reqCtx = context.WithValue(reqCtx, mcpToolSetKey, prof)
+	}
 	// Support JSON-RPC 2.0 batch arrays ([...]) per MCP Streamable HTTP spec
 	if strings.HasPrefix(trimmed, "[") {
 		var batch []RPCRequest
@@ -337,9 +384,10 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 		_ = json.Unmarshal(req.Params, &p)
 		return s.getPrompt(req.ID, p.Name, p.Arguments)
 	case "tools/list":
+		profileFilter, _ := ctx.Value(mcpToolSetKey).(string)
 		allowed := make([]ToolDef, 0, len(s.tools))
 		for _, t := range s.tools {
-			if pc.HasProfile(t.Profile) || (t.Profile == "reader" && len(pc.ToolProfiles) > 0) {
+			if (pc.HasProfile(t.Profile) || (t.Profile == "reader" && len(pc.ToolProfiles) > 0)) && toolAllowedByProfile(t.Name, profileFilter) {
 				allowed = append(allowed, t)
 			}
 		}
@@ -381,12 +429,18 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 		if err != nil {
 			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32000, Message: err.Error()}}
 		}
-		b, _ := json.Marshal(res)
+		var text string
+		if raw, ok := res.(rawTextResponse); ok {
+			text = string(raw)
+		} else {
+			b, _ := json.Marshal(res)
+			text = string(b)
+		}
 		return RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"content": []map[string]any{{"type": "text", "text": string(b)}},
+				"content": []map[string]any{{"type": "text", "text": text}},
 			},
 		}
 	default:
@@ -801,6 +855,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			SpaceID          string `json:"space_id"`
 			Tier             string `json:"tier"`
 			TokenBudget      int    `json:"token_budget"`
+			Format           string `json:"format"`
 			IncludeMemories  *bool  `json:"include_memories"`
 			IncludeRelations *bool  `json:"include_relations"`
 		}
@@ -821,7 +876,14 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if in.IncludeRelations != nil {
 			incRel = *in.IncludeRelations
 		}
-		return s.buildContextPack(ctx, pc, in.Query, spaceIDs, in.Tier, in.TokenBudget, incMem, incRel)
+		pack, err := s.buildContextPack(ctx, pc, in.Query, spaceIDs, in.Tier, in.TokenBudget, incMem, incRel)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(strings.TrimSpace(in.Format), "markdown") || strings.EqualFold(strings.TrimSpace(in.Format), "md") {
+			return rawTextResponse(formatContextPackMarkdown(pack)), nil
+		}
+		return pack, nil
 
 	case "knowledge_health":
 		var in struct{ Limit int `json:"limit"` }

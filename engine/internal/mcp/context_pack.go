@@ -199,6 +199,37 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 	}, nil
 }
 
+// formatContextPackMarkdown renders a compact Markdown brief (saves ~35% tokens vs escaped JSON).
+func formatContextPackMarkdown(pack map[string]any) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Context: %v (est~%v tok)\n", pack["query"], pack["estimated_tokens"])
+	if mems, ok := pack["memories"].([]map[string]any); ok && len(mems) > 0 {
+		b.WriteString("\n## Memories\n")
+		for _, m := range mems {
+			fmt.Fprintf(&b, "- **%v**: %v\n", m["key"], m["content"])
+		}
+	}
+	if chunks, ok := pack["chunks"].([]map[string]any); ok && len(chunks) > 0 {
+		b.WriteString("\n## Docs\n")
+		for _, c := range chunks {
+			fmt.Fprintf(&b, "### %v (`%v` L%v)\n%v\n\n", c["title"], c["document_id"], c["lines"], c["snippet"])
+		}
+	}
+	if decs, ok := pack["recent_decisions"].([]map[string]any); ok && len(decs) > 0 {
+		b.WriteString("## Recent ADRs\n")
+		for _, d := range decs {
+			fmt.Fprintf(&b, "- [%v @%v] %v\n", d["room"], d["from_agent"], d["body"])
+		}
+	}
+	if rels, ok := pack["relations"].([]map[string]any); ok && len(rels) > 0 {
+		b.WriteString("\n## Relations\n")
+		for _, r := range rels {
+			fmt.Fprintf(&b, "- `%v` --(%v)--> %v\n", r["source_document_id"], r["relation_type"], r["target_uri"])
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func (s *Server) detectDriftedDocs(ctx context.Context, pc *domain.PrincipalContext, limit int) []map[string]any {
 	drifted := make([]map[string]any, 0)
 	if s.appPool == nil {

@@ -69,4 +69,30 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	if out["total_lines"].(int) != 4 || !strings.Contains(out["hint"].(string), "document_patch") {
 		t.Fatalf("unexpected outline: %+v", out)
 	}
+
+	// Verify MCP ?profile=core and ?profile=war-room slim tool filtering
+	coreCtx := context.WithValue(context.Background(), mcpToolSetKey, "core")
+	coreResp := srv.Dispatch(coreCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("4"), Method: "tools/list"})
+	coreTools := coreResp.Result.(map[string]any)["tools"].([]ToolDef)
+	if len(coreTools) != 12 {
+		t.Fatalf("expected 12 core profile tools, got %d", len(coreTools))
+	}
+
+	wrCtx := context.WithValue(context.Background(), mcpToolSetKey, "war-room")
+	wrResp := srv.Dispatch(wrCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("5"), Method: "tools/list"})
+	wrTools := wrResp.Result.(map[string]any)["tools"].([]ToolDef)
+	if len(wrTools) != 6 {
+		t.Fatalf("expected 6 war-room profile tools, got %d", len(wrTools))
+	}
+
+	// Verify compact Markdown context_pack formatter
+	md := formatContextPackMarkdown(map[string]any{
+		"query":            "auth",
+		"estimated_tokens": 120,
+		"memories":         []map[string]any{{"key": "rule.a", "content": "always cache"}},
+		"chunks":           []map[string]any{{"title": "Auth", "document_id": "d1", "lines": "1-10", "snippet": "hello"}},
+	})
+	if !strings.Contains(md, "# Context: auth") || !strings.Contains(md, "**rule.a**") || !strings.Contains(md, "### Auth (`d1` L1-10)") {
+		t.Fatalf("unexpected markdown pack: %q", md)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,14 +28,27 @@ var RoleRank = map[string]int{
 	"owner":     5,
 }
 
+type cachedSession struct {
+	tenantID    uuid.UUID
+	principalID uuid.UUID
+	expiresAt   time.Time
+	lastTouch   time.Time
+}
+
 // Service owns identity, credentials, PATs, delegations, unified Fail-Closed Authorize() and auditing.
 type Service struct {
 	appPool   *db.Pool // xingyu_app (FORCE RLS)
 	adminPool *db.Pool // xingyu_migrator / bootstrap only for global principal/tenant lookup
+	sessMu    sync.RWMutex
+	sessCache map[string]cachedSession
 }
 
 func NewService(appPool, adminPool *db.Pool) *Service {
-	return &Service{appPool: appPool, adminPool: adminPool}
+	return &Service{
+		appPool:   appPool,
+		adminPool: adminPool,
+		sessCache: make(map[string]cachedSession),
+	}
 }
 
 // BootstrapResult summarizes the one-time system initialization.

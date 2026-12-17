@@ -73,27 +73,13 @@ func (s *Service) LoginPassword(ctx context.Context, email, password, userAgent,
 	}, nil
 }
 
-// AuthenticateSession validates a session token (Bearer or Cookie) and returns PrincipalContext.
-func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) (*domain.PrincipalContext, error) {
-	var principalID, tenantID uuid.UUID
-	var status string
-	var authEpoch int64
-	err := s.adminPool.QueryRow(ctx, `
-		SELECT s.principal_id, s.tenant_id, p.status, p.authorization_epoch
-		FROM auth_sessions s
-		JOIN principals p ON p.id = s.principal_id
-		WHERE s.session_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()
-	`, security.SHA256Hex(sessionToken)).Scan(&principalID, &tenantID, &status, &authEpoch)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "session invalid or expired", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if status != "active" {
-		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "account is disabled", nil)
-	}
-	_, _ = s.adminPool.Exec(ctx, `UPDATE auth_sessions SET last_seen_at = NOW() WHERE session_hash = $1`, security.SHA256Hex(sessionToken))
+const (
+	sessionCacheTTL     = 15 * time.Second
+	sessionTouchMinGap  = 60 * time.Second
+	sessionCacheMaxSize = 2048
+)
+
+func buildUserPrincipalContext(tenantID, principalID uuid.UUID) *domain.PrincipalContext {
 	return &domain.PrincipalContext{
 		TenantID:     tenantID,
 		ActorID:      principalID,
@@ -105,14 +91,93 @@ func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) 
 			"publication:publish": true,
 			"admin:manage":        true,
 		},
-	}, nil
+	}
 }
 
-// LogoutSession revokes a human session token.
+// AuthenticateSession validates a session token (Bearer or Cookie) and returns PrincipalContext.
+// Uses a bounded 15s in-memory cache (keyed by SHA-256 hash, evicted immediately on logout) and throttled
+// async last_seen_at writes so parallel Studio requests never contend on auth_sessions row locks.
+func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) (*domain.PrincipalContext, error) {
+	hash := security.SHA256Hex(sessionToken)
+	now := time.Now()
+
+	if s.sessCache != nil {
+		s.sessMu.RLock()
+		entry, ok := s.sessCache[hash]
+		s.sessMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) {
+			return buildUserPrincipalContext(entry.tenantID, entry.principalID), nil
+		}
+	}
+
+	var principalID, tenantID uuid.UUID
+	var status string
+	var authEpoch int64
+	err := s.adminPool.QueryRow(ctx, `
+		SELECT s.principal_id, s.tenant_id, p.status, p.authorization_epoch
+		FROM auth_sessions s
+		JOIN principals p ON p.id = s.principal_id
+		WHERE s.session_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()
+	`, hash).Scan(&principalID, &tenantID, &status, &authEpoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "session invalid or expired", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != "active" {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "account is disabled", nil)
+	}
+
+	shouldTouch := true
+	s.sessMu.Lock()
+	if s.sessCache == nil {
+		s.sessCache = make(map[string]cachedSession)
+	}
+	if prev, ok := s.sessCache[hash]; ok && now.Sub(prev.lastTouch) < sessionTouchMinGap {
+		shouldTouch = false
+	}
+	if len(s.sessCache) >= sessionCacheMaxSize {
+		for k, v := range s.sessCache {
+			if !now.Before(v.expiresAt) {
+				delete(s.sessCache, k)
+			}
+		}
+		if len(s.sessCache) >= sessionCacheMaxSize {
+			s.sessCache = make(map[string]cachedSession)
+		}
+	}
+	lastTouch := now
+	if !shouldTouch {
+		lastTouch = s.sessCache[hash].lastTouch
+	}
+	s.sessCache[hash] = cachedSession{
+		tenantID:    tenantID,
+		principalID: principalID,
+		expiresAt:   now.Add(sessionCacheTTL),
+		lastTouch:   lastTouch,
+	}
+	s.sessMu.Unlock()
+
+	if shouldTouch {
+		go func(h string) {
+			tctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, _ = s.adminPool.Exec(tctx, `UPDATE auth_sessions SET last_seen_at = NOW() WHERE session_hash = $1`, h)
+		}(hash)
+	}
+	return buildUserPrincipalContext(tenantID, principalID), nil
+}
+
+// LogoutSession revokes a human session token and immediately evicts it from RAM cache.
 func (s *Service) LogoutSession(ctx context.Context, sessionToken string) error {
+	hash := security.SHA256Hex(sessionToken)
+	s.sessMu.Lock()
+	delete(s.sessCache, hash)
+	s.sessMu.Unlock()
 	_, err := s.adminPool.Exec(ctx, `
 		UPDATE auth_sessions SET revoked_at = NOW() WHERE session_hash = $1 AND revoked_at IS NULL
-	`, security.SHA256Hex(sessionToken))
+	`, hash)
 	return err
 }
 

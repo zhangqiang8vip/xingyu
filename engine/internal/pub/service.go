@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -65,11 +66,33 @@ type Publication struct {
 	WithdrawnAt          *time.Time     `json:"withdrawn_at,omitempty"`
 }
 
+type publicListCacheEntry struct {
+	site      *Site
+	posts     []Publication
+	expiresAt time.Time
+}
+
+type publicListInflight struct {
+	done  chan struct{}
+	site  *Site
+	posts []Publication
+	err   error
+}
+
 type Service struct {
-	appPool    *db.Pool
-	authSvc    *auth.Service
-	catalog    *components.Catalog
-	publicBase string
+	appPool      *db.Pool
+	authSvc      *auth.Service
+	catalog      *components.Catalog
+	publicBase   string
+	listMu       sync.Mutex
+	listCache    map[string]publicListCacheEntry
+	listInflight map[string]*publicListInflight
+}
+
+func (s *Service) invalidatePublicListCache() {
+	s.listMu.Lock()
+	s.listCache = nil
+	s.listMu.Unlock()
 }
 
 func NewService(appPool *db.Pool, authSvc *auth.Service, catalog *components.Catalog, publicBase string) *Service {
@@ -242,6 +265,7 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 	if err != nil {
 		return nil, err
 	}
+	s.invalidatePublicListCache()
 	return &Publication{
 		ID:                   pubID,
 		SiteID:               in.SiteID,
@@ -264,7 +288,7 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 
 // Retract immediately blocks public access, bumps security_epoch, and purges public chunks.
 func (s *Service) Retract(ctx context.Context, pc *domain.PrincipalContext, logicalPubID uuid.UUID) error {
-	return s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var siteID, docID uuid.UUID
 		err := tx.QueryRow(ctx, `
 			UPDATE publications
@@ -281,16 +305,63 @@ func (s *Service) Retract(ctx context.Context, pc *domain.PrincipalContext, logi
 		_, _ = tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = TRUE AND publication_site_id = $2`, docID, siteID)
 		return s.authSvc.WriteAuditTx(ctx, tx, pc, "publication.retract", "publication", &logicalPubID, "allow", "", nil)
 	})
+	if err == nil {
+		s.invalidatePublicListCache()
+	}
+	return err
 }
 
 // ListPublicPosts reads ONLY published public snapshots via WithPublicReadTx (never touches private documents!).
+// Uses 5s bounded micro-cache + in-flight singleflight deduplication; invalidated immediately on Publish/Retract.
 func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limit int) (*Site, []Publication, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
+	key := fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(handleOrHost)), limit)
+	now := time.Now()
+
+	s.listMu.Lock()
+	if s.listCache != nil {
+		if hit, ok := s.listCache[key]; ok && now.Before(hit.expiresAt) {
+			s.listMu.Unlock()
+			return hit.site, hit.posts, nil
+		}
+	}
+	if s.listInflight != nil {
+		if call, ok := s.listInflight[key]; ok {
+			s.listMu.Unlock()
+			select {
+			case <-call.done:
+				return call.site, call.posts, call.err
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+	} else {
+		s.listInflight = make(map[string]*publicListInflight)
+	}
+	call := &publicListInflight{done: make(chan struct{})}
+	s.listInflight[key] = call
+	s.listMu.Unlock()
+
 	var site Site
 	var posts []Publication
-	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+	var err error
+	defer func() {
+		call.site, call.posts, call.err = &site, posts, err
+		s.listMu.Lock()
+		delete(s.listInflight, key)
+		if err == nil {
+			if s.listCache == nil || len(s.listCache) >= 128 {
+				s.listCache = make(map[string]publicListCacheEntry)
+			}
+			s.listCache[key] = publicListCacheEntry{site: &site, posts: posts, expiresAt: time.Now().Add(5 * time.Second)}
+		}
+		s.listMu.Unlock()
+		close(call.done)
+	}()
+
+	err = s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
 			FROM publication_sites
