@@ -14,6 +14,21 @@ import { collectSiteHealth } from "@/db/health";
 import { cspHeaderFor, cspModeLabel, summarizeCspReport, CSP_REPORT_PATH } from "@/domain/security/csp";
 import { hasRequestIdentity, isHtmlDocumentRequest, isPublicDocumentRequest, publicDocumentCacheControl, publicDocumentCacheKey, publicDocumentCategory, publicDocumentStorageCacheControl, readPublicContentRevision, responseAllowsPublicStorage } from "./public-document-cache";
 import { normalizeImageOutputFormat } from "@/domain/media/image-transform";
+import { workerErrorResponse, type WorkerErrorCode } from "./error-page";
+
+function isUpstreamGatewayError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const text = `${error.name} ${error.message}`.toLowerCase();
+  return (
+    text.includes("fetch failed") ||
+    text.includes("network") ||
+    text.includes("econnrefused") ||
+    text.includes("timed out") ||
+    text.includes("timeout") ||
+    text.includes("bad gateway") ||
+    text.includes("upstream")
+  );
+}
 
 declare const __XINGYU_BUILD_ID__: string | undefined;
 const WORKER_BUILD_ID =
@@ -201,8 +216,7 @@ async function readCspReport(request: Request, limit = 8192): Promise<unknown> {
   try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { return null; }
 }
 
-const worker = {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const requestStartedAt = performance.now();
     const url = new URL(request.url);
     const goMode = isGoEngineBackend(env);
@@ -427,6 +441,43 @@ const worker = {
       response.headers.set("X-Xingyu-Cache", "MISS");
     }
     return response;
+}
+
+const worker = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const htmlDoc = isHtmlDocumentRequest(request) && !request.headers.has("RSC") && !url.searchParams.has("_rsc");
+    try {
+      const res = await handleWorkerFetch(request, env, ctx);
+      if (htmlDoc && (res.status === 502 || res.status === 503) && !res.headers.has("X-Xingyu-Error-Page")) {
+        return addSecurityHeaders(
+          workerErrorResponse(res.status as WorkerErrorCode, readLangCookie(request), url.pathname),
+          url,
+          false,
+          null,
+          false,
+          true,
+        );
+      }
+      return res;
+    } catch (error) {
+      if (!htmlDoc) throw error;
+      const code: WorkerErrorCode = isUpstreamGatewayError(error) ? 502 : 500;
+      console.error(JSON.stringify({
+        event: "worker_html_error",
+        code,
+        path: url.pathname,
+        errorType: error instanceof Error ? error.name : typeof error,
+      }));
+      return addSecurityHeaders(
+        workerErrorResponse(code, readLangCookie(request), url.pathname),
+        url,
+        false,
+        null,
+        false,
+        true,
+      );
+    }
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
