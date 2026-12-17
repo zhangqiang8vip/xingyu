@@ -8,6 +8,85 @@ import type { Space, Summary } from "./demo";
 
 type DocItem = Summary & { tags?: string[] };
 
+type SpaceNode = {
+  space: Space;
+  depth: number;
+  shade: number;
+  children: SpaceNode[];
+};
+
+/** 将平铺的 spaces 列表按 parent_space_id 组装为防环层级树；缺失父节点时安全兜底为根节点。 */
+function buildSpaceTree(spaces: Space[]): { roots: SpaceNode[]; byId: Map<string, Space>; parentMap: Map<string, string | null> } {
+  const byId = new Map<string, Space>();
+  for (const s of spaces) byId.set(s.id, s);
+
+  const childrenMap = new Map<string | null, Space[]>();
+  const parentMap = new Map<string, string | null>();
+  for (const s of spaces) {
+    const rawParent = s.parent_space_id || null;
+    const validParent = rawParent && rawParent !== s.id && byId.has(rawParent) ? rawParent : null;
+    parentMap.set(s.id, validParent);
+    const list = childrenMap.get(validParent) ?? [];
+    list.push(s);
+    childrenMap.set(validParent, list);
+  }
+
+  const visited = new Set<string>();
+  function visit(space: Space, depth: number, shade: number): SpaceNode {
+    visited.add(space.id);
+    const kids = (childrenMap.get(space.id) ?? [])
+      .filter(k => !visited.has(k.id))
+      .map(k => visit(k, depth + 1, shade));
+    return { space, depth, shade, children: kids };
+  }
+
+  const roots: SpaceNode[] = [];
+  let rootIdx = 0;
+  for (const s of childrenMap.get(null) ?? []) {
+    if (!visited.has(s.id)) {
+      roots.push(visit(s, 0, rootIdx % 4));
+      rootIdx++;
+    }
+  }
+  // Cycle fallback: any unvisited spaces become top-level roots so no space is ever hidden
+  for (const s of spaces) {
+    if (!visited.has(s.id)) {
+      roots.push(visit(s, 0, rootIdx % 4));
+      rootIdx++;
+    }
+  }
+  return { roots, byId, parentMap };
+}
+
+function getSpaceAncestors(id: string, byId: Map<string, Space>, parentMap: Map<string, string | null>): Space[] {
+  const chain: Space[] = [];
+  const seen = new Set<string>([id]);
+  let cur = parentMap.get(id) ?? null;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const sp = byId.get(cur);
+    if (!sp) break;
+    chain.unshift(sp);
+    cur = parentMap.get(cur) ?? null;
+  }
+  return chain;
+}
+
+function collectDescendantIds(id: string, spaces: Space[]): Set<string> {
+  const blocked = new Set<string>([id]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const s of spaces) {
+      if (s.parent_space_id && blocked.has(s.parent_space_id) && !blocked.has(s.id)) {
+        blocked.add(s.id);
+        added = true;
+      }
+    }
+  }
+  return blocked;
+}
+
 function SpaceDialog({ api, current, spaces, editing, done, close }: {
   api: Writer; current: Space; spaces: Space[]; editing: boolean; done: (item: Space) => void; close: () => void;
 }) {
@@ -16,11 +95,21 @@ function SpaceDialog({ api, current, spaces, editing, done, close }: {
   const [name, setName] = useState(editing ? current.name : "");
   const [description, setDescription] = useState(editing ? current.description : "");
   const [workspace, setWorkspace] = useState(current.workspace_id);
+  const [parentId, setParentId] = useState(editing ? (current.parent_space_id ?? "") : "");
   const workspaces = Array.from(new Map(spaces.map(s => [s.workspace_id, s.name])));
+  const blockedIds = useMemo(() => (editing ? collectDescendantIds(current.id, spaces) : new Set<string>()), [editing, current.id, spaces]);
+  const parentOptions = useMemo(() => [
+    { value: "", label: t("无（作为顶级空间）", "None (top-level space)") },
+    ...spaces
+      .filter(s => !blockedIds.has(s.id))
+      .map(s => ({ value: s.id, label: s.name })),
+  ], [spaces, blockedIds, t]);
   return <Modal title={editing ? t("编辑空间", "Edit space") : t("新建空间", "New space")} t={t} busy={task.busy} close={close}>
     <form className="st-stack" onSubmit={e => {
       e.preventDefault();
-      if (name.trim()) void task.run(async () => done(await api.space(name.trim(), description, workspace, editing ? current : undefined)));
+      if (name.trim()) {
+        void task.run(async () => done(await api.space(name.trim(), description, workspace, editing ? current : undefined, parentId || null)));
+      }
     }}>
       {!editing && workspaces.length > 1 && <label>{t("所属工作区", "Workspace")}
         <SelectMenu
@@ -30,6 +119,14 @@ function SpaceDialog({ api, current, spaces, editing, done, close }: {
           onChange={setWorkspace}
         />
       </label>}
+      <label>{t("上级空间（可选）", "Parent space (optional)")}
+        <SelectMenu
+          ariaLabel={t("上级空间", "Parent space")}
+          value={parentId}
+          options={parentOptions}
+          onChange={setParentId}
+        />
+      </label>
       <label>{t("空间名称", "Space name")}<input className="st-field" required value={name}
         placeholder={t("例如，工程架构手册", "e.g. Architecture Handbook")} onChange={e => setName(e.target.value)} /></label>
       <label>{t("简介（可选）", "Description (optional)")}<textarea rows={3} className="st-field" value={description}
@@ -40,7 +137,9 @@ function SpaceDialog({ api, current, spaces, editing, done, close }: {
   </Modal>;
 }
 
-function Documents({ api, space, shade, edit }: { api: Writer; space: Space; shade: number; edit: () => void }) {
+function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
+  api: Writer; space: Space; shade: number; ancestors: Space[]; onSelectSpace: (id: string) => void; edit: () => void;
+}) {
   const { t, demo, documents } = api;
   const state = useRead(useCallback(() => documents(space.id) as Promise<DocItem[]>, [documents, space.id]));
   const [query, setQuery] = useState("");
@@ -69,6 +168,17 @@ function Documents({ api, space, shade, edit }: { api: Writer; space: Space; sha
       <div className="wr-space-hero-main">
         <span className="wr-space-emblem" data-shade={shade}><Icon name="layers" size={21} /></span>
         <div className="wr-space-hero-copy">
+          {ancestors.length > 0 && (
+            <nav className="wr-space-crumb" aria-label={t("空间层级路径", "Space breadcrumb")}>
+              {ancestors.map(a => (
+                <span key={a.id} className="wr-space-crumb-seg">
+                  <button type="button" onClick={() => onSelectSpace(a.id)}>{a.name}</button>
+                  <span aria-hidden="true">/</span>
+                </span>
+              ))}
+              <span className="wr-space-crumb-cur">{space.name}</span>
+            </nav>
+          )}
           <div className="wr-name">
             <h2>{space.name}</h2>
             {state.data && <small>{state.data.length} {t("篇", "docs")}</small>}
@@ -271,15 +381,82 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
   const state = useRead(api.spaces);
   const [selected, setSelected] = useState(spaceId);
   const [dialog, setDialog] = useState<"create" | "edit">();
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const spaces = state.data ?? [];
+  const tree = useMemo(() => buildSpaceTree(spaces), [spaces]);
+
   if (!state.data) return <Pending state={state} t={t} />;
-  const spaces = state.data;
   const currentIndex = Math.max(0, spaces.findIndex(s => s.id === selected));
   const current = spaces[currentIndex] ?? spaces[0];
   if (!current) return <div className="st-panel wr-empty">{t("还没有可用空间，请联系管理员为你分配空间。", "Ask your administrator for access to a space.")}</div>;
 
+  const ancestors = getSpaceAncestors(current.id, tree.byId, tree.parentMap);
+
   function choose(id: string) {
     setSelected(id);
     history.replaceState(history.state, "", studioUrl("library", demo, { space: id }));
+  }
+
+  function toggleFold(id: string) {
+    setCollapsed(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function renderTreeNodes(nodes: SpaceNode[]) {
+    return nodes.map(node => {
+      const { space, depth, shade, children } = node;
+      const active = space.id === current.id;
+      const hasKids = children.length > 0;
+      const isCollapsed = hasKids && collapsed.has(space.id);
+      return (
+        <div key={space.id} className="wr-space-branch" data-depth={depth}>
+          <div
+            className={"wr-space-row" + (active ? " is-active" : "")}
+            style={depth > 0 ? { paddingLeft: Math.min(depth, 4) * 16 } : undefined}
+          >
+            {hasKids ? (
+              <button
+                type="button"
+                className={"wr-space-toggle" + (isCollapsed ? " is-collapsed" : "")}
+                onClick={() => toggleFold(space.id)}
+                aria-expanded={!isCollapsed}
+                aria-label={isCollapsed ? t("展开子空间", "Expand subspaces") : t("收起子空间", "Collapse subspaces")}
+              >
+                <Icon name="down" size={13} />
+              </button>
+            ) : (
+              <span className="wr-space-toggle-spacer" aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              role="option"
+              aria-selected={active}
+              className={"wr-space-item" + (depth > 0 ? " is-child" : "")}
+              onClick={() => choose(space.id)}
+            >
+              <span className="wr-space-dot" data-shade={shade}>
+                <Icon name={depth > 0 ? "layers" : "folder"} size={depth > 0 ? 14 : 16} />
+              </span>
+              <span className="wr-space-copy">
+                <b>{space.name}</b>
+                {depth === 0 && <small>{space.description || t("知识文档空间", "Knowledge space")}</small>}
+              </span>
+              {isCollapsed && <span className="wr-space-kid-count">+{children.length}</span>}
+              {active && <Icon name="check" size={14} />}
+            </button>
+          </div>
+          {hasKids && !isCollapsed && (
+            <div className="wr-space-children">
+              {renderTreeNodes(children)}
+            </div>
+          )}
+        </div>
+      );
+    });
   }
 
   return <div className="wr-lib-layout">
@@ -296,26 +473,7 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
       </div>
 
       <div className="wr-space-list" role="listbox" aria-label={t("切换知识空间", "Switch space")}>
-        {spaces.map((space, i) => {
-          const active = space.id === current.id;
-          return (
-            <button
-              key={space.id}
-              type="button"
-              role="option"
-              aria-selected={active}
-              className="wr-space-item"
-              onClick={() => choose(space.id)}
-            >
-              <span className="wr-space-dot" data-shade={i % 4}><Icon name="folder" size={16} /></span>
-              <span className="wr-space-copy">
-                <b>{space.name}</b>
-                <small>{space.description || t("知识文档空间", "Knowledge space")}</small>
-              </span>
-              {active && <Icon name="check" size={15} />}
-            </button>
-          );
-        })}
+        {renderTreeNodes(tree.roots)}
       </div>
 
       <div className="wr-rail-foot">
@@ -331,7 +489,15 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
       </div>
     </aside>
 
-    <Documents api={api} space={current} shade={currentIndex % 4} key={current.id} edit={() => setDialog("edit")} />
+    <Documents
+      api={api}
+      space={current}
+      shade={currentIndex % 4}
+      ancestors={ancestors}
+      onSelectSpace={choose}
+      key={current.id}
+      edit={() => setDialog("edit")}
+    />
 
     {dialog && <SpaceDialog api={api} spaces={spaces} current={current} editing={dialog === "edit"} close={() => setDialog(undefined)} done={item => {
       state.setData(dialog === "create" ? [...spaces, item] : spaces.map(space => space.id === item.id ? item : space));

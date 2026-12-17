@@ -1,6 +1,6 @@
 import type { Language } from "../publication";
 
-export type Space = { id: string; name: string; workspace_id: string; description: string; parent_space_id?: string };
+export type Space = { id: string; name: string; workspace_id: string; description: string; parent_space_id?: string | null; depth?: number };
 export type Summary = {
   id: string; space_id: string; title: string; slug: string; summary: string; head_version: number; updated_at: string;
 };

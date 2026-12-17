@@ -55,16 +55,27 @@ export function writingApi(demo: boolean, lang: Language) {
     async spaces(): Promise<Space[]> {
       return demo ? local().spaces : (await request<{ spaces: Space[] }>("/api/v1/spaces")).spaces ?? [];
     },
-    async space(name: string, description: string, workspace: string, edit?: Space) {
+    async space(name: string, description: string, workspace: string, edit?: Space, parentSpaceId?: string | null) {
+      const parentVal = parentSpaceId ? parentSpaceId : null;
       if (!demo) {
         if (edit) {
-          await request("/api/v1/spaces/" + encodeURIComponent(edit.id), send({ name, description }, "PATCH"));
-          return { ...edit, name, description };
+          const payload: Record<string, unknown> = { name, description };
+          if (parentSpaceId !== undefined) payload.parent_space_id = parentVal;
+          await request("/api/v1/spaces/" + encodeURIComponent(edit.id), send(payload, "PATCH"));
+          return { ...edit, name, description, parent_space_id: parentSpaceId !== undefined ? parentVal : edit.parent_space_id };
         }
-        return request<Space>("/api/v1/spaces", send({ name, description, workspace_id: workspace }));
+        const payload: Record<string, unknown> = { name, description, workspace_id: workspace };
+        if (parentVal) payload.parent_space_id = parentVal;
+        return request<Space>("/api/v1/spaces", send(payload));
       }
       const state = local();
-      const item = { id: edit?.id ?? crypto.randomUUID(), workspace_id: workspace, name, description };
+      const item: Space = {
+        id: edit?.id ?? crypto.randomUUID(),
+        workspace_id: workspace,
+        name,
+        description,
+        parent_space_id: parentSpaceId !== undefined ? parentVal : edit?.parent_space_id ?? null,
+      };
       if (edit) state.spaces = state.spaces.map(s => s.id === edit.id ? item : s);
       else state.spaces.push(item);
       storeDemo(state);
