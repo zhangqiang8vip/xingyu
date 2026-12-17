@@ -99,7 +99,7 @@ function SiteThreads({
           onChange={setSlug}
         />
       </label>
-      <a className="st-btn" style={{ minHeight: 40 }} href={(api.demo ? "/studio/blog?demo=1" : "/blog/"+encodeURIComponent(site.handle))+"#read/"+encodeURIComponent(post.slug)}
+      <a className="st-btn" style={{ minHeight: 40 }} href={api.demo ? "/studio/blog?demo=1#read/" + encodeURIComponent(post.slug) : "/blog/" + encodeURIComponent(site.handle) + "/" + encodeURIComponent(post.slug)}
         rel="noreferrer" target="_blank">{api.t("阅读文章","Read post")} ↗</a>
     </div>
     <Thread key={post.slug} slug={post.slug} handle={site.handle} api={api}/>

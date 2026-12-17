@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadBlog, readEntry } from "../features/islands/publication.ts";
+import { loadBlog, loadBlogEntry, postUrl, readEntry } from "../features/islands/publication.ts";
 import { createDemoDocument, readDemo, readDemoPreview, storeDemo } from "../features/islands/writing/demo.ts";
 
 const base = "https://engine.test";
@@ -15,13 +15,13 @@ test("Go lists only public summaries, keeping both Markdown copies and tenant da
   const blog = await loadBlog(base,"Mori");
   assert.equal(fetch.mock.callCount(),1);
   const [path,opts] = fetch.mock.calls[0].arguments;
-  assert.equal(path,"https://engine.test/public/v1/sites/Mori/posts");
+  assert.equal(path,"https://engine.test/public/v1/sites/Mori/posts?summary_only=1");
   assert.equal(opts.cache,"no-store");
   assert.equal(blog.title,"海港");
   assert.equal("tenant_id" in blog,false);
   assert.deepEqual(blog.posts.map(p=>p.slug),[post.slug,"notes"]);
   const {image,...entry} = blog.posts[0];
-  assert.match(image,/^\/images\//);
+  assert.equal(image,"");
   assert.deepEqual(entry,{slug:post.slug,title:"山路",summary:"初雪之前",tags:["徒步"],date:post.published_at,minutes:2});
   assert.deepEqual(blog.posts[1].tags,[]);
   assert.equal(blog.posts[1].minutes,3);
@@ -44,6 +44,45 @@ test("blog and reader reject invalid path segments before contacting the engine"
     await assert.rejects(readEntry("mori",invalid,new AbortController().signal));
   }
   assert.equal(fetch.mock.callCount(),0);
+});
+
+test("loadBlogEntry resolves direct single-post snapshots for /blog/<slug> and /blog/<handle>/<slug> while rejecting private or invalid targets", async t => {
+  const directPost = {
+    slug: "claude-zh-wsl2-isolated-mirror-guide",
+    visibility: "public",
+    title: "在 Windows 上优雅用 Claude：美区隔离 + 全自动中文镜像",
+    summary: "WSL2 隔离与中文镜像指南",
+    tags: ["Claude", "WSL2"],
+    published_at: "2026-12-17T08:42:04Z",
+    cover_image: "/api/engine/api/v1/blobs/01a28329-907b-7c0e-a532-732735f2c3a7",
+    reading_minutes: 19,
+    snapshot_markdown: "# 在 Windows 上优雅用 Claude\n\n![宽屏](/api/engine/api/v1/blobs/01a28329-907b-7c0e-a532-732735f2c3a7)",
+  };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ site, post: directPost }));
+
+  const hit = await loadBlogEntry(base, "mori", directPost.slug);
+  assert.notEqual(typeof hit, "string");
+  assert.equal(fetch.mock.calls[0].arguments[0], "https://engine.test/public/v1/sites/mori/posts/claude-zh-wsl2-isolated-mirror-guide");
+  assert.equal(hit.blog.handle, "mori");
+  assert.equal(hit.entry.slug, directPost.slug);
+  assert.equal(hit.entry.image, directPost.cover_image);
+  assert.equal(hit.entry.minutes, 19);
+  assert.equal(hit.body, directPost.snapshot_markdown);
+  assert.equal(postUrl(hit.blog, hit.entry.slug), "/blog/mori/claude-zh-wsl2-isolated-mirror-guide");
+
+  // Unlisted posts resolve via direct URL, while private/members_only posts return "missing"
+  fetch.mock.mockImplementationOnce(async () => Response.json({ site, post: { ...directPost, visibility: "unlisted" } }));
+  const unlistedHit = await loadBlogEntry(base, "mori", directPost.slug);
+  assert.notEqual(typeof unlistedHit, "string");
+  assert.equal(unlistedHit.visibility, "unlisted");
+
+  fetch.mock.mockImplementationOnce(async () => Response.json({ site, post: { ...directPost, visibility: "members_only" } }));
+  assert.equal(await loadBlogEntry(base, "mori", directPost.slug), "missing");
+
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+  assert.equal(await loadBlogEntry(base, "mori", "nonexistent-slug"), "missing");
+
+  assert.equal(await loadBlogEntry(base, "mori", "../secret"), "missing");
 });
 
 test("failures are separate from an empty blog", async t => {

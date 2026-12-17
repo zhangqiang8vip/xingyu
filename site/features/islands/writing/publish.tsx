@@ -61,7 +61,7 @@ function PublishedList({ api, site }: { api: Writer; site: Site }) {
         <small>{t("发布于", "Published")} · {formatTime(post.published_at, api)}</small>
       </div>
       <div className="wr-actions">
-        <a className="st-btn" href={blogPath(demo, site) + "#read/" + encodeURIComponent(post.slug)}
+        <a className="st-btn" href={demo ? blogPath(demo, site) + "#read/" + encodeURIComponent(post.slug) : blogPath(demo, site) + "/" + encodeURIComponent(post.slug)}
           target="_blank" rel="noreferrer"><Icon name="eye" size={14}/>{t("阅读", "Read")}<Icon name="external" size={13}/></a>
         <a className="st-btn" href={studioUrl("editor", demo, { doc: post.source_document_id })} data-route-transition="none"><Icon name="pen" size={14}/>{t("编辑源稿", "Edit draft")}</a>
         <button className="st-btn wr-danger" onClick={() => { task.clear(); setTarget(post); }}>{t("撤回", "Retract")}</button>

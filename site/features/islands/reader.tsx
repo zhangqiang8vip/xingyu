@@ -5,7 +5,7 @@ import { formatLongDate } from "@/app/content-utils";
 import type { Locale } from "./chrome";
 import { Icon } from "./icons";
 import { MinimapOutline, OverflowTags } from "./overflow-kit";
-import { readEntry, type Entry, type Publication } from "./publication";
+import { blogUrl, postUrl, readEntry, type Entry, type Publication } from "./publication";
 import { useRegisterAskContext } from "./global-ask/context-bus";
 import { extractOutline } from "./writing/blocks-catalog";
 
@@ -13,7 +13,7 @@ const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 const Discussion = lazy(() => import("./discussion"));
 const englishDate = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", dateStyle: "medium" });
 
-export function CopyLink({ locale: { t } }: { locale: Locale }) {
+export function CopyLink({ locale: { t }, url }: { locale: Locale; url?: string }) {
   const [status, setStatus] = useState<"idle" | "done" | "failed">("idle");
   useEffect(() => {
     if (status === "idle") return;
@@ -24,7 +24,8 @@ export function CopyLink({ locale: { t } }: { locale: Locale }) {
     : status === "done" ? t("已复制", "Copied") : t("复制链接", "Copy link");
   return <button className="is-icon is-copy" type="button" title={message} aria-label={message} onClick={async () => {
     try {
-      await navigator.clipboard.writeText(location.href);
+      const target = url ? new URL(url, location.origin).href : location.href;
+      await navigator.clipboard.writeText(target);
       setStatus("done");
     } catch { setStatus("failed"); }
   }}>
@@ -43,29 +44,35 @@ function ReaderContent({
   entry,
   locale,
   showToc,
+  preloadedBody,
 }: {
   handle: string;
   entry: Entry;
   locale: Locale;
   showToc: boolean;
+  preloadedBody?: string;
 }) {
   const { lang, t } = locale;
-  const [body, setBody] = useState<string | null>();
+  const [loaded, setLoaded] = useState<{ slug: string; text: string | null }>();
   const [attempt, setAttempt] = useState(0);
   const articleRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (entry.body !== undefined) return;
+    fetch("/api/engine/public/v1/views/" + encodeURIComponent(entry.slug), { method: "POST", credentials: "omit" }).catch(() => {});
+  }, [entry.slug, entry.body]);
+
+  useEffect(() => {
+    if (entry.body !== undefined || preloadedBody !== undefined) return;
     const controller = new AbortController();
-    fetch("/api/engine/public/v1/views/" + encodeURIComponent(entry.slug), { method: "POST", credentials: "omit", signal: controller.signal }).catch(() => {});
     readEntry(handle, entry.slug, controller.signal).then(
-      text => { if (!controller.signal.aborted) setBody(text); },
-      () => { if (!controller.signal.aborted) setBody(null); },
+      text => { if (!controller.signal.aborted) setLoaded({ slug: entry.slug, text }); },
+      () => { if (!controller.signal.aborted) setLoaded({ slug: entry.slug, text: null }); },
     );
     return () => controller.abort();
-  }, [entry.slug, entry.body, handle, attempt]);
+  }, [entry.slug, entry.body, preloadedBody, handle, attempt]);
 
-  const content = entry.body ?? body;
+  const content = entry.body ?? preloadedBody ?? (loaded?.slug === entry.slug ? loaded.text : undefined);
   const headings = useMemo(() => extractOutline(content ?? ""), [content]);
   const charCount = useMemo(() => Array.from((content ?? "").replace(/\s/g, "")).length, [content]);
 
@@ -89,7 +96,7 @@ function ReaderContent({
   if (content === null) {
     return <div className="is-empty" role="alert">
       {t("暂时无法读取这篇文章，可能已撤回。", "This post is unavailable. It may have been withdrawn.")}
-      <button type="button" onClick={() => { setBody(undefined); setAttempt(n => n + 1); }}>{t("重试", "Retry")}</button>
+      <button type="button" onClick={() => { setLoaded(undefined); setAttempt(n => n + 1); }}>{t("重试", "Retry")}</button>
     </div>;
   }
 
@@ -146,30 +153,37 @@ function ReaderContent({
   </div>;
 }
 
-function ReaderDialog({ entry, blog, locale }: { entry: Entry; blog: Publication; locale: Locale }) {
+function ReaderDialog({
+  entry,
+  blog,
+  locale,
+  preloadedBody,
+  onClose,
+}: {
+  entry: Entry;
+  blog: Publication;
+  locale: Locale;
+  preloadedBody?: string;
+  onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [progress, setProgress] = useState(0);
   const [showToc, setShowToc] = useState(true);
 
   useEffect(() => {
     const node = dialog.current!;
-    node.showModal();
+    if (!node.open) node.showModal();
     node.focus();
-    return () => node.close();
+    return () => { if (node.open) node.close(); };
   }, []);
-
-  function close() {
-    history.replaceState(history.state, "", location.pathname + location.search);
-    window.dispatchEvent(new Event("hashchange"));
-  }
 
   return <dialog
     className="is-reader"
     ref={dialog}
     tabIndex={-1}
     aria-label={entry.title}
-    onCancel={event => { event.preventDefault(); close(); }}
-    onClick={event => { if (event.target === event.currentTarget) close(); }}
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}
     onScroll={event => {
       const el = event.currentTarget;
       const max = el.scrollHeight - el.clientHeight;
@@ -192,22 +206,72 @@ function ReaderDialog({ entry, blog, locale }: { entry: Entry; blog: Publication
         >
           <Icon name="list" size={18} />
         </button>
-        <CopyLink locale={locale} />
-        <button type="button" className="is-icon" aria-label={locale.t("关闭", "Close")} onClick={close}>
+        <CopyLink locale={locale} url={!blog.sample ? postUrl(blog, entry.slug) : undefined} />
+        <button type="button" className="is-icon" aria-label={locale.t("关闭", "Close")} onClick={onClose}>
           <Icon name="close" size={21} />
         </button>
         <div className="rd-modal-progress" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
       </div>
       <div className="is-reader-content">
-        <ReaderContent handle={blog.handle} entry={entry} locale={locale} showToc={showToc} />
+        <ReaderContent handle={blog.handle} entry={entry} locale={locale} showToc={showToc} preloadedBody={preloadedBody} />
       </div>
     </div>
   </dialog>;
 }
 
-/** 支持分享、浏览器后退以及直接打开带有文章片段的链接。 */
-export function ArticleReader({ blog, locale }: { blog: Publication; locale: Locale }) {
+/** 支持直链 (/blog/<slug>、/blog/<handle>/<slug>)、锚点 (#read/<slug>) 以及浏览器前进后退。 */
+export function ArticleReader({
+  blog,
+  locale,
+  initialPost,
+}: {
+  blog: Publication;
+  locale: Locale;
+  initialPost?: { entry: Entry; body: string } | null;
+}) {
   const hash = useSyncExternalStore(subscribeHash, () => location.hash, () => "");
-  const entry = blog.posts.find(item => hash === "#read/" + encodeURIComponent(item.slug));
-  return entry ? <ReaderDialog key={entry.slug} entry={entry} blog={blog} locale={locale} /> : null;
+  const [dismissedSlug, setDismissedSlug] = useState<string | null>(null);
+
+  const hashEntry = useMemo(() => {
+    if (!hash.startsWith("#read/")) return undefined;
+    const raw = hash.slice("#read/".length);
+    return (
+      blog.posts.find(item => encodeURIComponent(item.slug) === raw || item.slug === raw) ??
+      (initialPost && (encodeURIComponent(initialPost.entry.slug) === raw || initialPost.entry.slug === raw)
+        ? initialPost.entry
+        : undefined)
+    );
+  }, [blog.posts, hash, initialPost]);
+
+  const useDirectInitial = !hashEntry && Boolean(initialPost && dismissedSlug !== initialPost.entry.slug);
+  const entry = hashEntry ?? (useDirectInitial ? initialPost!.entry : undefined);
+  const preloadedBody =
+    entry && initialPost && entry.slug === initialPost.entry.slug
+      ? initialPost.body
+      : undefined;
+
+  if (!entry) return null;
+
+  return (
+    <ReaderDialog
+      key={entry.slug}
+      entry={entry}
+      blog={blog}
+      locale={locale}
+      preloadedBody={preloadedBody}
+      onClose={() => {
+        if (hash.startsWith("#read/")) {
+          history.replaceState(history.state, "", location.pathname + location.search);
+          window.dispatchEvent(new Event("hashchange"));
+        }
+        if (initialPost && entry.slug === initialPost.entry.slug) {
+          setDismissedSlug(initialPost.entry.slug);
+          const homePath = blogUrl(blog);
+          if (location.pathname !== homePath) {
+            history.replaceState(history.state, "", homePath + location.search);
+          }
+        }
+      }}
+    />
+  );
 }
