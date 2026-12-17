@@ -516,6 +516,19 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
     return true;
   }, [hasAnyParents, spaces, tree.byId, effectiveExpanded]);
 
+  const childNodes = useMemo(() => {
+    if (!current) return [];
+    function findNode(list: SpaceNode[]): SpaceNode | undefined {
+      for (const n of list) {
+        if (n.space.id === current.id) return n;
+        const hit = findNode(n.children);
+        if (hit) return hit;
+      }
+      return undefined;
+    }
+    return findNode(tree.roots)?.children ?? [];
+  }, [current, tree.roots]);
+
   if (!state.data) return <Pending state={state} t={t} />;
   if (!current) return <div className="st-panel wr-empty">{t("还没有可用空间，请联系管理员为你分配空间。", "Ask your administrator for access to a space.")}</div>;
 
@@ -547,19 +560,6 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
 
   const slicedRows = visibleRows.slice(0, renderLimit);
   const remainingCount = visibleRows.length - slicedRows.length;
-
-  const childNodes = useMemo(() => {
-    if (!current) return [];
-    function findNode(list: SpaceNode[]): SpaceNode | undefined {
-      for (const n of list) {
-        if (n.space.id === current.id) return n;
-        const hit = findNode(n.children);
-        if (hit) return hit;
-      }
-      return undefined;
-    }
-    return findNode(tree.roots)?.children ?? [];
-  }, [current, tree.roots]);
 
   return <div className="wr-lib-layout">
     <aside className="st-panel wr-space-rail" aria-label={t("空间目录", "Spaces directory")}>
