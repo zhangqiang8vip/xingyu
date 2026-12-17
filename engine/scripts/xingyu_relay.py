@@ -45,10 +45,13 @@ import xingyu_context_sync as xy_ctx  # noqa: E402
 import xingyu_rewind as xy_rewind  # noqa: E402
 
 CUSTOM_AGENTS_PATH = Path.home() / ".xingyu" / "agents.json"
+CLAUDE_US_DEFAULT_CLI = r"D:\dev\wsl\claude\mirror-ui\cli\claude-us.js"
+CLAUDE_US_DEFAULT_URL = "http://127.0.0.1:18765"
 
 OFFICIAL_AGENTS = {
     "agy": [r"D:\dev\tools\bin\agy.exe"],
     "claude": [r"D:\dev\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"],
+    "claude-us": ["node", CLAUDE_US_DEFAULT_CLI],
     "codex": ["node", r"D:\dev\npm\node_modules\@openai\codex\bin\codex.js"],
     "grok": ["node", r"D:\dev\npm\node_modules\@xai-official\grok\bin\grok"],
     "gemini": ["node", r"D:\dev\npm\node_modules\@google\gemini-cli\bundle\gemini.js"],
@@ -109,6 +112,10 @@ def resolve_node_exe() -> str:
 
 def resolve_agent_argv0(agent: str) -> list[str]:
     argv = list(OFFICIAL_AGENTS.get(agent, [agent]))
+    if agent == "claude-us" and len(argv) >= 2:
+        override = os.environ.get("CLAUDE_US_CLI", "").strip()
+        if override:
+            argv[1] = override
     if argv[0] == "node":
         argv[0] = resolve_node_exe()
     elif not Path(argv[0]).exists():
@@ -116,6 +123,22 @@ def resolve_agent_argv0(agent: str) -> list[str]:
         if found:
             argv[0] = found
     return argv
+
+
+def probe_claude_us_bridge(base_url: str | None = None, timeout: float = 1.5) -> tuple[bool, str]:
+    """探测本机 Claude ZH (:99) HTTP 桥接与 VNC 桌面就绪状态。"""
+    target = (base_url or os.environ.get("CLAUDE_US_URL") or CLAUDE_US_DEFAULT_URL).strip().rstrip("/")
+    req = urllib.request.Request(f"{target}/api/vnc-ready", headers={"User-Agent": UA}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False, "installed but mirror-ui offline (start Launch-Claude-Mirror.vbs first)"
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            if isinstance(data, dict) and data.get("vncOk") is True:
+                return True, "ready (:99 pure-US Claude Desktop)"
+            return False, "mirror-ui online but :99 Claude Desktop not ready (vncOk=false)"
+    except Exception:
+        return False, "installed but mirror-ui offline (start Launch-Claude-Mirror.vbs first)"
 
 
 def probe_agent(agent: str) -> tuple[bool, str]:
@@ -143,6 +166,12 @@ def probe_agent(agent: str) -> tuple[bool, str]:
         if wsl_distro:
             return True, f"ready (wsl:{wsl_distro})"
         return False, "CLI not installed"
+
+    if a == "claude-us":
+        cli_path = Path(os.environ.get("CLAUDE_US_CLI", "").strip() or CLAUDE_US_DEFAULT_CLI)
+        if not cli_path.exists():
+            return False, "CLI not installed"
+        return probe_claude_us_bridge()
 
     spec = OFFICIAL_AGENTS[a]
     if spec[0] == "node":
@@ -242,6 +271,59 @@ KNOWN_EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "xh
 CODEX_STDIN_PROMPT_THRESHOLD = 6000
 
 
+def is_human_only_agent(agent: str) -> bool:
+    """判断目标通道是否为面向人类 UI 的拟人桌面代理（严禁注入系统前缀与机器指令）。"""
+    return (agent or "").strip().lower() == "claude-us"
+
+
+def sanitize_human_prompt_for_claude_us(prompt: str) -> str:
+    """作为 claude-us 出站最终防火墙，剥离任何星屿编排前缀、席位标签与输出契约，仅保留真人自然提问正文。"""
+    raw = (prompt or "").strip()
+    if not raw:
+        return ""
+    text = raw
+
+    if "[XINGYU MULTI-AGENT ROUNDTABLE" in text and "[DISCUSSION TOPIC]\n" in text:
+        before, after = text.split("[DISCUSSION TOPIC]\n", 1)
+        prior = ""
+        if "[PRIOR ROUND / SHARED CONTEXT]\n" in before:
+            prior = before.split("[PRIOR ROUND / SHARED CONTEXT]\n", 1)[1].strip()
+        topic_part = after.split("[OUTPUT CONTRACT]", 1)[0].strip() if "[OUTPUT CONTRACT]" in after else after.strip()
+        text = "\n\n".join(part for part in (prior, topic_part) if part) or text
+
+    if "\n\n[TASK]\n" in text:
+        prefix, task_tail = text.rsplit("\n\n[TASK]\n", 1)
+        if any(
+            marker in prefix
+            for marker in ("[XINGYU ", "# Project Brief:", "[SHARED CONTRACT]", "[OWNED FILES:")
+        ):
+            text = task_tail.strip()
+
+    if text.startswith("[CHECKPOINT REWIND CONTEXT]"):
+        m_rewind = re.match(r"^\[CHECKPOINT REWIND CONTEXT\]\s*\r?\n.*?\r?\n\r?\n(.*)$", text, flags=re.DOTALL)
+        if m_rewind and m_rewind.group(1).strip():
+            text = m_rewind.group(1).strip()
+
+    text = re.sub(
+        r"^(?:\[(?:XINGYU [^\]]+|Auto-Curate Triggered by [^\]]+|Parallel Contract \| [^\]]+)\]\s*(?:\r?\n)?)+",
+        "",
+        text,
+    ).strip()
+    return text or raw
+
+
+def uses_stdin_prompt(agent: str, prompt: str) -> bool:
+    """判断指定 CLI 在超长提示词下是否改用 stdin 管道传入正文，避免命令行长度或转义受限。"""
+    return (agent or "").strip().lower() in ("codex", "claude-us") and len(prompt or "") > CODEX_STDIN_PROMPT_THRESHOLD
+
+
+def should_claude_us_return_zh(prompt: str, model: str = "") -> bool:
+    """默认原样拿回 Claude 原始 Markdown（零回译失真，供 Agent 直接消费）；仅显式指定 zh 或设置 CLAUDE_US_ZH=1 时开启 `--zh`。"""
+    if str(os.environ.get("CLAUDE_US_ZH") or "").strip().lower() in ("1", "true", "yes"):
+        return True
+    return (model or "").strip().lower() in {"zh", "claude-zh", "us-zh"}
+
+
 def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[str, str]:
     """
     拆分模型名称与推理强度参数。
@@ -316,6 +398,17 @@ def build_official_cli_cmd(
             cmd += ["--permission-mode", "plan"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions"]
+        return cmd
+    if agent == "claude-us":
+        clean_prompt = sanitize_human_prompt_for_claude_us(prompt)
+        clamped_timeout = max(15, min(int(timeout or 180), 300))
+        cmd = [*base, "--json", "--timeout", str(clamped_timeout)]
+        if not native_session or fork_session:
+            cmd.append("-n")
+        if should_claude_us_return_zh(clean_prompt, m):
+            cmd.append("--zh")
+        if not uses_stdin_prompt("claude-us", clean_prompt):
+            cmd.append(clean_prompt)
         return cmd
     if agent == "codex":
         tail = ["--json", "--skip-git-repo-check", "--color", "never", "--trust"]
@@ -446,7 +539,7 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
             or (obj.get("thread") or {}).get("id")
             or session_id
         )
-        for key in ("result", "response", "text", "message", "final_message"):
+        for key in ("result", "response", "reply", "text", "message", "final_message"):
             v = obj.get(key)
             if isinstance(v, str) and v.strip():
                 text = v
@@ -492,7 +585,7 @@ def extract_cli_json_error(stdout: str) -> str:
     if not objects:
         return ""
     for obj in objects:
-        for key in ("result", "response", "text", "message", "final_message"):
+        for key in ("result", "response", "reply", "text", "message", "final_message"):
             v = obj.get(key)
             if isinstance(v, str) and v.strip():
                 return ""
@@ -514,8 +607,8 @@ def extract_cli_json_error(stdout: str) -> str:
     for obj in objects:
         status = str(obj.get("status") or "").strip().upper()
         err = str(obj.get("error") or "").strip()
-        if status == "ERROR" or err:
-            return err or "cli returned ERROR status"
+        if status == "ERROR" or err or obj.get("ok") is False:
+            return err or ("cli returned ok=false" if obj.get("ok") is False else "cli returned ERROR status")
     return ""
 
 
@@ -702,10 +795,15 @@ def invoke_native_agent(
         task_body=prompt,
     )
     prev_sid = resolved.get("native_session_id")
+    if agent.strip().lower() == "claude-us" and prev_sid:
+        latest_x99_sid = xy_sess.get_latest_agent_session_id("claude-us")
+        if prev_sid != latest_x99_sid:
+            prev_sid = None
     unified_title = resolved.get("unified_title", "")
     is_new_session = not bool(prev_sid)
+    human_only = is_human_only_agent(agent)
     project_brief = ""
-    if is_new_session:
+    if is_new_session and not human_only:
         try:
             space_id = ""
             xy_cfg_path = Path.home() / ".xingyu" / "config.json"
@@ -716,14 +814,17 @@ def invoke_native_agent(
             project_brief = xy_ctx.sync_project_brief(url, pat, room, repo_root, space_id=space_id)
         except Exception:
             project_brief = ""
-    prompt_with_rewind = (
-        f"[CHECKPOINT REWIND CONTEXT]\n{rewind_note}\n\n{prompt}"
-        if rewind_note
-        else prompt
-    )
-    wrapped_prompt = xy_ctx.build_dispatched_prompt(
-        prompt_with_rewind, is_new_session=is_new_session, project_brief=project_brief
-    )
+    if human_only:
+        wrapped_prompt = sanitize_human_prompt_for_claude_us(prompt)
+    else:
+        prompt_with_rewind = (
+            f"[CHECKPOINT REWIND CONTEXT]\n{rewind_note}\n\n{prompt}"
+            if rewind_note
+            else prompt
+        )
+        wrapped_prompt = xy_ctx.build_dispatched_prompt(
+            prompt_with_rewind, is_new_session=is_new_session, project_brief=project_brief
+        )
     cmd = build_official_cli_cmd(
         agent, wrapped_prompt, prev_sid, clean_model, timeout_sec, safe,
         unified_title=unified_title, auto_approve=True, effort=clean_effort,
@@ -744,7 +845,7 @@ def invoke_native_agent(
     env["XINGYU_ROOM"] = room
     env["XINGYU_AGENT"] = agent
     env["XINGYU_REPO_ROOT"] = str(repo_root)
-    use_stdin_prompt = agent == "codex" and len(wrapped_prompt) > CODEX_STDIN_PROMPT_THRESHOLD
+    use_stdin_prompt = uses_stdin_prompt(agent, wrapped_prompt)
     started = time.time()
     proc: subprocess.Popen[str] | None = None
     try:
@@ -781,9 +882,13 @@ def invoke_native_agent(
                 "elapsed_s": round(time.time() - started, 1),
             }
         cli_err = extract_cli_json_error(stdout_txt or "")
+        if proc.returncode != 0 and not cli_err and (stderr_txt or "").strip():
+            cli_err = extract_cli_json_error(stderr_txt or "")
         text, new_sid = parse_cli_json_output(stdout_txt or "")
         if cli_err:
             text = ""
+        if agent.strip().lower() == "claude-us" and not new_sid and proc.returncode == 0 and not cli_err and bool(text):
+            new_sid = prev_sid if (prev_sid and not fork_session) else f"x99-{sanitize_slug(room)}-{sanitize_slug(session_name)}-{int(started)}"
         final_sid = new_sid or prev_sid
         if final_sid:
             if not prev_sid or final_sid != prev_sid:
@@ -868,7 +973,12 @@ def execute_dispatch(
     session_title = (msg.get("session_title") or "").strip()
     auto_attach = bool(msg.get("auto_attach"))
     task_body = msg.get("body", "")
-    work_dir, branch = (ensure_worktree(repo_dir, room, session_name, agent) if use_worktree else (repo_dir, "(shared-cwd)"))
+    is_external_x99 = agent.strip().lower() == "claude-us"
+    work_dir, branch = (
+        ensure_worktree(repo_dir, room, session_name, agent)
+        if (use_worktree and not is_external_x99)
+        else (repo_dir, "(external-x99)" if is_external_x99 else "(shared-cwd)")
+    )
     print(
         f"[xingyu-relay] START room={room} session={session_name} {sender} -> @{agent} "
         f"model={model or 'default'} id={mid} attach={explicit_native_id or ('auto' if auto_attach else 'registry')} branch={branch}",
@@ -894,7 +1004,7 @@ def execute_dispatch(
     log_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     diff_summary = ""
-    if use_worktree and (work_dir / ".git").exists():
+    if use_worktree and not is_external_x99 and (work_dir / ".git").exists():
         try:
             ds = subprocess.run(["git", "diff", "--stat"], cwd=str(work_dir), capture_output=True, text=True, timeout=5)
             if ds.returncode == 0 and ds.stdout.strip():

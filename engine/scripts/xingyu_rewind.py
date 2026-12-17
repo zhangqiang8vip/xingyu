@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -465,7 +466,11 @@ def rewind_local_cli_session(
             "after_lines": len(lines),
         }
 
-    # 无本地 JSONL（例如 AGY）或回退到会话首轮前：开启干净分支并保留检查点交接备注
+    # 无本地 JSONL（例如 AGY / claude-us）或回退到会话首轮前：开启干净分支并保留检查点交接备注
+    x99_reset: bool | None = None
+    if agent.strip().lower() == "claude-us":
+        x99_reset = _reset_claude_us_x99_if_active(sid)
+
     def _reset_slot(cur: dict[str, Any]) -> dict[str, Any]:
         archived = cur.get("native_session_id") or sid
         if archived:
@@ -479,11 +484,36 @@ def rewind_local_cli_session(
 
     if entry or sid or checkpoint_summary.strip():
         _update_session_registry_entry(skey, _reset_slot)
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "strategy": "fresh_branch_with_checkpoint_note",
         "archived_session_id": sid,
     }
+    if x99_reset is not None:
+        out["x99_reset"] = x99_reset
+    return out
+
+
+def _reset_claude_us_x99_if_active(rewound_sid: str) -> bool:
+    """若被撤回的会话正处于 :99 当前活跃对话上下文，则静默通知 Claude ZH 重置新对话，失败不阻塞回退流程。"""
+    target_sid = (rewound_sid or "").strip()
+    if not target_sid:
+        return False
+    latest_sid = xy_sess.get_latest_agent_session_id("claude-us")
+    if not latest_sid or target_sid != latest_sid:
+        return False
+    base_url = (os.environ.get("CLAUDE_US_URL") or "http://127.0.0.1:18765").strip().rstrip("/")
+    try:
+        req = urllib.request.Request(
+            f"{base_url}/api/agent/new-chat",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "User-Agent": "XingyuRewind/2.6"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
 
 
 def consume_rewind_context_note(room: str, session_name: str, agent: str) -> str:
