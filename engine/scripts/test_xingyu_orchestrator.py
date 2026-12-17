@@ -345,10 +345,65 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         results_by_agent = {m["from_agent"]: m for m in posted if m["kind"] == "result"}
         self.assertEqual(results_by_agent["codex"]["reply_to_id"], handoffs_by_agent["codex"])
         self.assertEqual(results_by_agent["codex"]["model"], "gpt-6.3-astra@high")
+        self.assertEqual(results_by_agent["codex"]["effort"], "high")
+        handoff_msgs = {m["to_agent"]: m for m in posted if m["kind"] == "handoff"}
+        self.assertEqual(handoff_msgs["codex"]["effort"], "high")
         self.assertEqual(len(raw_notes), 3)
         for rn in raw_notes:
             self.assertEqual(rn["log_space_id"], "sp-tier2-cf-log")
             self.assertNotEqual(rn["log_space_id"], rn["project_space_id"])
+
+    def test_safe_mode_enables_tools_and_codex_uses_stdin_for_long_prompts(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(xy_relay, "resolve_agent_argv0", side_effect=lambda a: [a]):
+            agy_safe = xy_relay.build_official_cli_cmd("agy", "hello", None, "gemini-pro-orchestrator@high", 60, True)
+            self.assertIn("--sandbox", agy_safe)
+            self.assertIn("--mode", agy_safe)
+            self.assertEqual(agy_safe[agy_safe.index("--mode") + 1], "auto")
+            self.assertIn("--dangerously-skip-permissions", agy_safe)
+
+            claude_safe = xy_relay.build_official_cli_cmd("claude", "hello", None, "claude-opus-4-6@high", 60, True)
+            self.assertIn("--permission-mode", claude_safe)
+            self.assertEqual(claude_safe[claude_safe.index("--permission-mode") + 1], "plan")
+            self.assertNotIn("--tools", claude_safe)
+
+            grok_safe = xy_relay.build_official_cli_cmd("grok", "hello", None, "grok-4.7@high", 60, True)
+            self.assertIn("--permission-mode", grok_safe)
+            self.assertEqual(grok_safe[grok_safe.index("--permission-mode") + 1], "plan")
+            self.assertIn("--always-approve", grok_safe)
+            self.assertNotIn("--tools", grok_safe)
+            self.assertNotIn("--disable-web-search", grok_safe)
+
+            short_codex = xy_relay.build_official_cli_cmd("codex", "short prompt", None, "gpt-6.3-astra@high", 60, True)
+            self.assertEqual(short_codex[-1], "short prompt")
+
+            long_prompt = "x" * (xy_relay.CODEX_STDIN_PROMPT_THRESHOLD + 50)
+            long_codex = xy_relay.build_official_cli_cmd("codex", long_prompt, None, "gpt-6.3-astra@high", 60, True)
+            self.assertEqual(long_codex[-1], "-")
+            long_resume = xy_relay.build_official_cli_cmd("codex", long_prompt, "sid-123", "gpt-6.3-astra@high", 60, True)
+            self.assertEqual(long_resume[-3:], ["resume", "sid-123", "-"])
+
+    def test_extract_cli_json_error_and_roundtable_tool_encouragement(self) -> None:
+        denied_json = '{"conversation_id":"abc","status":"SUCCESS","response":"","denied_actions":[{"action":"mcp","display_name":"McpTool"}]}'
+        self.assertIn("McpTool", xy_relay.extract_cli_json_error(denied_json))
+
+        timeout_json = '{"status":"ERROR","response":"","error":"print timeout after 3m0s"}'
+        self.assertIn("print timeout", xy_relay.extract_cli_json_error(timeout_json))
+
+        ok_json = '{"status":"SUCCESS","response":"结论完成","denied_actions":[{"action":"mcp","display_name":"McpTool"}]}'
+        self.assertEqual(xy_relay.extract_cli_json_error(ok_json), "")
+
+        prompt = xy_orch.build_roundtable_prompt(
+            room="cf-2291a",
+            topic="test topic",
+            round_label="Round 1",
+            participant={"sender": "agy", "agent": "agy", "display_model": "gemini-pro-orchestrator@high"},
+            roster_summary="@agy (gemini-pro-orchestrator@high)",
+        )
+        self.assertIn("Prioritize using available read-only tools, XINGYU MCP", prompt)
+        self.assertIn("web search", prompt)
+        self.assertIn("do NOT modify repository files", prompt)
 
 
 _COUNTER = 0

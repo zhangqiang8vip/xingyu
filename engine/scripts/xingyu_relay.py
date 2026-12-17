@@ -239,6 +239,7 @@ def save_session(session_key: str, native_session_id: str | None) -> None:
 
 
 KNOWN_EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+CODEX_STDIN_PROMPT_THRESHOLD = 6000
 
 
 def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[str, str]:
@@ -295,7 +296,7 @@ def build_official_cli_cmd(
             cmd += ["--effort", eff]
         cmd += ["--print", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s"]
         if safe:
-            cmd += ["--sandbox", "--mode", "plan"]
+            cmd += ["--sandbox", "--mode", "auto", "--dangerously-skip-permissions"]
         elif auto_approve:
             cmd += ["--mode", "accept-edits", "--dangerously-skip-permissions"]
         return cmd
@@ -312,7 +313,7 @@ def build_official_cli_cmd(
             if fork_session:
                 cmd += ["--fork-session"]
         if safe:
-            cmd += ["--tools", "", "--permission-mode", "plan"]
+            cmd += ["--permission-mode", "plan"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions"]
         return cmd
@@ -326,9 +327,10 @@ def build_official_cli_cmd(
             tail += ["--sandbox", "read-only"]
         elif auto_approve:
             tail += ["--approve-for-me"]
+        prompt_arg = "-" if len(prompt) > CODEX_STDIN_PROMPT_THRESHOLD else prompt
         if native_session:
-            return [*base, "exec", *tail, "resume", native_session, prompt]
-        return [*base, "exec", *tail, prompt]
+            return [*base, "exec", *tail, "resume", native_session, prompt_arg]
+        return [*base, "exec", *tail, prompt_arg]
     if agent == "grok":
         cmd = [*base]
         if m:
@@ -340,7 +342,7 @@ def build_official_cli_cmd(
             if fork_session:
                 cmd += ["--fork-session"]
         if safe:
-            cmd += ["--permission-mode", "plan"]
+            cmd += ["--permission-mode", "plan", "--always-approve"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions", "--always-approve"]
         cmd += ["--single", prompt, "--output-format", "json"]
@@ -456,6 +458,65 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
     if not text:
         text = stdout.strip()
     return text, session_id
+
+
+def _parse_cli_json_objects(stdout: str) -> list[dict]:
+    objects: list[dict] = []
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    objects.append(obj)
+            except json.JSONDecodeError:
+                pass
+    if not objects and stdout:
+        s, e = stdout.find("{"), stdout.rfind("}")
+        if s >= 0 and e > s:
+            try:
+                obj = json.loads(stdout[s : e + 1])
+                if isinstance(obj, dict):
+                    objects.append(obj)
+            except json.JSONDecodeError:
+                pass
+    return objects
+
+
+def extract_cli_json_error(stdout: str) -> str:
+    """
+    识别 CLI 退出码为 0 但实际空输出/被无头权限拦截/返回 ERROR 状态的静默失败，
+    避免把整段错误 JSON 误当成模型正文回传到作战室。
+    """
+    objects = _parse_cli_json_objects(stdout)
+    if not objects:
+        return ""
+    for obj in objects:
+        for key in ("result", "response", "text", "message", "final_message"):
+            v = obj.get(key)
+            if isinstance(v, str) and v.strip():
+                return ""
+        item = obj.get("item")
+        if isinstance(item, dict) and item.get("type") == "agent_message":
+            inner = item.get("text") or item.get("content")
+            if isinstance(inner, str) and inner.strip():
+                return ""
+    for obj in objects:
+        denied = obj.get("denied_actions")
+        if isinstance(denied, list) and denied:
+            names: list[str] = []
+            for d in denied:
+                if isinstance(d, dict):
+                    names.append(str(d.get("display_name") or d.get("action") or "tool"))
+                else:
+                    names.append(str(d))
+            return f"cli auto-denied actions: {','.join(names)}"
+    for obj in objects:
+        status = str(obj.get("status") or "").strip().upper()
+        err = str(obj.get("error") or "").strip()
+        if status == "ERROR" or err:
+            return err or "cli returned ERROR status"
+    return ""
 
 
 def collect_rooms_meta(projects: dict[str, Path], agents: list[str] | None = None) -> dict[str, dict]:
@@ -671,6 +732,7 @@ def invoke_native_agent(
     if enforce_lease_hook and agent == "claude":
         ensure_claude_lease_hook(cwd)
     env = os.environ.copy()
+    env.pop("SSLKEYLOGFILE", None)
     custom_spec = load_custom_agents().get(agent)
     if custom_spec and isinstance(custom_spec.get("env"), dict):
         for ek, ev in custom_spec["env"].items():
@@ -682,6 +744,7 @@ def invoke_native_agent(
     env["XINGYU_ROOM"] = room
     env["XINGYU_AGENT"] = agent
     env["XINGYU_REPO_ROOT"] = str(repo_root)
+    use_stdin_prompt = agent == "codex" and len(wrapped_prompt) > CODEX_STDIN_PROMPT_THRESHOLD
     started = time.time()
     proc: subprocess.Popen[str] | None = None
     try:
@@ -689,7 +752,7 @@ def invoke_native_agent(
             cmd,
             cwd=str(cwd),
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if use_stdin_prompt else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -699,7 +762,10 @@ def invoke_native_agent(
         xy_rewind.register_active_proc(
             task_id, room=room, session=session_name, agent=agent, proc=proc
         )
-        stdout_txt, stderr_txt = proc.communicate(timeout=timeout_sec + 30)
+        if use_stdin_prompt:
+            stdout_txt, stderr_txt = proc.communicate(input=wrapped_prompt, timeout=timeout_sec + 30)
+        else:
+            stdout_txt, stderr_txt = proc.communicate(timeout=timeout_sec + 30)
         if xy_rewind.is_task_aborted(task_id):
             return {
                 "ok": False,
@@ -714,7 +780,10 @@ def invoke_native_agent(
                 "error": "aborted by checkpoint rewind",
                 "elapsed_s": round(time.time() - started, 1),
             }
+        cli_err = extract_cli_json_error(stdout_txt or "")
         text, new_sid = parse_cli_json_output(stdout_txt or "")
+        if cli_err:
+            text = ""
         final_sid = new_sid or prev_sid
         if final_sid:
             if not prev_sid or final_sid != prev_sid:
@@ -728,11 +797,11 @@ def invoke_native_agent(
                 unified_title=unified_title,
                 cwd=str(cwd),
             )
-            if proc.returncode == 0 and rewind_note:
+            if proc.returncode == 0 and not cli_err and rewind_note:
                 xy_rewind.clear_rewind_context_note(room, session_name, agent)
         turn_wm = xy_rewind.get_session_turn_watermark(agent, final_sid) if final_sid else 0
-        return {
-            "ok": proc.returncode == 0 and bool(text),
+        res_dict = {
+            "ok": proc.returncode == 0 and not cli_err and bool(text),
             "agent": agent,
             "model": display_model,
             "effort": clean_effort,
@@ -746,6 +815,9 @@ def invoke_native_agent(
             "stderr_tail": (stderr_txt or "")[-1200:],
             "elapsed_s": round(time.time() - started, 1),
         }
+        if cli_err:
+            res_dict["error"] = cli_err
+        return res_dict
     except subprocess.TimeoutExpired:
         if proc is not None:
             xy_rewind._kill_proc_tree(proc)
@@ -857,6 +929,8 @@ def execute_dispatch(
         "reply_to_id": mid,
         "body": card,
     }
+    if clean_effort:
+        post_payload["effort"] = clean_effort
     if snapshot_sha:
         post_payload["snapshot_sha"] = snapshot_sha
     turn_wm = int(result.get("turn_watermark") or 0)

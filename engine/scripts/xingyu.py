@@ -261,6 +261,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             with urllib.request.urlopen(req, timeout=12) as resp:
                 ov = json.loads(resp.read().decode("utf-8", "replace"))
             out["cloud_war_room"] = {
+                "active_rooms": ov.get("active_rooms", []),
                 "online_relays": [
                     {"node_id": n.get("node_id"), "rooms": n.get("rooms"), "agents": n.get("agents")}
                     for n in ov.get("online_relays", [])
@@ -756,6 +757,22 @@ def cmd_discuss(args: argparse.Namespace) -> int:
         print("Error: PAT not configured. Run `xingyu.py init` or set XINGYU_PAT.", file=sys.stderr)
         return 2
 
+    timeout_sec = int(args.timeout or 0)
+    if timeout_sec <= 0:
+        high_effort = False
+        default_models = cfg.get("default_models") or {}
+        for item in participants:
+            try:
+                spec = xy_orch.parse_participant_spec(item, default_models=default_models)
+                eff = spec.get("effort", "")
+                mdl_low = (spec.get("model") or "").lower()
+                if eff in {"high", "xhigh", "max"} or mdl_low.endswith(("-high", "-xhigh")):
+                    high_effort = True
+                    break
+            except ValueError:
+                pass
+        timeout_sec = 240 if high_effort else 180
+
     existing_sp = (cfg.get("project_spaces") or {}).get(room) or {}
     ensure_spaces = bool(cfg.get("auto_knowledge", True)) and not args.no_knowledge
     res = xy_orch.run_roundtable_discussion(
@@ -769,7 +786,7 @@ def cmd_discuss(args: argparse.Namespace) -> int:
         session_title=args.title,
         round_label=args.round_label,
         prior_context=prior_ctx,
-        timeout_sec=args.timeout,
+        timeout_sec=timeout_sec,
         default_models=cfg.get("default_models") or {},
         ensure_spaces=ensure_spaces,
         record_raw=ensure_spaces and not args.no_raw,
@@ -1091,7 +1108,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dc.add_argument("--round", dest="round_label", default="Round 1", help="Round label (e.g. 'Round 1', 'Round 2 Cross-Check')")
     p_dc.add_argument("--context-file", default="", help="Optional UTF-8 file with prior round conclusions or shared context")
     p_dc.add_argument("--dir", default="", help="Optional existing working directory (omit for pre-repo discussions)")
-    p_dc.add_argument("--timeout", type=int, default=180, help="Per-agent CLI timeout in seconds (default: 180)")
+    p_dc.add_argument("--timeout", type=int, default=0, help="Per-agent CLI timeout in seconds (0 = auto: 240s for high/xhigh/max effort, else 180s)")
     p_dc.add_argument("--no-knowledge", action="store_true", help="Skip auto-creating Tier-1/Tier-2 project knowledge spaces")
     p_dc.add_argument("--no-raw", action="store_true", help="Skip recording per-agent Tier-2 raw discussion notes")
     p_dc.add_argument("--url", default="")
@@ -1239,6 +1256,8 @@ def cmd_open(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    if getattr(args, "cmd", "") != "doctor":
+        os.environ.pop("SSLKEYLOGFILE", None)
     return int(args.func(args) or 0)
 
 
