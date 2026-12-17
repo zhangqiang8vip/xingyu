@@ -244,18 +244,35 @@ def run_bounded_pipeline(
             )
             comb = ((tp.stdout or "") + "\n" + (tp.stderr or "")).strip()
             test_res = {"ran": True, "ok": tp.returncode == 0, "exit_code": tp.returncode, "tail": comb[-1200:]}
-        rv_prompt = build_review_prompt_with_severity_lock(
-            branch=branch, base_ref=base_ref, round_num=round_num,
-            test_result=test_res, diff_stat=diff_stat, diff_body=diff_full[:12000],
-            prior_blockers=prior_blockers,
-        )
+        if xy_relay.is_human_only_agent(chosen_reviewer):
+            rv_prompt = xy_mg.build_human_code_review_prompt(base_ref, diff_full[:12000])
+        else:
+            rv_prompt = build_review_prompt_with_severity_lock(
+                branch=branch, base_ref=base_ref, round_num=round_num,
+                test_result=test_res, diff_stat=diff_stat, diff_body=diff_full[:12000],
+                prior_blockers=prior_blockers,
+            )
         cmd = xy_relay.build_official_cli_cmd(chosen_reviewer, rv_prompt, None, "", timeout_sec, safe=True, auto_approve=False)
+        env = os.environ.copy()
+        env.pop("SSLKEYLOGFILE", None)
+        use_stdin = xy_relay.uses_stdin_prompt(chosen_reviewer, rv_prompt)
         proc = subprocess.run(
-            cmd, cwd=str(repo_dir), stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec + 20,
+            cmd,
+            cwd=str(repo_dir),
+            env=env,
+            input=rv_prompt if use_stdin else None,
+            stdin=None if use_stdin else subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 20,
         )
         rv_text, _ = xy_relay.parse_cli_json_output(proc.stdout or "")
-        approved = "VERDICT: APPROVE" in rv_text.upper() and test_res["ok"]
+        if xy_relay.is_human_only_agent(chosen_reviewer):
+            approved = proc.returncode == 0 and xy_mg.is_human_review_approved(rv_text) and test_res["ok"]
+        else:
+            approved = "VERDICT: APPROVE" in rv_text.upper() and test_res["ok"]
         return {
             "approved": approved,
             "reviewer": chosen_reviewer,
@@ -645,10 +662,14 @@ def build_roundtable_prompt(
     roster_summary: str,
     prior_context: str = "",
 ) -> str:
-    """构造只读圆桌讨论提示词，要求模型输出结论清晰、可直接交叉核对的结构化观点。"""
+    """构造只读圆桌讨论提示词；对 claude-us 仅返回真人自然提问原文，不注入任何系统前缀或契约。"""
+    clean_topic = topic.strip()
+    clean_prior = prior_context.strip()
+    if xy_relay.is_human_only_agent(str(participant.get("agent") or "")):
+        return f"{clean_prior}\n\n{clean_topic}" if clean_prior else clean_topic
     ctx_block = (
-        f"\n[PRIOR ROUND / SHARED CONTEXT]\n{prior_context.strip()}\n"
-        if prior_context.strip()
+        f"\n[PRIOR ROUND / SHARED CONTEXT]\n{clean_prior}\n"
+        if clean_prior
         else ""
     )
     return (
@@ -656,7 +677,7 @@ def build_roundtable_prompt(
         f"Your seat: @{participant['sender']} (CLI={participant['agent']}, model={participant['display_model']})\n"
         f"Panelists in this round: {roster_summary}\n"
         f"{ctx_block}\n"
-        f"[DISCUSSION TOPIC]\n{topic.strip()}\n\n"
+        f"[DISCUSSION TOPIC]\n{clean_topic}\n\n"
         f"[OUTPUT CONTRACT]\n"
         f"1. Start with a concise `# 结论摘要` (1-3 bullets stating your core position or algorithm/design choice).\n"
         f"2. Provide concrete reasoning, edge cases, complexity/trade-off proof, and counterexamples.\n"

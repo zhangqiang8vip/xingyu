@@ -25,6 +25,7 @@ import xingyu_relay as xr  # noqa: E402
 
 CROSS_REVIEWER_MAP = {
     "claude": "codex",
+    "claude-us": "codex",
     "codex": "claude",
     "agy": "codex",
     "gemini": "claude",
@@ -68,10 +69,27 @@ def list_worktrees(repo: Path, base_ref: str = "HEAD") -> list[dict]:
     return out
 
 
+def build_human_code_review_prompt(base_ref: str, diff_body: str) -> str:
+    """为 claude-us 构造无系统前缀的自然日常代码审查提问（不指定输出格式或产品标签）。"""
+    return (
+        f"Review this git diff against {base_ref} for bugs, race conditions, "
+        f"regressions, or missing edge cases:\n\n```diff\n{diff_body or '(no diff)'}\n```"
+    )
+
+
+def is_human_review_approved(review_text: str) -> bool:
+    """根据自然语言审查回复判断是否明确认可合流且无阻塞修改意见。"""
+    low = (review_text or "").lower()
+    if any(neg in low for neg in ("needs changes", "request_changes", "需要修改", "不建议合并", "暂不合并")):
+        return False
+    return any(pos in low for pos in ("looks good to merge", "good to merge", "ready to merge", "可以合并", "verdict: approve"))
+
+
 def pick_cross_reviewer(branch: str, explicit_reviewer: str = "", available_agents: list[str] | None = None) -> tuple[str, bool]:
     """
     Pick a reviewer from the user's ACTUALLY available local CLIs:
       - Prefer a DIFFERENT model family than the author branch (true cross-model review).
+      - Do not auto-draft human-only desktop adapters (such as `claude-us`) unless explicitly requested.
       - If the user only has 1 CLI installed/signed-in, gracefully fall back to a fresh
         read-only adversarial session of that same CLI (same_family_fallback=True).
     """
@@ -79,14 +97,15 @@ def pick_cross_reviewer(branch: str, explicit_reviewer: str = "", available_agen
         return explicit_reviewer.strip().lower(), False
     author_agent = branch.rstrip("/").split("/")[-1].lower() if "/" in branch else ""
     avail = available_agents if available_agents is not None else xr.probe_available_agents(None)[0]
+    auto_avail = [a for a in avail if not xr.is_human_only_agent(a)] or avail
     preferred = CROSS_REVIEWER_MAP.get(author_agent, "claude")
-    if preferred in avail and preferred != author_agent:
+    if preferred in auto_avail and preferred != author_agent:
         return preferred, False
-    for alt in avail:
+    for alt in auto_avail:
         if alt != author_agent:
             return alt, False
-    if avail:
-        return avail[0], True
+    if auto_avail:
+        return auto_avail[0], True
     return preferred, False
 
 
@@ -135,21 +154,48 @@ def run_cross_review(
     if len(diff_full) > max_diff_chars:
         truncated_diff += f"\n... [diff truncated at {max_diff_chars} chars of {len(diff_full)}]"
 
-    prompt = (
-        f"[XINGYU CROSS-MODEL CODE REVIEW — READ-ONLY]\n"
-        f"Branch: {branch} (against {base_ref})\n"
-        f"Test status: {json.dumps(test_result, ensure_ascii=False)}\n"
-        f"Diff stat:\n{diff_stat or '(empty)'}\n\n"
-        f"Diff:\n```diff\n{truncated_diff or '(no diff)'}\n```\n\n"
-        f"Instructions:\n"
-        f"1. Start line 1 with either `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`.\n"
-        f"2. List only concrete bugs, security/race risks, missing edge cases, or test gaps (<= 8 bullets).\n"
-        f"3. Do NOT ask questions or suggest style nitpicks."
-    )
+    if xr.is_human_only_agent(chosen_reviewer):
+        prompt = build_human_code_review_prompt(base_ref, truncated_diff)
+    else:
+        prompt = (
+            f"[XINGYU CROSS-MODEL CODE REVIEW — READ-ONLY]\n"
+            f"Branch: {branch} (against {base_ref})\n"
+            f"Test status: {json.dumps(test_result, ensure_ascii=False)}\n"
+            f"Diff stat:\n{diff_stat or '(empty)'}\n\n"
+            f"Diff:\n```diff\n{truncated_diff or '(no diff)'}\n```\n\n"
+            f"Instructions:\n"
+            f"1. Start line 1 with either `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`.\n"
+            f"2. List only concrete bugs, security/race risks, missing edge cases, or test gaps (<= 8 bullets).\n"
+            f"3. Do NOT ask questions or suggest style nitpicks."
+        )
     cmd = xr.build_official_cli_cmd(chosen_reviewer, prompt, None, "", timeout, safe=True, auto_approve=False)
-    proc = subprocess.run(cmd, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout + 20)
+    env = os.environ.copy()
+    env.pop("SSLKEYLOGFILE", None)
+    use_stdin = xr.uses_stdin_prompt(chosen_reviewer, prompt)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(repo),
+        env=env,
+        input=prompt if use_stdin else None,
+        stdin=None if use_stdin else subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout + 20,
+    )
+    cli_err = xr.extract_cli_json_error(proc.stdout or "")
+    if proc.returncode != 0 and not cli_err and (proc.stderr or "").strip():
+        cli_err = xr.extract_cli_json_error(proc.stderr or "")
     review_text, _ = xr.parse_cli_json_output(proc.stdout or "")
-    approved = "VERDICT: APPROVE" in review_text.upper() and test_result["ok"]
+    if cli_err:
+        review_text = ""
+    verdict_ok = (
+        is_human_review_approved(review_text)
+        if xr.is_human_only_agent(chosen_reviewer)
+        else ("VERDICT: APPROVE" in review_text.upper())
+    )
+    approved = (not cli_err) and proc.returncode == 0 and verdict_ok and test_result["ok"]
 
     result = {
         "branch": branch,
@@ -161,6 +207,8 @@ def run_cross_review(
         "diff_stat": diff_stat,
         "review": review_text.strip(),
     }
+    if cli_err:
+        result["error"] = cli_err
 
     if post_room and url and pat:
         card = (

@@ -117,6 +117,30 @@ def get_saved_session(session_key: str) -> str | None:
     return (entry or {}).get("native_session_id") or None
 
 
+def get_latest_agent_session_id(agent: str) -> str | None:
+    """返回指定 CLI 最近一次写入注册表的 native_session_id，用于判断单窗口外部桥接（如 claude-us）是否仍处于同一会话上下文。"""
+    target = (agent or "").strip().lower()
+    if not target:
+        return None
+    with _REGISTRY_LOCK:
+        data = _load_registry_unlocked()
+    latest_ts = ""
+    latest_sid: str | None = None
+    for entry in data.values():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("agent") or "").strip().lower() != target:
+            continue
+        sid = str(entry.get("native_session_id") or "").strip()
+        if not sid:
+            continue
+        ts = str(entry.get("updated_at") or entry.get("attached_at") or "")
+        if latest_sid is None or ts >= latest_ts:
+            latest_ts = ts
+            latest_sid = sid
+    return latest_sid
+
+
 def save_session_entry(
     session_key: str,
     native_session_id: str | None,
@@ -660,7 +684,7 @@ def main() -> int:
     p_att = sub.add_parser("attach", help="Attach a specific native session_id to a War Room & unify its title")
     p_att.add_argument("--room", required=True)
     p_att.add_argument("--session", default="default")
-    p_att.add_argument("--agent", required=True, choices=["claude", "codex", "agy", "grok", "gemini"])
+    p_att.add_argument("--agent", required=True, choices=["claude", "claude-us", "codex", "agy", "grok", "gemini"])
     p_att.add_argument("--id", required=True, dest="native_id")
     p_att.add_argument("--title", default="", help="Concise topic for [XY:<room>/<session>] <title>")
     p_att.add_argument("--dir", default=".")

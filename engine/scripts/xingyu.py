@@ -1237,7 +1237,7 @@ def cmd_open(args: argparse.Namespace) -> int:
 
     cmd = build_interactive_resume_cmd(agent, sid, work_dir)
     one_liner = f'Set-Location "{work_dir}"; {" ".join(cmd)}'
-    if args.print_only or agent == "agy":
+    if args.print_only or agent in ("agy", "claude-us"):
         print(f"[{matched_key}]")
         print(f"  工作目录 : {work_dir}")
         print(f"  会话 ID  : {sid}")
@@ -1245,6 +1245,11 @@ def cmd_open(args: argparse.Namespace) -> int:
             brain_dir = Path.home() / ".gemini" / "antigravity" / "brain" / sid
             print(f"  AGY 记录 : {brain_dir}")
             print(f'  一键进入 : Set-Location "{work_dir}"; agy .')
+        elif agent == "claude-us":
+            mirror_url = (os.environ.get("CLAUDE_US_URL") or xy_relay.CLAUDE_US_DEFAULT_URL).strip()
+            cli_path = os.environ.get("CLAUDE_US_CLI", "").strip() or xy_relay.CLAUDE_US_DEFAULT_CLI
+            print(f"  镜像面板 : {mirror_url}")
+            print(f'  CLI 调用 : node "{cli_path}" "你的问题"')
         else:
             print(f"  一键打开 : {one_liner}")
         return 0

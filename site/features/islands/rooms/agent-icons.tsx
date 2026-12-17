@@ -2,6 +2,7 @@ type BrandMeta = { color: string; bg: string; label: string; src?: string; mono?
 
 export const AGENT_BRANDS: Record<string, BrandMeta> = {
   claude: { color: "#D97757", bg: "#D9775714", label: "Claude", src: "/images/agents/claude.svg" },
+  "claude-us": { color: "#D97757", bg: "#D9775714", label: "Claude US", src: "/images/agents/claude.svg" },
   codex: { color: "#10A37F", bg: "#10A37F14", label: "Codex", src: "/images/agents/codex.svg", mono: true },
   openai: { color: "#10A37F", bg: "#10A37F14", label: "OpenAI", src: "/images/agents/codex.svg", mono: true },
   gemini: { color: "#4285F4", bg: "#4285F414", label: "Gemini", src: "/images/agents/gemini.svg" },
