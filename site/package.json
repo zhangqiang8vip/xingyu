@@ -12,6 +12,7 @@
     "dev": "vinext dev --hostname 127.0.0.1",
     "dev:production": "vinext dev --mode production --hostname 127.0.0.1",
     "build": "vinext build",
+    "postbuild": "node scripts/prune-ghost-rsc-assets.mjs",
     "deploy:production": "npm run build && wrangler deploy --config wrangler.production.jsonc",
     "start": "vinext start",
     "test": "npm run typecheck && npm run build && npm run types:worker:check && npm run test:provisioning && npm run test:source && npm run test:components && npm run test:integration",
