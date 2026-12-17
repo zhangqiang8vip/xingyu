@@ -376,29 +376,103 @@ function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
   </section>;
 }
 
+type FlatTreeRow = {
+  space: Space;
+  depth: number;
+  shade: number;
+  childCount: number;
+  expanded: boolean;
+};
+
+function filterSpaceTree(nodes: SpaceNode[], needle: string): SpaceNode[] {
+  if (!needle) return nodes;
+  const out: SpaceNode[] = [];
+  for (const n of nodes) {
+    const matchedKids = filterSpaceTree(n.children, needle);
+    const selfHit =
+      n.space.name.toLowerCase().includes(needle) ||
+      (n.space.description?.toLowerCase().includes(needle) ?? false);
+    if (selfHit || matchedKids.length > 0) {
+      out.push({ ...n, children: selfHit && matchedKids.length === 0 ? n.children : matchedKids });
+    }
+  }
+  return out;
+}
+
+function flattenVisibleTree(nodes: SpaceNode[], expandedIds: Set<string>, forceExpand: boolean): FlatTreeRow[] {
+  const rows: FlatTreeRow[] = [];
+  function walk(list: SpaceNode[]) {
+    for (const n of list) {
+      const hasKids = n.children.length > 0;
+      const expanded = hasKids && (forceExpand || expandedIds.has(n.space.id));
+      rows.push({
+        space: n.space,
+        depth: n.depth,
+        shade: n.shade,
+        childCount: n.children.length,
+        expanded,
+      });
+      if (expanded) walk(n.children);
+    }
+  }
+  walk(nodes);
+  return rows;
+}
+
+const TREE_PAGE_SIZE = 80;
+
 export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
   const { t, demo } = api;
   const state = useRead(api.spaces);
   const [selected, setSelected] = useState(spaceId);
   const [dialog, setDialog] = useState<"create" | "edit">();
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [spaceQuery, setSpaceQuery] = useState("");
+  const [renderLimit, setRenderLimit] = useState(TREE_PAGE_SIZE);
+  // 默认收起子空间（仅展开当前选中空间的祖先链），空间再多也清爽不炸屏
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const spaces = state.data ?? [];
   const tree = useMemo(() => buildSpaceTree(spaces), [spaces]);
 
-  if (!state.data) return <Pending state={state} t={t} />;
   const currentIndex = Math.max(0, spaces.findIndex(s => s.id === selected));
   const current = spaces[currentIndex] ?? spaces[0];
-  if (!current) return <div className="st-panel wr-empty">{t("还没有可用空间，请联系管理员为你分配空间。", "Ask your administrator for access to a space.")}</div>;
+  const ancestors = useMemo(
+    () => (current ? getSpaceAncestors(current.id, tree.byId, tree.parentMap) : []),
+    [current, tree],
+  );
 
-  const ancestors = getSpaceAncestors(current.id, tree.byId, tree.parentMap);
+  const effectiveExpanded = useMemo(() => {
+    const next = new Set(expandedIds);
+    for (const a of ancestors) next.add(a.id);
+    return next;
+  }, [expandedIds, ancestors]);
+
+  const needle = spaceQuery.trim().toLowerCase();
+  const visibleRows = useMemo(() => {
+    const filteredRoots = filterSpaceTree(tree.roots, needle);
+    return flattenVisibleTree(filteredRoots, effectiveExpanded, Boolean(needle));
+  }, [tree.roots, needle, effectiveExpanded]);
+
+  const hasAnyParents = useMemo(() => spaces.some(s => s.parent_space_id && tree.byId.has(s.parent_space_id)), [spaces, tree.byId]);
+  const allExpanded = useMemo(() => {
+    if (!hasAnyParents) return false;
+    for (const s of spaces) {
+      if (s.parent_space_id && tree.byId.has(s.parent_space_id) && !effectiveExpanded.has(s.parent_space_id)) {
+        return false;
+      }
+    }
+    return true;
+  }, [hasAnyParents, spaces, tree.byId, effectiveExpanded]);
+
+  if (!state.data) return <Pending state={state} t={t} />;
+  if (!current) return <div className="st-panel wr-empty">{t("还没有可用空间，请联系管理员为你分配空间。", "Ask your administrator for access to a space.")}</div>;
 
   function choose(id: string) {
     setSelected(id);
     history.replaceState(history.state, "", studioUrl("library", demo, { space: id }));
   }
 
-  function toggleFold(id: string) {
-    setCollapsed(prev => {
+  function toggleExpand(id: string) {
+    setExpandedIds(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -406,74 +480,124 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
     });
   }
 
-  function renderTreeNodes(nodes: SpaceNode[]) {
-    return nodes.map(node => {
-      const { space, depth, shade, children } = node;
-      const active = space.id === current.id;
-      const hasKids = children.length > 0;
-      const isCollapsed = hasKids && collapsed.has(space.id);
-      return (
-        <div key={space.id} className="wr-space-branch" data-depth={depth}>
-          <div
-            className={"wr-space-row" + (active ? " is-active" : "")}
-            style={depth > 0 ? { paddingLeft: Math.min(depth, 4) * 16 } : undefined}
-          >
-            {hasKids ? (
-              <button
-                type="button"
-                className={"wr-space-toggle" + (isCollapsed ? " is-collapsed" : "")}
-                onClick={() => toggleFold(space.id)}
-                aria-expanded={!isCollapsed}
-                aria-label={isCollapsed ? t("展开子空间", "Expand subspaces") : t("收起子空间", "Collapse subspaces")}
-              >
-                <Icon name="down" size={13} />
-              </button>
-            ) : (
-              <span className="wr-space-toggle-spacer" aria-hidden="true" />
-            )}
-            <button
-              type="button"
-              role="option"
-              aria-selected={active}
-              className={"wr-space-item" + (depth > 0 ? " is-child" : "")}
-              onClick={() => choose(space.id)}
-            >
-              <span className="wr-space-dot" data-shade={shade}>
-                <Icon name={depth > 0 ? "layers" : "folder"} size={depth > 0 ? 14 : 16} />
-              </span>
-              <span className="wr-space-copy">
-                <b>{space.name}</b>
-                {depth === 0 && <small>{space.description || t("知识文档空间", "Knowledge space")}</small>}
-              </span>
-              {isCollapsed && <span className="wr-space-kid-count">+{children.length}</span>}
-              {active && <Icon name="check" size={14} />}
-            </button>
-          </div>
-          {hasKids && !isCollapsed && (
-            <div className="wr-space-children">
-              {renderTreeNodes(children)}
-            </div>
-          )}
-        </div>
-      );
-    });
+  function toggleAll() {
+    if (allExpanded) {
+      setExpandedIds(new Set());
+    } else {
+      const allParents = new Set<string>();
+      for (const s of spaces) {
+        if (s.parent_space_id && tree.byId.has(s.parent_space_id)) allParents.add(s.parent_space_id);
+      }
+      setExpandedIds(allParents);
+    }
   }
+
+  const slicedRows = visibleRows.slice(0, renderLimit);
+  const remainingCount = visibleRows.length - slicedRows.length;
 
   return <div className="wr-lib-layout">
     <aside className="st-panel wr-space-rail" aria-label={t("空间目录", "Spaces directory")}>
       <div className="wr-rail-head">
-        <strong>{t("空间目录", "Spaces")}</strong>
-        <button
-          type="button"
-          className="st-btn wr-btn-xs"
-          onClick={() => setDialog("create")}
-        >
-          <Icon name="plus" size={14} />{t("新建", "New")}
-        </button>
+        <div className="wr-rail-title">
+          <strong>{t("空间目录", "Spaces")}</strong>
+          <span className="wr-rail-count">{spaces.length}</span>
+        </div>
+        <div className="wr-rail-head-actions">
+          {hasAnyParents && (
+            <button
+              type="button"
+              className="wr-rail-icon-btn"
+              onClick={toggleAll}
+              title={allExpanded ? t("全部收起", "Collapse all") : t("全部展开", "Expand all")}
+              aria-label={allExpanded ? t("全部收起", "Collapse all") : t("全部展开", "Expand all")}
+            >
+              <Icon name="layers" size={14} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="st-btn wr-btn-xs"
+            onClick={() => setDialog("create")}
+          >
+            <Icon name="plus" size={14} />{t("新建", "New")}
+          </button>
+        </div>
       </div>
 
-      <div className="wr-space-list" role="listbox" aria-label={t("切换知识空间", "Switch space")}>
-        {renderTreeNodes(tree.roots)}
+      {spaces.length >= 6 && (
+        <label className="wr-rail-search">
+          <Icon name="search" size={13} />
+          <input
+            type="search"
+            value={spaceQuery}
+            onChange={e => { setSpaceQuery(e.target.value); setRenderLimit(TREE_PAGE_SIZE); }}
+            placeholder={t("筛选空间…", "Filter spaces…")}
+            aria-label={t("筛选空间", "Filter spaces")}
+          />
+          {spaceQuery && (
+            <button type="button" className="wr-search-clear" onClick={() => setSpaceQuery("")} aria-label={t("清空", "Clear")}>
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </label>
+      )}
+
+      <div className="wr-space-list" role="tree" aria-label={t("切换知识空间", "Switch space")}>
+        {slicedRows.map(row => {
+          const { space, depth, shade, childCount, expanded } = row;
+          const active = space.id === current.id;
+          const hasKids = childCount > 0;
+          return (
+            <div
+              key={space.id}
+              className={"wr-space-row" + (active ? " is-active" : "") + (depth > 0 ? " is-nested" : "")}
+              style={depth > 0 ? { paddingLeft: Math.min(depth, 5) * 16 } : undefined}
+              role="treeitem"
+              aria-selected={active}
+              aria-expanded={hasKids ? expanded : undefined}
+            >
+              {hasKids ? (
+                <button
+                  type="button"
+                  className={"wr-space-toggle" + (!expanded ? " is-collapsed" : "")}
+                  onClick={() => toggleExpand(space.id)}
+                  aria-label={expanded ? t("收起子空间", "Collapse subspaces") : t("展开子空间", "Expand subspaces")}
+                >
+                  <Icon name="down" size={12} />
+                </button>
+              ) : (
+                <span className="wr-space-toggle-spacer" aria-hidden="true" />
+              )}
+              <button
+                type="button"
+                className={"wr-space-item is-compact" + (depth > 0 ? " is-child" : "")}
+                aria-selected={active}
+                title={space.description ? `${space.name} — ${space.description}` : space.name}
+                onClick={() => choose(space.id)}
+              >
+                <span className="wr-space-dot" data-shade={shade}>
+                  <Icon name={hasKids ? "folder" : depth > 0 ? "page" : "folder"} size={13} />
+                </span>
+                <span className="wr-space-copy">
+                  <b>{space.name}</b>
+                </span>
+                {hasKids && <span className="wr-space-kid-count">{childCount}</span>}
+              </button>
+            </div>
+          );
+        })}
+        {slicedRows.length === 0 && (
+          <p className="wr-rail-empty">{t("未找到匹配空间", "No matching spaces")}</p>
+        )}
+        {remainingCount > 0 && (
+          <button
+            type="button"
+            className="wr-rail-more"
+            onClick={() => setRenderLimit(n => n + TREE_PAGE_SIZE)}
+          >
+            {t(`显示更多空间（剩余 ${remainingCount}）`, `Show more (${remainingCount} left)`)}
+          </button>
+        )}
       </div>
 
       <div className="wr-rail-foot">

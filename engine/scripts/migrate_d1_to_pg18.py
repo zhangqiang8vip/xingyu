@@ -151,28 +151,53 @@ def migrate(conn: sqlite3.Connection, client: EngineClient, handle: str, dry_run
             if not default_workspace_id and sp.get("workspace_id"):
                 default_workspace_id = sp["workspace_id"]
 
-    def ensure_space(name: str, slug: str = "") -> str:
-        if name in existing_spaces:
+    def ensure_space(name: str, slug: str = "", parent_space_id: str | None = None) -> str:
+        key = f"{parent_space_id or ''}:{name}"
+        if key in existing_spaces:
+            return existing_spaces[key]
+        if not parent_space_id and name in existing_spaces:
             return existing_spaces[name]
         if dry_run:
-            existing_spaces[name] = f"dry-{name}"
-            return existing_spaces[name]
+            existing_spaces[key] = f"dry-{name}"
+            return existing_spaces[key]
         safe_slug = slug or f"sp-{abs(hash(name)) % 1000000}"
         payload = {"name": name, "slug": safe_slug}
         if default_workspace_id:
             payload["workspace_id"] = default_workspace_id
+        if parent_space_id:
+            payload["parent_space_id"] = parent_space_id
         st, created = client.request("POST", "/api/v1/spaces", payload)
         if st not in (200, 201):
             raise RuntimeError(f"Failed creating space {name}: {created}")
-        existing_spaces[name] = created["id"]
+        existing_spaces[key] = created["id"]
+        if not parent_space_id:
+            existing_spaces[name] = created["id"]
         return created["id"]
 
     blog_space_id = ensure_space("公开博客", "public-blog")
     space_id_map: dict[int, str] = {}
     if table_exists(conn, "spaces"):
-        for row in conn.execute("SELECT id, name, slug FROM spaces ORDER BY parent_id NULLS FIRST, id"):
-            print(f"[space] {row['name']}")
-            space_id_map[row["id"]] = ensure_space(row["name"], f"{row['slug']}-{row['id']}")
+        # Multi-pass topological insert so arbitrary nesting depth preserves parent_space_id
+        pending = list(conn.execute("SELECT id, name, slug, parent_id FROM spaces ORDER BY parent_id NULLS FIRST, id"))
+        for _ in range(8):
+            if not pending:
+                break
+            next_pending = []
+            progressed = False
+            for row in pending:
+                pid = row["parent_id"]
+                if pid is not None and pid not in space_id_map:
+                    next_pending.append(row)
+                    continue
+                parent_uuid = space_id_map.get(pid) if pid is not None else None
+                print(f"[space] {row['name']} (parent={parent_uuid or 'root'})")
+                space_id_map[row["id"]] = ensure_space(row["name"], f"{row['slug']}-{row['id']}", parent_uuid)
+                progressed = True
+            if not progressed:
+                for row in next_pending:
+                    space_id_map[row["id"]] = ensure_space(row["name"], f"{row['slug']}-{row['id']}")
+                break
+            pending = next_pending
 
     # 5. Posts (public blog + private space docs)
     migrated_public = 0
