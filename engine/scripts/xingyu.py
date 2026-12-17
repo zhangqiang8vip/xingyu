@@ -46,6 +46,7 @@ import xingyu_orchestrator as xy_orch  # noqa: E402
 import xingyu_relay as xy_relay  # noqa: E402
 import xingyu_rewind as xy_rewind  # noqa: E402
 import xingyu_sessions as xy_sess  # noqa: E402
+import xingyu_stream as xy_stream  # noqa: E402
 
 CONFIG_PATH = Path.home() / ".xingyu" / "config.json"
 
@@ -792,6 +793,7 @@ def cmd_discuss(args: argparse.Namespace) -> int:
         record_raw=ensure_spaces and not args.no_raw,
         project_space_id=str(existing_sp.get("project_space_id") or existing_sp.get("space_id") or ""),
         log_space_id=str(existing_sp.get("log_space_id") or ""),
+        node_id=str(cfg.get("node_id") or ""),
     )
     sp_info = res.get("spaces") or {}
     if sp_info.get("ok") and sp_info.get("project_space_id") and sp_info.get("log_space_id"):
@@ -864,6 +866,14 @@ def cmd_rewind(args: argparse.Namespace) -> int:
         )
     print(json.dumps({"cloud": res, "local": local_res}, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    return xy_stream.watch_local_streams(
+        room=(args.room or "").strip(),
+        interval=float(args.interval or 0.6),
+        once=bool(args.once),
+    )
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -1151,6 +1161,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_op.add_argument("--dir", default=".")
     p_op.add_argument("--print-only", action="store_true", help="Print the one-liner cd + resume command without launching")
     p_op.set_defaults(func=cmd_open)
+
+    p_wa = sub.add_parser("watch", help="Stream live actions, commands, files & thoughts of running local agents")
+    p_wa.add_argument("-r", "--room", default="", help="Optional room filter (default: all active rooms)")
+    p_wa.add_argument("--interval", type=float, default=0.6, help="Refresh interval in seconds (default: 0.6)")
+    p_wa.add_argument("--once", action="store_true", help="Print JSON snapshot of currently running agents once and exit")
+    p_wa.set_defaults(func=cmd_watch)
 
     return p
 

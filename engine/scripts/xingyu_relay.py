@@ -43,13 +43,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xingyu_sessions as xy_sess  # noqa: E402
 import xingyu_context_sync as xy_ctx  # noqa: E402
 import xingyu_rewind as xy_rewind  # noqa: E402
+import xingyu_stream as xy_stream  # noqa: E402
 
 CUSTOM_AGENTS_PATH = Path.home() / ".xingyu" / "agents.json"
 CLAUDE_US_DEFAULT_CLI = r"D:\dev\wsl\claude\mirror-ui\cli\claude-us.js"
 CLAUDE_US_DEFAULT_URL = "http://127.0.0.1:18765"
 
 OFFICIAL_AGENTS = {
-    "agy": [r"D:\dev\tools\bin\agy.exe"],
+    "agy": [r"D:\dev\scoop\shims\agy.exe"],
     "claude": [r"D:\dev\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"],
     "claude-us": ["node", CLAUDE_US_DEFAULT_CLI],
     "codex": ["node", r"D:\dev\npm\node_modules\@openai\codex\bin\codex.js"],
@@ -365,6 +366,7 @@ def build_official_cli_cmd(
     auto_approve: bool = True,
     effort: str = "",
     fork_session: bool = False,
+    stream: bool = True,
 ) -> list[str]:
     base = resolve_agent_argv0(agent)
     m, eff = parse_model_and_effort(model, effort)
@@ -376,14 +378,16 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if eff:
             cmd += ["--effort", eff]
-        cmd += ["--print", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s"]
+        cmd += ["--print", prompt, "--output-format", "stream-json" if stream else "json", "--print-timeout", f"{timeout}s"]
         if safe:
             cmd += ["--sandbox", "--mode", "auto", "--dangerously-skip-permissions"]
         elif auto_approve:
             cmd += ["--mode", "accept-edits", "--dangerously-skip-permissions"]
         return cmd
     if agent == "claude":
-        cmd = [*base, "-p", prompt, "--output-format", "json"]
+        cmd = [*base, "-p", prompt, "--output-format", "stream-json" if stream else "json"]
+        if stream:
+            cmd += ["--verbose", "--include-partial-messages"]
         if m:
             cmd += ["--model", m]
         if eff:
@@ -438,10 +442,10 @@ def build_official_cli_cmd(
             cmd += ["--permission-mode", "plan", "--always-approve"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions", "--always-approve"]
-        cmd += ["--single", prompt, "--output-format", "json"]
+        cmd += ["--single", prompt, "--output-format", "streaming-messages-json" if stream else "json"]
         return cmd
     if agent == "gemini":
-        cmd = [*base, "-p", prompt, "--output-format", "json", "--skip-trust"]
+        cmd = [*base, "-p", prompt, "--output-format", "stream-json" if stream else "json", "--skip-trust"]
         if m:
             cmd += ["--model", m]
         if native_session:
@@ -515,41 +519,47 @@ def build_official_cli_cmd(
 def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
     text = ""
     session_id = None
-    objects = []
-    for line in stdout.splitlines():
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                objects.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
-    if not objects:
-        s, e = stdout.find("{"), stdout.rfind("}")
-        if s >= 0 and e > s:
-            try:
-                objects.append(json.loads(stdout[s : e + 1]))
-            except json.JSONDecodeError:
-                pass
+    stream_deltas: list[str] = []
+    assistant_chunks: list[str] = []
+    objects = _parse_cli_json_objects(stdout)
     for obj in objects:
-        session_id = (
-            obj.get("conversation_id")
-            or obj.get("session_id")
-            or obj.get("sessionId")
-            or obj.get("thread_id")
-            or (obj.get("thread") or {}).get("id")
-            or session_id
-        )
-        for key in ("result", "response", "reply", "text", "message", "final_message"):
-            v = obj.get(key)
-            if isinstance(v, str) and v.strip():
-                text = v
+        nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
+        candidates = [obj, nested_res] if nested_res else [obj]
+        for cand in candidates:
+            session_id = (
+                cand.get("conversation_id")
+                or cand.get("session_id")
+                or cand.get("sessionId")
+                or cand.get("thread_id")
+                or (cand.get("thread") or {}).get("id")
+                or session_id
+            )
+            for key in ("result", "response", "reply", "text", "message", "final_message"):
+                v = cand.get(key)
+                if isinstance(v, str) and v.strip():
+                    text = v
         item = obj.get("item")
         if isinstance(item, dict) and item.get("type") == "agent_message":
             inner = item.get("text") or item.get("content")
             if isinstance(inner, str) and inner.strip():
                 text = inner
+        # 采集流式增量正文作为兜底（如 stream-json 尾包尚未返回汇总 result）
+        su = obj.get("step_update")
+        if isinstance(su, dict) and su.get("step_type") == "agent_response" and isinstance(su.get("text_delta"), str):
+            stream_deltas.append(su["text_delta"])
+        ev = obj.get("event")
+        if isinstance(ev, dict):
+            delta = ev.get("delta")
+            if isinstance(delta, dict) and delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                stream_deltas.append(delta["text"])
+        msg = obj.get("message")
+        if obj.get("type") == "assistant" and isinstance(msg, dict) and isinstance(msg.get("content"), list):
+            for blk in msg["content"]:
+                if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str) and blk["text"].strip():
+                    assistant_chunks.append(blk["text"])
     if not text:
-        text = stdout.strip()
+        joined_delta = "".join(stream_deltas).strip()
+        text = joined_delta or (assistant_chunks[-1].strip() if assistant_chunks else "") or stdout.strip()
     return text, session_id
 
 
@@ -585,30 +595,40 @@ def extract_cli_json_error(stdout: str) -> str:
     if not objects:
         return ""
     for obj in objects:
-        for key in ("result", "response", "reply", "text", "message", "final_message"):
-            v = obj.get(key)
-            if isinstance(v, str) and v.strip():
-                return ""
+        if obj.get("is_error") is True:
+            err_msg = obj.get("result") if isinstance(obj.get("result"), str) else obj.get("error")
+            return str(err_msg or "cli returned is_error=true").strip()
+        nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
+        candidates = [obj, nested_res] if nested_res else [obj]
+        for cand in candidates:
+            for key in ("result", "response", "reply", "text", "message", "final_message"):
+                v = cand.get(key)
+                if isinstance(v, str) and v.strip():
+                    return ""
         item = obj.get("item")
         if isinstance(item, dict) and item.get("type") == "agent_message":
             inner = item.get("text") or item.get("content")
             if isinstance(inner, str) and inner.strip():
                 return ""
     for obj in objects:
-        denied = obj.get("denied_actions")
-        if isinstance(denied, list) and denied:
-            names: list[str] = []
-            for d in denied:
-                if isinstance(d, dict):
-                    names.append(str(d.get("display_name") or d.get("action") or "tool"))
-                else:
-                    names.append(str(d))
-            return f"cli auto-denied actions: {','.join(names)}"
+        nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
+        for cand in ([obj, nested_res] if nested_res else [obj]):
+            denied = cand.get("denied_actions")
+            if isinstance(denied, list) and denied:
+                names: list[str] = []
+                for d in denied:
+                    if isinstance(d, dict):
+                        names.append(str(d.get("display_name") or d.get("action") or "tool"))
+                    else:
+                        names.append(str(d))
+                return f"cli auto-denied actions: {','.join(names)}"
     for obj in objects:
-        status = str(obj.get("status") or "").strip().upper()
-        err = str(obj.get("error") or "").strip()
-        if status == "ERROR" or err or obj.get("ok") is False:
-            return err or ("cli returned ok=false" if obj.get("ok") is False else "cli returned ERROR status")
+        nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
+        for cand in ([obj, nested_res] if nested_res else [obj]):
+            status = str(cand.get("status") or "").strip().upper()
+            err = str(cand.get("error") or "").strip()
+            if status == "ERROR" or err or cand.get("ok") is False:
+                return err or ("cli returned ok=false" if cand.get("ok") is False else "cli returned ERROR status")
     return ""
 
 
@@ -779,6 +799,9 @@ def invoke_native_agent(
     effort: str = "",
     task_id: str = "",
     fork_session: bool = False,
+    stream_target_id: str = "",
+    display_sender: str = "",
+    node_id: str = "",
 ) -> dict:
     clean_model, clean_effort = parse_model_and_effort(model, effort)
     display_model = format_model_with_effort(clean_model, clean_effort)
@@ -863,10 +886,25 @@ def invoke_native_agent(
         xy_rewind.register_active_proc(
             task_id, room=room, session=session_name, agent=agent, proc=proc
         )
-        if use_stdin_prompt:
-            stdout_txt, stderr_txt = proc.communicate(input=wrapped_prompt, timeout=timeout_sec + 30)
-        else:
-            stdout_txt, stderr_txt = proc.communicate(timeout=timeout_sec + 30)
+        stdout_txt, stderr_txt = xy_stream.run_streaming_subprocess(
+            proc,
+            agent=agent,
+            room=room,
+            session_name=session_name,
+            display_sender=display_sender or agent,
+            model=display_model,
+            effort=clean_effort,
+            node_id=node_id,
+            task_id=task_id,
+            reply_to_id=stream_target_id or task_id,
+            work_dir=cwd,
+            repo_root=repo_root,
+            stdin_text=wrapped_prompt if use_stdin_prompt else None,
+            timeout_sec=timeout_sec + 30,
+            mcp_url=url,
+            pat=pat,
+            claude_us_url=(os.environ.get("CLAUDE_US_URL") or CLAUDE_US_DEFAULT_URL).strip(),
+        )
         if xy_rewind.is_task_aborted(task_id):
             return {
                 "ok": False,
@@ -959,6 +997,7 @@ def execute_dispatch(
     safe: bool,
     enforce_lease_hook: bool,
     timeout_sec: int,
+    node_id: str = "",
 ) -> None:
     mid = msg["id"]
     if xy_rewind.is_task_aborted(mid):
@@ -993,6 +1032,8 @@ def execute_dispatch(
         auto_attach=auto_attach,
         effort=clean_effort,
         task_id=mid,
+        stream_target_id=mid,
+        node_id=node_id,
     )
     if result.get("aborted") or xy_rewind.is_task_aborted(mid):
         print(f"[xingyu-relay] ABORTED room={room} session={session_name} @{agent} id={mid}", flush=True)
@@ -1252,6 +1293,7 @@ def main() -> int:
                                     msg, args.worktree, args.safe,
                                     args.enforce_lease_hook or (not args.worktree),
                                     args.timeout,
+                                    node_id,
                                 ))
                         except Exception as exc:
                             print(f"[xingyu-relay] poll error ({room}/@{agent}): {exc}", file=sys.stderr, flush=True)

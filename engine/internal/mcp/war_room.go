@@ -951,7 +951,7 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 // questions, active leases, recent ADR decisions, and knowledge health (including drifted docs).
 func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContext, room string) (map[string]any, error) {
 	if s.appPool == nil {
-		return map[string]any{"active_rooms": []any{}, "online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}}, nil
+		return map[string]any{"active_rooms": []any{}, "online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}, "live_streams": s.ActiveWarRoomStreams(pc, room)}, nil
 	}
 	roomFilter := strings.TrimSpace(room)
 	activeRooms := make([]string, 0)
@@ -1087,5 +1087,6 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		"active_leases":     activeLeases,
 		"recent_decisions":  recentDecisions,
 		"knowledge_health":  health,
+		"live_streams":      s.ActiveWarRoomStreams(pc, roomFilter),
 	}, nil
 }

@@ -11,12 +11,33 @@ export type LocalSession = {
   updated_at?: string;
 };
 
+export type LiveAgentStream = {
+  task_id?: string;
+  reply_to_id?: string;
+  room: string;
+  session: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+  node_id?: string;
+  phase: string;
+  current_action: string;
+  thought_tail?: string;
+  output_tail?: string;
+  recent_steps?: string[];
+  files_touched?: string[];
+  commands_run?: number;
+  elapsed_s: number;
+  updated_at: string;
+};
+
 export type RoomGitMeta = {
   branch?: string;
   head_sha?: string;
   dirty_files?: number;
   head_ts?: number;
   sessions?: LocalSession[];
+  live_streams?: LiveAgentStream[];
 };
 
 export type Relay = {
@@ -77,6 +98,7 @@ export type Overview = {
   pending_decisions: Question[];
   recent_decisions: DecisionSummary[];
   active_leases: Lease[];
+  live_streams?: LiveAgentStream[];
   knowledge_health?: {
     summary: {
       drifted_docs: number;
@@ -102,6 +124,39 @@ function normalizeStringArray(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const items = raw.map(v => String(v ?? "").trim()).filter(Boolean);
   return items.length ? items : undefined;
+}
+
+const STREAM_CARRIER_PREFIX = "~stream:";
+const LIVE_STREAM_STALE_MS = 45000;
+
+function streamKey(s: Pick<LiveAgentStream, "room" | "session" | "agent">): string {
+  return `${s.room.toLowerCase()}:${(s.session || "default").toLowerCase()}:${s.agent.toLowerCase()}`;
+}
+
+function mergeActiveStreams(relays: Relay[], extra: LiveAgentStream[] = [], roomFilter = ""): LiveAgentStream[] {
+  const now = Date.now();
+  const byKey = new Map<string, LiveAgentStream>();
+  const targetRoom = roomFilter.trim().toLowerCase();
+  const ingest = (item?: LiveAgentStream) => {
+    if (!item || !item.agent || !item.room) return;
+    if (targetRoom && item.room.toLowerCase() !== targetRoom) return;
+    if (item.phase === "done" || item.phase === "aborted") return;
+    const ts = Date.parse(item.updated_at || "");
+    if (!Number.isNaN(ts) && now - ts > LIVE_STREAM_STALE_MS) return;
+    const k = streamKey(item);
+    const prev = byKey.get(k);
+    const prevTs = prev ? Date.parse(prev.updated_at || "") : NaN;
+    if (!prev || (!Number.isNaN(ts) && (Number.isNaN(prevTs) || ts >= prevTs))) {
+      byKey.set(k, item);
+    }
+  };
+  for (const r of relays) {
+    for (const meta of Object.values(r.rooms_meta ?? {})) {
+      for (const st of meta.live_streams ?? []) ingest(st);
+    }
+  }
+  for (const st of extra) ingest(st);
+  return [...byKey.values()];
 }
 
 /** 用全量活动流补齐 Overview 中被截断的待确认正文、会话标识与已排除备选方案。 */
@@ -151,10 +206,16 @@ function enrichSnapshot(room: string, overview: Overview, activity: Activity, di
         };
   });
 
+  const rawRelays = overview.online_relays ?? [];
+  const live_streams = mergeActiveStreams(rawRelays, overview.live_streams ?? [], room);
+  const online_relays = rawRelays.filter(r => !r.node_id.startsWith(STREAM_CARRIER_PREFIX));
+
   const rooms = new Set([...(activity.rooms ?? []), ...discoveredRooms]);
   return {
     ...overview,
     ...activity,
+    online_relays,
+    live_streams,
     messages,
     pending_decisions,
     recent_decisions,
@@ -295,13 +356,25 @@ export function useRoom(room: string) {
     const controller = new AbortController();
     let timer = 0;
     let loading = false;
+    const sseStreams = new Map<string, LiveAgentStream>();
+
+    function syncLiveStreams(base: LiveAgentStream[]): LiveAgentStream[] {
+      const merged = mergeActiveStreams([], [...base, ...sseStreams.values()], room);
+      sseStreams.clear();
+      for (const st of merged) sseStreams.set(streamKey(st), st);
+      return merged;
+    }
+
     async function load(force = false) {
       if ((!force && document.hidden) || loading) return;
       loading = true;
       window.clearTimeout(timer);
       try {
         const fresh = await readRoom(room, controller.signal);
-        if (!controller.signal.aborted) { setFailure(undefined); setData(fresh); }
+        if (!controller.signal.aborted) {
+          setFailure(undefined);
+          setData({ ...fresh, live_streams: syncLiveStreams(fresh.live_streams ?? []) });
+        }
       } catch (err) {
         if (!controller.signal.aborted) setFailure({ room, reason: err instanceof Error ? err.message : String(err) });
       } finally {
@@ -313,14 +386,60 @@ export function useRoom(room: string) {
     const onVisible = () => { if (!document.hidden) void load(false); };
     document.addEventListener("visibilitychange", onVisible);
 
+    const pruneTimer = window.setInterval(() => {
+      if (controller.signal.aborted || sseStreams.size === 0) return;
+      const fresh = syncLiveStreams([]);
+      setData(prev => {
+        if (!prev || prev.room !== room) return prev;
+        if ((prev.live_streams?.length ?? 0) === fresh.length) return prev;
+        return { ...prev, live_streams: fresh };
+      });
+    }, 5000);
+
     const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
     es.onopen = () => setLive(true);
-    es.onmessage = () => { void load(false); };
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(String(ev.data || "")) as {
+          event?: string;
+          data?: { done?: boolean; stream?: LiveAgentStream };
+        };
+        if (parsed?.event === "war_room.stream" && parsed.data?.stream) {
+          const st = parsed.data.stream;
+          if (!room || st.room.toLowerCase() === room.toLowerCase()) {
+            const k = streamKey(st);
+            const isDone = Boolean(parsed.data.done || st.phase === "done" || st.phase === "aborted");
+            if (isDone) {
+              sseStreams.delete(k);
+              setData(prev =>
+                prev && prev.room === room
+                  ? { ...prev, live_streams: (prev.live_streams ?? []).filter(x => streamKey(x) !== k) }
+                  : prev,
+              );
+              void load(false);
+            } else {
+              sseStreams.set(k, st);
+              const nextList = syncLiveStreams([]);
+              setData(prev =>
+                prev && prev.room === room
+                  ? { ...prev, live_streams: nextList, updated: new Date() }
+                  : prev,
+              );
+            }
+          }
+          return;
+        }
+      } catch {
+        // Non-JSON or generic event falls through to refresh
+      }
+      void load(false);
+    };
     es.onerror = () => setLive(false);
 
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      window.clearInterval(pruneTimer);
       document.removeEventListener("visibilitychange", onVisible);
       es.close();
     };

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -125,6 +126,8 @@ type Server struct {
 	ingestSvc     *ingest.Service
 	collabSvc     *collab.Service
 	sse           EventBroadcaster
+	streamMu      sync.RWMutex
+	liveStreams   map[uuid.UUID]map[string]LiveAgentStream
 	publicBaseURL string
 	llmBaseURL    string
 	llmAPIKey     string

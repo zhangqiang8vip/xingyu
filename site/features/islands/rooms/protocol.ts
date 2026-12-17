@@ -1,4 +1,4 @@
-import type { Lease, LocalSession, Message, Question, Relay, Snapshot } from "./api";
+import type { Lease, LiveAgentStream, LocalSession, Message, Question, Relay, Snapshot } from "./api";
 
 export type DiffFileStat = {
   path: string;
@@ -87,6 +87,7 @@ export type AgentProfile = {
   latestAt?: string;
   heldLeases: Lease[];
   openQuestion?: Question;
+  liveStream?: LiveAgentStream;
   recentDiff?: WorktreeDiff;
   resumeCommand?: string;
   stats: {
@@ -424,6 +425,17 @@ export function buildAgentFleet(
   for (const lease of data.active_leases) {
     if (lease.holder_agent && lease.holder_agent !== "human") agentNames.add(lease.holder_agent.toLowerCase());
   }
+  const liveByAgent = new Map<string, LiveAgentStream>();
+  for (const st of data.live_streams ?? []) {
+    if (!st.agent || st.phase === "done" || st.phase === "aborted") continue;
+    if (activeRoom && st.room.toLowerCase() !== activeRoom.toLowerCase()) continue;
+    const ag = st.agent.toLowerCase();
+    agentNames.add(ag);
+    const prev = liveByAgent.get(ag);
+    if (!prev || Date.parse(st.updated_at || "") >= Date.parse(prev.updated_at || "")) {
+      liveByAgent.set(ag, st);
+    }
+  }
 
   const profiles: AgentProfile[] = [];
 
@@ -432,6 +444,7 @@ export function buildAgentFleet(
     const isOnline = devices.length > 0;
     const heldLeases = data.active_leases.filter(l => l.holder_agent.toLowerCase() === agent);
     const openQuestion = data.pending_decisions.find(q => q.from_agent.toLowerCase() === agent);
+    const liveStream = liveByAgent.get(agent);
 
     const relatedMsgs = activeMessages.filter(
       m => m.from_agent?.toLowerCase() === agent || m.to_agent?.toLowerCase() === agent,
@@ -460,6 +473,8 @@ export function buildAgentFleet(
 
     if (openQuestion) {
       state = "awaiting_input";
+    } else if (liveStream) {
+      state = "working";
     } else if (latestParsed?.ok === false) {
       state = "failed";
     } else if (hasActiveDispatch || heldLeases.length > 0) {
@@ -469,6 +484,7 @@ export function buildAgentFleet(
     }
 
     const activeRoomForAgent =
+      liveStream?.room ||
       openQuestion?.room ||
       latestMsg?.room ||
       heldLeases[0]?.room ||
@@ -477,6 +493,7 @@ export function buildAgentFleet(
 
     const liveSessionFromNode = devices.flatMap(d => d.sessions)[0];
     const activeSession =
+      liveStream?.session ||
       openQuestion?.session ||
       latestMsg?.session ||
       latestAnyParsed?.session ||
@@ -493,6 +510,8 @@ export function buildAgentFleet(
     if (openQuestion) {
       const qParsed = parseRelayTelemetry(openQuestion.body);
       currentHeadline = (zh ? "等待确认：" : "Awaiting choice: ") + (qParsed.headline || qParsed.plainPreview.slice(0, 48));
+    } else if (liveStream) {
+      currentHeadline = `${liveStream.current_action} (${liveStream.elapsed_s.toFixed(0)}s)`;
     } else if (hasActiveDispatch) {
       const dParsed = activeAssignment ? parseRelayTelemetry(activeAssignment.body) : undefined;
       currentHeadline = activeTitle || dParsed?.headline || dParsed?.plainPreview.slice(0, 56) || (zh ? "正在隔离工作区执行任务" : "Executing task in worktree");
@@ -522,7 +541,7 @@ export function buildAgentFleet(
 
     const latestSid = latestParsed?.sid || liveSessionFromNode?.id;
     const latestBranch = latestParsed?.branch || devices[0]?.branch;
-    const latestModel = latestAuthored?.model || latestParsed?.model || activeAssignment?.model;
+    const latestModel = liveStream?.model || latestAuthored?.model || latestParsed?.model || activeAssignment?.model;
     const latestCommit = relatedMsgs.find(m => m.git_commit)?.git_commit || devices[0]?.headSha;
 
     profiles.push({
@@ -530,20 +549,21 @@ export function buildAgentFleet(
       state,
       isOnline,
       devices,
-      primaryNode: devices[0]?.nodeId,
+      primaryNode: liveStream?.node_id || devices[0]?.nodeId,
       activeRoom: activeRoomForAgent,
       activeSession,
       activeTitle,
       currentHeadline,
       latestModel,
-      latestDuration: latestParsed?.duration,
+      latestDuration: liveStream ? `${liveStream.elapsed_s.toFixed(1)}s` : latestParsed?.duration,
       latestBranch,
       latestCommit,
       latestSid,
       latestMode: latestParsed?.mode,
-      latestAt: latestMsg?.at || devices[0]?.lastSeenAt,
+      latestAt: liveStream?.updated_at || latestMsg?.at || devices[0]?.lastSeenAt,
       heldLeases,
       openQuestion,
+      liveStream,
       recentDiff,
       resumeCommand: buildXingyuOpenCommand(agent, activeRoomForAgent, activeSession),
       stats: {
