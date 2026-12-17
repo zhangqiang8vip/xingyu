@@ -9,5 +9,10 @@ export const metadata = {
 
 export default async function HomePage() {
   const [publication, language] = await Promise.all([featuredPublication(), preferredLanguage()]);
-  return <Landing publication={publication} initialLanguage={language} />;
+  return (
+    <>
+      <link rel="preload" as="image" href="/images/islands/island.webp" fetchPriority="high" />
+      <Landing publication={publication} initialLanguage={language} />
+    </>
+  );
 }

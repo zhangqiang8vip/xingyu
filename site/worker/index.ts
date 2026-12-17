@@ -140,11 +140,17 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
 
     outHeaders.set("Server-Timing", `engine;dur=${(performance.now() - started).toFixed(1)}`);
     if (apiCacheKey && upstream.ok && setCookies.length === 0) {
-      outHeaders.set("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=300");
+      const isPublicBlob = /^\/api\/v1\/blobs\/[0-9a-f-]{36}$/i.test(targetPath);
+      outHeaders.set(
+        "Cache-Control",
+        isPublicBlob
+          ? "public, max-age=120, s-maxage=300, stale-while-revalidate=3600"
+          : "public, max-age=15, s-maxage=30, stale-while-revalidate=300",
+      );
       outHeaders.set("X-Xingyu-Cache", "MISS");
       const resp = new Response(upstream.body, { status: upstream.status, headers: outHeaders });
       const toCache = resp.clone();
-      toCache.headers.set("Cache-Control", "public, max-age=30");
+      toCache.headers.set("Cache-Control", isPublicBlob ? "public, max-age=300" : "public, max-age=30");
       ctx.waitUntil(edgeCache.put(apiCacheKey, toCache));
       return resp;
     }
@@ -226,6 +232,15 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
     const requestStartedAt = performance.now();
     const url = new URL(request.url);
     const goMode = isGoEngineBackend(env);
+
+    // Fast-path 0: Handle CSP reports immediately without touching D1
+    if (url.pathname === CSP_REPORT_PATH && request.method === "POST") {
+      if (cspModeLabel(env.CSP_MODE) !== "off") {
+        const summary = summarizeCspReport(await readCspReport(request).catch(() => null));
+        if (summary) console.error(JSON.stringify({ event: "csp_violation", at: new Date().toISOString(), ...summary }));
+      }
+      return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    }
 
     // Fast-path 1: Zero-copy streaming proxy for /api/engine/*, /mcp*, /oauth/* (skips D1 ensureDatabase & Vinext router)
     if (url.pathname === "/api/engine" || url.pathname.startsWith("/api/engine/")) {
@@ -373,13 +388,6 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
 
     await ensureDatabase();
     const identityBearing=hasRequestIdentity(request);
-    if (url.pathname === CSP_REPORT_PATH && request.method === "POST") {
-      if (cspModeLabel(env.CSP_MODE) !== "off") {
-        const summary = summarizeCspReport(await readCspReport(request).catch(() => null));
-        if (summary) console.error(JSON.stringify({ event: "csp_violation", at: new Date().toISOString(), ...summary }));
-      }
-      return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
-    }
     if (url.pathname === "/" && request.method === "POST") {
       return addSecurityHeaders(new Response(null, {
         status: 405,

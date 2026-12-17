@@ -163,9 +163,15 @@ export default function ExecutionCard({
 
       {/* Borderless Editorial Markdown Body (Zero Inner Scrollbar!) */}
       <div className="markdown-body rm-clean-prose">
-        <Suspense fallback={<p className="st-muted">{telemetry.plainPreview}</p>}>
-          <Markdown>{telemetry.cleanMarkdown}</Markdown>
-        </Suspense>
+        {/```|^#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\[[^\]]+\]\([^)]+\)|\*\*|__|~~|`[^`]+`|\$|^\s*>/m.test(telemetry.cleanMarkdown) ? (
+          <Suspense fallback={<p className="st-muted">{telemetry.plainPreview}</p>}>
+            <Markdown>{telemetry.cleanMarkdown}</Markdown>
+          </Suspense>
+        ) : (
+          telemetry.cleanMarkdown.split(/\n{2,}/).filter(Boolean).map((para, idx) => (
+            <p key={idx}>{para}</p>
+          ))
+        )}
       </div>
 
       {/* Compact Zed-style Minimal Diff Footprint */}
