@@ -660,7 +660,7 @@ def build_roundtable_prompt(
         f"[OUTPUT CONTRACT]\n"
         f"1. Start with a concise `# 结论摘要` (1-3 bullets stating your core position or algorithm/design choice).\n"
         f"2. Provide concrete reasoning, edge cases, complexity/trade-off proof, and counterexamples.\n"
-        f"3. Do NOT modify files or wait on interactive user input; answer directly in Markdown."
+        f"3. Prioritize using available read-only tools, XINGYU MCP (e.g. context_pack / knowledge_search / room_read), and web search whenever verification or prior context helps; do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
     )
 
 
@@ -773,6 +773,8 @@ def run_roundtable_discussion(
             }
             if p["model_field"]:
                 handoff_payload["model"] = p["model_field"]
+            if p["effort"]:
+                handoff_payload["effort"] = p["effort"]
             if kickoff_message_id:
                 handoff_payload["reply_to_id"] = kickoff_message_id
             try:
@@ -882,6 +884,8 @@ def run_roundtable_discussion(
                     }
                     if p["model_field"]:
                         post_args["model"] = p["model_field"]
+                    if p["effort"]:
+                        post_args["effort"] = p["effort"]
                     if sid:
                         post_args["native_session_id"] = sid
                     if reply_target:
