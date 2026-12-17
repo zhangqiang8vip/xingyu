@@ -97,7 +97,10 @@ def pick_cross_reviewer(branch: str, explicit_reviewer: str = "", available_agen
         return explicit_reviewer.strip().lower(), False
     author_agent = branch.rstrip("/").split("/")[-1].lower() if "/" in branch else ""
     avail = available_agents if available_agents is not None else xr.probe_available_agents(None)[0]
-    auto_avail = [a for a in avail if not xr.is_human_only_agent(a)] or avail
+    auto_avail = [
+        a for a in avail
+        if not xr.is_human_only_agent(a) and not xr.is_qa_only_agent(a)
+    ] or avail
     preferred = CROSS_REVIEWER_MAP.get(author_agent, "claude")
     if preferred in auto_avail and preferred != author_agent:
         return preferred, False
@@ -168,6 +171,21 @@ def run_cross_review(
             f"2. List only concrete bugs, security/race risks, missing edge cases, or test gaps (<= 8 bullets).\n"
             f"3. Do NOT ask questions or suggest style nitpicks."
         )
+    ok_en, en_err = xr.validate_english_only_outbound(chosen_reviewer, prompt)
+    if not ok_en:
+        return {
+            "branch": branch,
+            "base_ref": base_ref,
+            "reviewer": chosen_reviewer,
+            "same_family_fallback": same_family_fallback,
+            "approved": False,
+            "blocked": True,
+            "blocked_reason": "english_only_violation",
+            "test_result": test_result,
+            "diff_stat": diff_stat,
+            "review": "",
+            "error": en_err,
+        }
     cmd = xr.build_official_cli_cmd(chosen_reviewer, prompt, None, "", timeout, safe=True, auto_approve=False)
     env = os.environ.copy()
     env.pop("SSLKEYLOGFILE", None)

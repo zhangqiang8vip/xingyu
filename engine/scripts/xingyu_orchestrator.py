@@ -682,8 +682,10 @@ def build_roundtable_prompt(
     """构造只读圆桌讨论提示词；对 claude-us 仅返回真人自然提问原文，不注入任何系统前缀或契约。"""
     clean_topic = topic.strip()
     clean_prior = prior_context.strip()
-    if xy_relay.is_human_only_agent(str(participant.get("agent") or "")):
+    agent_name = str(participant.get("agent") or "")
+    if xy_relay.is_human_only_agent(agent_name):
         return f"{clean_prior}\n\n{clean_topic}" if clean_prior else clean_topic
+    summary_heading = "# Summary" if xy_relay.is_english_only_agent(agent_name) else "# 结论摘要"
     ctx_block = (
         f"\n[PRIOR ROUND / SHARED CONTEXT]\n{clean_prior}\n"
         if clean_prior
@@ -696,7 +698,7 @@ def build_roundtable_prompt(
         f"{ctx_block}\n"
         f"[DISCUSSION TOPIC]\n{clean_topic}\n\n"
         f"[OUTPUT CONTRACT]\n"
-        f"1. Start with a concise `# 结论摘要` (1-3 bullets stating your core position or algorithm/design choice).\n"
+        f"1. Start with a concise `{summary_heading}` (1-3 bullets stating your core position or algorithm/design choice).\n"
         f"2. Provide concrete reasoning, edge cases, complexity/trade-off proof, and counterexamples.\n"
         f"3. Prioritize using available read-only tools, XINGYU MCP (e.g. context_pack / knowledge_search / room_read), and web search whenever verification or prior context helps; do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
     )
