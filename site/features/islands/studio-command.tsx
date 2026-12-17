@@ -36,6 +36,15 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
     return () => el.close();
   }, []);
 
+  const demoHits = useMemo<Hit[]>(() => {
+    if (!demo) return [];
+    const term = query.trim().toLowerCase();
+    return readDemo(lang).documents
+      .filter(d => !term || [d.title, d.summary, d.content_markdown].some(s => s.toLowerCase().includes(term)))
+      .slice(0, 6)
+      .map(d => ({ document_id: d.id, title: d.title, snippet: d.summary, space_id: d.space_id }));
+  }, [demo, lang, query]);
+
   useEffect(() => {
     const term = query.trim();
     if (demo || !term) return;
@@ -58,16 +67,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [query, demo]);
 
-  const activeHits = useMemo<Hit[]>(() => {
-    const term = query.trim();
-    if (demo) {
-      return readDemo(lang).documents
-        .filter(d => !term || [d.title, d.summary, d.content_markdown].some(s => s.toLowerCase().includes(term.toLowerCase())))
-        .slice(0, 6)
-        .map(d => ({ document_id: d.id, title: d.title, snippet: d.summary, space_id: d.space_id }));
-    }
-    return term ? hits : [];
-  }, [demo, hits, lang, query]);
+  const activeHits = demo ? demoHits : (query.trim() ? hits : []);
 
   const items = useMemo<CommandItem[]>(() => {
     const term = query.trim().toLowerCase();
@@ -129,7 +129,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
     return [...docItems, ...navItems, ...actionItems];
   }, [activeHits, query, demo, locale, t, close, onReadDoc]);
 
-  const activeSelected = selected < items.length ? selected : 0;
+  const activeIdx = items.length ? Math.min(selected, items.length - 1) : 0;
 
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowDown") {
@@ -137,10 +137,10 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
       setSelected(s => (items.length ? (Math.min(s, items.length - 1) + 1) % items.length : 0));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSelected(s => (items.length ? (Math.min(s, items.length - 1) - 1 + items.length) % items.length : 0));
-    } else if (e.key === "Enter" && items[activeSelected]) {
+      setSelected(s => items.length ? (s - 1 + items.length) % items.length : 0);
+    } else if (e.key === "Enter" && items[activeIdx]) {
       e.preventDefault();
-      items[activeSelected].run();
+      items[activeIdx].run();
     }
   }
 
@@ -158,7 +158,7 @@ export function CommandPalette({ demo, locale, close, onReadDoc }: {
       <div className="cmd-list" role="listbox">
         {!items.length && <p className="cmd-empty">{t("没有匹配的文档或命令。", "No matching documents or commands.")}</p>}
         {items.map((item, idx) => <button key={item.id} type="button" role="option"
-          aria-selected={idx === activeSelected}
+          aria-selected={idx === activeIdx}
           className="cmd-item"
           onMouseEnter={() => setSelected(idx)}
           onClick={item.run}>

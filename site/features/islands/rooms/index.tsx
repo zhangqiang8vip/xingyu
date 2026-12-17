@@ -276,6 +276,7 @@ export default function Rooms(props: StudioProps) {
     bottomOffset: 88,
   });
 
+
   // Global Zed / Codex Keyboard Engine: J/K cycle agents, [/] fold rails, G toggle flow graph, Left/Right scrub steps
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

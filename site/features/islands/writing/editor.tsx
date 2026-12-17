@@ -229,7 +229,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const liveEditorStateRef = useRef({ saved, selected, title, summary, tagList, text, dirty });
   useEffect(() => {
     liveEditorStateRef.current = { saved, selected, title, summary, tagList, text, dirty };
-  });
+  }, [saved, selected, title, summary, tagList, text, dirty]);
 
   const editorBridgeCtrl = useMemo(
     () => ({

@@ -431,6 +431,7 @@ export default function GlobalAskWidget({ initialOpen = false }: { initialOpen?:
     if (prevIsolationRef.current !== isolationKey) {
       prevIsolationRef.current = isolationKey;
       abortRef.current?.abort();
+      setCanAbort(false);
       setMessages([]);
       setPinnedSelection("");
     }

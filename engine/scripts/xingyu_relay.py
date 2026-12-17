@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 import urllib.request
 from pathlib import Path
 
@@ -39,6 +41,7 @@ NODE_CONFIG_PATH = Path.home() / ".xingyu" / "relay-node.json"
 SESSIONS_PATH = Path.home() / ".xingyu" / "relay-sessions.json"
 NODE_INSTALL_ROOT = Path(r"D:\dev\mise\data\installs\node")
 UA = "XingyuRelay/2.6"
+AGENT_STATES_META_KEY = "_agent_states"
 
 # 永久仅限纯英文通道的 Agent（提示词、日志、代码、Diff、注释、审计上下文与标题均严禁中文）
 ENGLISH_ONLY_AGENTS = frozenset({"claude", "claude-us"})
@@ -757,6 +760,80 @@ def collect_rooms_meta(projects: dict[str, Path], agents: list[str] | None = Non
     return meta
 
 
+def collect_agent_states(
+    agents: list[str],
+    probe_cache: dict[str, tuple[bool, str]],
+    *,
+    checked_at: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Aggregate real-time per-agent health, active local tasks, and qa_only mode."""
+    active_by_agent: dict[str, list[dict[str, str]]] = {}
+    for item in xy_rewind.list_active_procs():
+        ag = str(item.get("agent") or "").strip().lower()
+        if ag:
+            active_by_agent.setdefault(ag, []).append(item)
+
+    qa_only_set = get_qa_only_agents()
+    ts = checked_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    states: dict[str, dict[str, Any]] = {}
+    for raw_a in agents:
+        a = (raw_a or "").strip().lower()
+        if not a:
+            continue
+        ok, raw_reason = probe_cache.get(a, (True, "ready"))
+        active_list = active_by_agent.get(a, [])
+        busy = len(active_list) > 0
+        health = "ready" if (ok or busy) else "degraded"
+        mode = "qa_only" if a in qa_only_set else "full"
+        reason = str(raw_reason or ("ready" if ok else "probe failed")).strip() or ("ready" if ok else "probe failed")
+        active_rooms = sorted({str(it.get("room") or "") for it in active_list if it.get("room")})
+        states[a] = {
+            "health": health,
+            "busy": busy,
+            "active_tasks": len(active_list),
+            "active_rooms": active_rooms,
+            "mode": mode,
+            "reason": reason,
+            "checked_at": ts,
+        }
+    return states
+
+
+def refresh_probe_cache(
+    agents: list[str],
+    probe_cache: dict[str, tuple[bool, str]],
+    *,
+    skip_probe: bool = False,
+) -> dict[str, tuple[bool, str]]:
+    """Refresh lightweight agent readiness checks while skipping currently busy agents."""
+    if skip_probe:
+        for raw_a in agents:
+            a = (raw_a or "").strip().lower()
+            if a:
+                probe_cache[a] = (True, "forced (--no-probe)")
+        return probe_cache
+
+    busy_agents = {
+        str(item.get("agent") or "").strip().lower()
+        for item in xy_rewind.list_active_procs()
+        if item.get("agent")
+    }
+    for raw_a in agents:
+        a = (raw_a or "").strip().lower()
+        if not a:
+            continue
+        if a in busy_agents:
+            if a not in probe_cache:
+                probe_cache[a] = (True, "ready")
+            continue
+        try:
+            ok, reason = probe_agent(a)
+        except Exception as exc:
+            ok, reason = False, f"probe error: {exc}"
+        probe_cache[a] = (bool(ok), str(reason or ("ready" if ok else "probe failed")))
+    return probe_cache
+
+
 def send_heartbeat(
     mcp_url: str,
     pat: str,
@@ -767,20 +844,26 @@ def send_heartbeat(
     worktree_mode: bool,
     safe_mode: bool,
     status: str = "online",
+    agent_states: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     base = mcp_url.rstrip("/")
     if base.endswith("/mcp"):
         base = base[:-4]
     hb_url = f"{base}/api/engine/api/v1/rooms/heartbeat"
-    payload = {
+    meta_payload: dict[str, Any] = dict(rooms_meta or {})
+    if agent_states:
+        meta_payload[AGENT_STATES_META_KEY] = agent_states
+    payload: dict[str, Any] = {
         "node_id": node_id,
         "rooms": rooms,
-        "rooms_meta": rooms_meta,
+        "rooms_meta": meta_payload,
         "agents": agents,
         "worktree_mode": worktree_mode,
         "safe_mode": safe_mode,
         "status": status,
     }
+    if agent_states:
+        payload["agent_states"] = agent_states
     req = urllib.request.Request(
         hb_url,
         data=json.dumps(payload).encode("utf-8"),
@@ -1409,6 +1492,11 @@ def main() -> int:
         flush=True,
     )
 
+    probe_cache: dict[str, tuple[bool, str]] = {
+        a: (True, probe_report.get(a, "ready"))
+        for a in agents
+    }
+    last_probe = time.time()
     last_hb = 0.0
     wake_event = threading.Event()
     stop_event = threading.Event()
@@ -1421,10 +1509,28 @@ def main() -> int:
             while True:
                 wake_event.clear()
                 now = time.time()
+                if now - last_probe >= 60.0:
+                    try:
+                        refresh_probe_cache(agents, probe_cache, skip_probe=args.no_probe)
+                    except Exception as exc:
+                        print(f"[xingyu-relay] probe refresh warn: {exc}", file=sys.stderr, flush=True)
+                    last_probe = now
                 if now - last_hb >= 25.0:
                     try:
                         rmeta = collect_rooms_meta(projects, agents=agents)
-                        send_heartbeat(args.url, args.pat, node_id, rooms, rmeta, agents, args.worktree, args.safe, "online")
+                        agent_states = collect_agent_states(agents, probe_cache)
+                        send_heartbeat(
+                            args.url,
+                            args.pat,
+                            node_id,
+                            rooms,
+                            rmeta,
+                            agents,
+                            args.worktree,
+                            args.safe,
+                            "online",
+                            agent_states=agent_states,
+                        )
                         last_hb = now
                     except Exception as exc:
                         print(f"[xingyu-relay] heartbeat warn: {exc}", file=sys.stderr, flush=True)
@@ -1457,6 +1563,8 @@ def main() -> int:
                         print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
 
                     for agent in agents:
+                        if not probe_cache.get(agent, (True, "ready"))[0]:
+                            continue
                         try:
                             res = mcp_call(args.url, args.pat, "room_read", {
                                 "room": room,
@@ -1492,7 +1600,7 @@ def main() -> int:
         stop_event.set()
         if not args.once:
             try:
-                send_heartbeat(args.url, args.pat, node_id, rooms, {}, agents, args.worktree, args.safe, "offline")
+                send_heartbeat(args.url, args.pat, node_id, rooms, {}, agents, args.worktree, args.safe, "offline", agent_states={})
             except Exception:
                 pass
     return 0

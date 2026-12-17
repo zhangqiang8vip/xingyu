@@ -262,9 +262,11 @@ export default function FlowGraph({
                   ? "#ea9318"
                   : ag.state === "working"
                     ? "#1268db"
-                    : ag.state === "completed"
-                      ? "#14a87e"
-                      : "#8a99ad";
+                    : ag.state === "degraded"
+                      ? "#dc2626"
+                      : ag.state === "standby"
+                        ? "#14a87e"
+                        : "#8a99ad";
               return (
                 <g
                   key={ag.agent}

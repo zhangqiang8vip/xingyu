@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatLongDate, formatPublicationYear, isEditableTarget } from "@/app/content-utils";
 import { Header, Footer, Portrait, useLanguage, type Locale } from "./chrome";
@@ -21,7 +22,7 @@ function BlogPicker({ locale, primaryHandle }: { locale: Locale; primaryHandle: 
       <a href={"/blog/" + encodeURIComponent(primaryHandle)} data-route-transition="none">
         <IslandAvatar seed={primaryHandle} size={22} />@{primaryHandle}
       </a>
-      <a href="/#blogs" data-route-transition="none">{t("查找更多博客", "Find more blogs")}<Icon name="arrow" size={16} /></a>
+      <Link href="/#blogs" data-route-transition="none">{t("查找更多博客", "Find more blogs")}<Icon name="arrow" size={16} /></Link>
       <a href="/studio" data-route-transition="none">{t("进入工作台", "Open studio")}<Icon name="pen" size={16} /></a>
     </div>
   </details>;
@@ -304,7 +305,7 @@ export default function Blog({ initialLanguage, result, primaryHandle, initialPo
       </> : <div className="is-empty" role="status">
         <h1>{result === "missing" ? t("没有找到这个博客或文章", "Blog or post not found") : t("暂时无法连接博客", "Blog unavailable")}</h1>
         {result === "unavailable" && <button type="button" onClick={() => location.reload()}>{t("重新加载", "Try again")}</button>}
-        <a href="/#blogs" data-route-transition="none">{t("探索其他博客", "Explore other blogs")}</a>
+        <Link href="/#blogs" data-route-transition="none">{t("探索其他博客", "Explore other blogs")}</Link>
       </div>}
     </main>
     <Footer locale={locale} />

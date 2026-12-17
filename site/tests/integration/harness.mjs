@@ -18,6 +18,7 @@ export function createTestHarness(options) {
       vars: {
         ...worker.vars,
         INSTANCE_ID: worker.vars?.INSTANCE_ID ?? `${appEnvironment}:integration`,
+        XINGYU_BACKEND: worker.vars?.XINGYU_BACKEND ?? "d1",
       },
     };
   });
