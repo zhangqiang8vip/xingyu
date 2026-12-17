@@ -409,7 +409,8 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
         applyCsp(headers, env, true);
         headers.set("X-Xingyu-Cache", "HIT");
         headers.set("X-Xingyu-Build", WORKER_BUILD_ID);
-        headers.set("Cache-Control", "public, max-age=30, s-maxage=300, stale-while-revalidate=3600");
+        headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+        headers.set("CDN-Cache-Control", "no-store");
         headers.set("Server-Timing", `edge-cache;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
         return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
       }
@@ -419,12 +420,13 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       response.headers.set("X-Xingyu-Build", WORKER_BUILD_ID);
       response.headers.set("Server-Timing", `app;dur=${(performance.now() - requestStartedAt).toFixed(1)}`);
       if (response.ok && !response.headers.has("Set-Cookie")) {
-        response.headers.set("Cache-Control", "public, max-age=30, s-maxage=300, stale-while-revalidate=3600");
-        response.headers.delete("CDN-Cache-Control");
         const toCache = response.clone();
+        toCache.headers.delete("CDN-Cache-Control");
         toCache.headers.set("Cache-Control", "public, max-age=300");
         toCache.headers.set("X-Xingyu-Cache", "HIT");
         ctx.waitUntil(edgeCache.put(goHtmlKey, toCache));
+        response.headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+        response.headers.set("CDN-Cache-Control", "no-store");
         response.headers.set("X-Xingyu-Cache", "MISS");
       }
       return response;
