@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 const strokes = {
   home: "m3 10 9-7.5 9 7.5v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
   folder: "M3 5a1 1 0 0 1 1-1h5l2.5 3H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Zm0 5h18",
@@ -42,12 +44,12 @@ export function Icon({ name, size = 18 }: { name: SymbolName; size?: number }) {
 }
 
 export function Wordmark() {
-  return <a className="is-wordmark" href="/" data-route-transition="none" aria-label="星屿 Xingyu">
+  return <Link className="is-wordmark" href="/" data-route-transition="none" aria-label="星屿 Xingyu">
     <svg width="41" height="38" viewBox="0 0 44 40" fill="currentColor" aria-hidden="true">
       <path d="M2 29c9-4 12-17 18-17s8 10 12 11.2c-5-.4-9 .3-14.2 2.4C10 28.5 7 30 2 29Z"/>
       <path d="M5 33c10-.5 20-10.2 36-5.3-10 .8-12 2.4-21 5.3-6.2 2-11 1.8-15 0Z"/>
       <path d="M32 1c1.5 7.4 2.8 8.5 10 10-7.2 1.5-8.5 2.6-10 10-1.5-7.4-2.6-8.5-10-10 7.4-1.5 8.5-2.6 10-10Z"/>
     </svg>
     <span>星屿</span><b>Xingyu</b>
-  </a>;
+  </Link>;
 }

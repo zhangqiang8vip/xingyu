@@ -143,37 +143,34 @@ export function OpticalScrollArea({
   innerRef?: RefObject<HTMLDivElement | null>;
 }) {
   const localRef = useRef<HTMLDivElement>(null);
+  const targetRef = innerRef ?? localRef;
   const [fade, setFade] = useState<"none" | "top" | "bottom" | "both">("none");
 
-  const syncFade = useCallback(() => {
-    const el = (innerRef ?? localRef).current;
+  const syncFadeFromEl = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     const hasTop = el.scrollTop > 5;
     const hasBottom = el.scrollHeight - el.clientHeight - el.scrollTop > 5;
     const next = hasTop && hasBottom ? "both" : hasTop ? "top" : hasBottom ? "bottom" : "none";
     setFade(prev => (prev === next ? prev : next));
-  }, [innerRef]);
+  }, []);
 
   useEffect(() => {
-    syncFade();
-    const el = (innerRef ?? localRef).current;
+    const el = targetRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(syncFade);
+    syncFadeFromEl(el);
+    const ro = new ResizeObserver(() => syncFadeFromEl(el));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [innerRef, syncFade, children]);
+  }, [targetRef, syncFadeFromEl, children]);
 
   return (
     <div
-      ref={node => {
-        (localRef as { current: HTMLDivElement | null }).current = node;
-        if (innerRef) (innerRef as { current: HTMLDivElement | null }).current = node;
-      }}
+      ref={targetRef}
       data-fade={fade}
       className={("ok-scroll-area " + className).trim()}
       style={style}
       onScroll={e => {
-        syncFade();
+        syncFadeFromEl(e.currentTarget);
         rest.onScroll?.(e);
       }}
       {...rest}

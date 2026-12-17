@@ -1,4 +1,4 @@
-import type { Lease, LiveAgentStream, LocalSession, Message, Question, Relay, Snapshot } from "./api";
+import type { Lease, LiveAgentStream, LocalSession, Message, Question, Relay, RelayAgentState, Snapshot } from "./api";
 
 export type DiffFileStat = {
   path: string;
@@ -50,8 +50,7 @@ export type DecisionSpec = {
 export type AgentRunState =
   | "awaiting_input"
   | "working"
-  | "completed"
-  | "failed"
+  | "degraded"
   | "standby"
   | "offline";
 
@@ -66,12 +65,16 @@ export type AgentDevicePresence = {
   worktreeMode: boolean;
   lastSeenAt: string;
   sessions: LocalSession[];
+  runtime?: RelayAgentState;
 };
 
 export type AgentProfile = {
   agent: string;
   state: AgentRunState;
   isOnline: boolean;
+  qaOnly?: boolean;
+  degradedReason?: string;
+  activeTasks: number;
   devices: AgentDevicePresence[];
   primaryNode?: string;
   activeRoom?: string;
@@ -389,7 +392,7 @@ export function buildAgentFleet(
 
   for (const relay of data.online_relays) {
     if (activeRoom && !relay.rooms.includes(activeRoom)) continue;
-    const entries = Object.entries(relay.rooms_meta ?? {});
+    const entries = Object.entries(relay.rooms_meta ?? {}).filter(([k]) => !k.startsWith("_"));
     const metaRoom = (activeRoom && relay.rooms_meta?.[activeRoom] ? activeRoom : entries[0]?.[0]) || relay.rooms[0] || "";
     const meta = (metaRoom ? relay.rooms_meta?.[metaRoom] : undefined) || entries[0]?.[1];
     const isFresh = !meta?.head_ts || meta.head_ts >= (maxHeadByRoom[metaRoom] ?? 0) - 60;
@@ -409,6 +412,7 @@ export function buildAgentFleet(
         worktreeMode: relay.worktree_mode,
         lastSeenAt: relay.last_seen_at,
         sessions: (meta?.sessions ?? []).filter(s => s.agent.toLowerCase() === a),
+        runtime: relay.agent_states?.[a],
       });
       presenceMap.set(a, list);
     }
@@ -455,8 +459,16 @@ export function buildAgentFleet(
     const latestParsed = latestAuthored ? parseRelayTelemetry(latestAuthored.body) : undefined;
     const latestAnyParsed = latestMsg ? parseRelayTelemetry(latestMsg.body) : undefined;
 
-    // Determine operational state
-    let state: AgentRunState = isOnline ? "standby" : "offline";
+    // Determine real-time operational state (strictly decoupled from historical message outcomes)
+    const anyBusy = devices.some(d => d.runtime?.busy === true);
+    const allDegraded = isOnline && !devices.some(d => (d.runtime?.health ?? "ready") === "ready");
+    const degradedDevice = devices.find(d => d.runtime?.health === "degraded");
+    const qaOnly = isOnline && devices.some(d => d.runtime?.mode === "qa_only");
+    const activeTasks = Math.max(
+      devices.reduce((acc, d) => acc + (d.runtime?.active_tasks ?? 0), 0),
+      liveStream ? 1 : 0,
+    );
+
     const latestAuthoredTs = latestAuthored ? Date.parse(latestAuthored.at) : NaN;
     const activeAssignment = relatedMsgs.find(m => {
       if (m.to_agent?.toLowerCase() !== agent) return false;
@@ -471,16 +483,17 @@ export function buildAgentFleet(
     });
     const hasActiveDispatch = Boolean(activeAssignment);
 
+    let state: AgentRunState = "offline";
     if (openQuestion) {
       state = "awaiting_input";
-    } else if (liveStream) {
+    } else if (liveStream || anyBusy || (isOnline && (hasActiveDispatch || heldLeases.length > 0))) {
       state = "working";
-    } else if (latestParsed?.ok === false) {
-      state = "failed";
-    } else if (hasActiveDispatch || heldLeases.length > 0) {
-      state = "working";
-    } else if (latestAuthored) {
-      state = "completed";
+    } else if (!isOnline) {
+      state = "offline";
+    } else if (allDegraded) {
+      state = "degraded";
+    } else {
+      state = "standby";
     }
 
     const activeRoomForAgent =
@@ -506,25 +519,37 @@ export function buildAgentFleet(
       liveSessionFromNode?.title ||
       latestAnyParsed?.headline;
 
+    const latestHealthyParsed = authoredMsgs
+      .map(m => parseRelayTelemetry(m.body))
+      .find(p => p.ok !== false);
+
     let currentHeadline: string;
     if (openQuestion) {
       const qParsed = parseRelayTelemetry(openQuestion.body);
       currentHeadline = (zh ? "等待确认：" : "Awaiting choice: ") + (qParsed.headline || qParsed.plainPreview.slice(0, 48));
     } else if (liveStream) {
       currentHeadline = `${liveStream.current_action} (${liveStream.elapsed_s.toFixed(0)}s)`;
-    } else if (hasActiveDispatch) {
+    } else if (anyBusy) {
+      currentHeadline = activeTitle || (zh ? "本地进程执行中" : "Running locally");
+    } else if (hasActiveDispatch && isOnline) {
       const dParsed = activeAssignment ? parseRelayTelemetry(activeAssignment.body) : undefined;
       currentHeadline = activeTitle || dParsed?.headline || dParsed?.plainPreview.slice(0, 56) || (zh ? "正在隔离工作区执行任务" : "Executing task in worktree");
-    } else if (heldLeases.length > 0) {
+    } else if (heldLeases.length > 0 && isOnline) {
       currentHeadline = heldLeases[0].note || `${zh ? "正在编辑 " : "Editing "}${heldLeases[0].resource_key}`;
-    } else if (latestParsed) {
-      currentHeadline = latestParsed.headline || latestParsed.plainPreview.slice(0, 56);
+    } else if (!isOnline) {
+      currentHeadline = zh ? "当前设备离线" : "Device offline";
+    } else if (allDegraded) {
+      currentHeadline = `${zh ? "接入异常：" : "Degraded: "}${degradedDevice?.runtime?.reason || (zh ? "本地探活失败" : "probe failed")}`;
+    } else if (qaOnly && (!latestHealthyParsed || latestParsed?.ok === false)) {
+      currentHeadline = zh ? "在线待命 · 仅问答模式" : "Online · Q&A only";
+    } else if (latestHealthyParsed) {
+      currentHeadline = latestHealthyParsed.headline || latestHealthyParsed.plainPreview.slice(0, 56);
     } else if (liveSessionFromNode?.title) {
       currentHeadline = liveSessionFromNode.title;
     } else {
-      currentHeadline = isOnline
-        ? (zh ? "终端在线待命，随时可指派任务" : "Online & ready for dispatch")
-        : (zh ? "当前设备离线" : "Device offline");
+      currentHeadline = qaOnly
+        ? (zh ? "在线待命 · 仅问答模式" : "Online · Q&A only")
+        : (zh ? "终端在线待命，随时可指派任务" : "Online & ready for dispatch");
     }
 
     let filesTouched = heldLeases.length;
@@ -548,8 +573,11 @@ export function buildAgentFleet(
       agent,
       state,
       isOnline,
+      qaOnly,
+      degradedReason: allDegraded ? degradedDevice?.runtime?.reason : undefined,
+      activeTasks,
       devices,
-      primaryNode: liveStream?.node_id || devices[0]?.nodeId,
+      primaryNode: liveStream?.node_id || devices.find(d => d.runtime?.busy)?.nodeId || devices[0]?.nodeId,
       activeRoom: activeRoomForAgent,
       activeSession,
       activeTitle,
@@ -577,10 +605,9 @@ export function buildAgentFleet(
   const stateRank: Record<AgentRunState, number> = {
     awaiting_input: 0,
     working: 1,
-    failed: 2,
-    completed: 3,
-    standby: 4,
-    offline: 5,
+    degraded: 2,
+    standby: 3,
+    offline: 4,
   };
 
   return profiles.sort((a, b) => stateRank[a.state] - stateRank[b.state] || a.agent.localeCompare(b.agent));

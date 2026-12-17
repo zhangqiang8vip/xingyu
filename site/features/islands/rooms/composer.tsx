@@ -64,9 +64,11 @@ export default function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lock = useRef(false);
 
-  useEffect(() => {
+  const [prevActiveRoom, setPrevActiveRoom] = useState(activeRoom);
+  if (prevActiveRoom !== activeRoom) {
+    setPrevActiveRoom(activeRoom);
     if (activeRoom) setRoom(activeRoom);
-  }, [activeRoom]);
+  }
 
   const effectiveRoom = (room || fallbackRoom).trim();
 
@@ -101,39 +103,52 @@ export default function Composer({
   }, [data.online_relays, effectiveRoom, zh]);
 
   // Sync default selected agent/device from Left Roster selection unless overridden
-  useEffect(() => {
-    if (!defaultAgent) return;
-    const match =
-      routeOptions.find(
-        r => r.agent === defaultAgent.toLowerCase() && (!defaultNode || r.nodeId === defaultNode),
-      ) || routeOptions.find(r => r.agent === defaultAgent.toLowerCase());
-    if (match) {
-      setRouteKey(match.value);
-      setNativeSessionId("");
-      setConfirmStale(false);
-    }
-  }, [defaultAgent, defaultNode, routeOptions]);
-
-  useEffect(() => {
-    if (!target) return;
-    setKind(target.kind);
-    if (target.room) setRoom(target.room);
-    if (target.to_agent) {
-      const ag = target.to_agent.toLowerCase();
+  const defaultRouteSig = `${defaultAgent ?? ""}|${defaultNode ?? ""}|${routeOptions.map(r => r.value).join(",")}`;
+  const [prevDefaultRouteSig, setPrevDefaultRouteSig] = useState(defaultRouteSig);
+  if (prevDefaultRouteSig !== defaultRouteSig) {
+    setPrevDefaultRouteSig(defaultRouteSig);
+    if (defaultAgent) {
       const match =
-        routeOptions.find(r => r.agent === ag && (!target.target_node || r.nodeId === target.target_node)) ||
-        routeOptions.find(r => r.agent === ag);
-      if (match) setRouteKey(match.value);
+        routeOptions.find(
+          r => r.agent === defaultAgent.toLowerCase() && (!defaultNode || r.nodeId === defaultNode),
+        ) || routeOptions.find(r => r.agent === defaultAgent.toLowerCase());
+      if (match) {
+        setRouteKey(match.value);
+        setNativeSessionId("");
+        setConfirmStale(false);
+      }
     }
-    if (target.session !== undefined) setSession(target.session);
-    if (target.session_title !== undefined) setTitle(target.session_title);
-    if (target.native_session_id !== undefined) setNativeSessionId(target.native_session_id);
-    setConfirmStale(false);
-    setError("");
-    if (target.focusSeq > 0) {
-      window.setTimeout(() => textareaRef.current?.focus(), 40);
+  }
+
+  const targetFocusKey = target ? String(target.focusSeq) : "";
+  const [prevTargetFocusKey, setPrevTargetFocusKey] = useState(targetFocusKey);
+  if (prevTargetFocusKey !== targetFocusKey) {
+    setPrevTargetFocusKey(targetFocusKey);
+    if (target) {
+      setKind(target.kind);
+      if (target.room) setRoom(target.room);
+      if (target.to_agent) {
+        const ag = target.to_agent.toLowerCase();
+        const match =
+          routeOptions.find(r => r.agent === ag && (!target.target_node || r.nodeId === target.target_node)) ||
+          routeOptions.find(r => r.agent === ag);
+        if (match) setRouteKey(match.value);
+      }
+      if (target.session !== undefined) setSession(target.session);
+      if (target.session_title !== undefined) setTitle(target.session_title);
+      if (target.native_session_id !== undefined) setNativeSessionId(target.native_session_id);
+      setConfirmStale(false);
+      setError("");
     }
-  }, [routeOptions, target]);
+  }
+
+  const focusSeq = target?.focusSeq ?? 0;
+  useEffect(() => {
+    if (focusSeq > 0) {
+      const timer = window.setTimeout(() => textareaRef.current?.focus(), 40);
+      return () => window.clearTimeout(timer);
+    }
+  }, [focusSeq]);
 
   const activeRoute = routeOptions.find(r => r.value === routeKey) ?? routeOptions[0];
   const activeNode = activeRoute?.nodeId ?? "";

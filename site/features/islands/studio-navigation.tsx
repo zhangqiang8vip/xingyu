@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Preferences, type Locale } from "./chrome";
 import { IslandAvatar, useUserAvatarSeed } from "./avatar";
@@ -66,7 +67,7 @@ function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
     </summary>
     <div className="is-menu">
       <a href={studioUrl("settings", demo)} data-route-transition="none"><Icon name="tune"/>{t("账号设置", "Account")}</a>
-      <a href="/" data-route-transition="none"><Icon name="compass"/>{t("返回星屿", "Back to Xingyu")}</a>
+      <Link href="/" data-route-transition="none"><Icon name="compass"/>{t("返回星屿", "Back to Xingyu")}</Link>
       <button onClick={leave} disabled={busy}><Icon name="logout"/>{demo ? t("切换云端账号", "Sign in to cloud") : t("退出登录", "Sign out")}</button>
       {failed && <p role="alert">{t("退出失败，请重试。", "Sign out failed. Retry.")}</p>}
     </div>

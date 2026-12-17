@@ -142,9 +142,12 @@ export default function Rooms(props: StudioProps) {
     refresh: () => {},
   });
 
-  useEffect(() => {
+  const [prevDemoKey, setPrevDemoKey] = useState(`${demo}:${lang}:${room}`);
+  const demoKey = `${demo}:${lang}:${room}`;
+  if (prevDemoKey !== demoKey) {
+    setPrevDemoKey(demoKey);
     if (demo) setDemoState(demoRoomSnapshot(lang, room));
-  }, [demo, lang, room]);
+  }
 
   useEffect(() => {
     const sync = () => setOffline(!navigator.onLine);
@@ -235,7 +238,7 @@ export default function Rooms(props: StudioProps) {
       );
     }
     return lines.join("\n\n");
-  }, [activeProfile, currentStepMsg?.body, data?.active_leases, data?.messages, room, rooms]);
+  }, [activeProfile, currentStepMsg, data, room, rooms]);
 
   useRegisterAskContext(20, {
     surface: "studio",
@@ -252,10 +255,12 @@ export default function Rooms(props: StudioProps) {
   });
 
   // Reset step cursor & free-prompt override when switching agents
-  useEffect(() => {
+  const [prevAgentForReset, setPrevAgentForReset] = useState(activeAgentName);
+  if (prevAgentForReset !== activeAgentName) {
+    setPrevAgentForReset(activeAgentName);
     setStepCursor(-1);
     setFreePromptOverride(false);
-  }, [activeAgentName]);
+  }
 
   // Global Zed / Codex Keyboard Engine: J/K cycle agents, [/] fold rails, G toggle flow graph, Left/Right scrub steps
   useEffect(() => {
@@ -699,7 +704,7 @@ export default function Rooms(props: StudioProps) {
     if (!data?.pending_decisions.length) return undefined;
     if (activeOpenQuestion) return undefined;
     return data.pending_decisions[0];
-  }, [activeOpenQuestion, data?.pending_decisions]);
+  }, [activeOpenQuestion, data]);
 
   const matchLiveStream = (msg: Message) => findLiveStreamForMsg(msg, data?.live_streams);
 

@@ -51,6 +51,11 @@ export default function Studio({ demo, language, view: initialView, account, ini
     seedRoomOverview(initialRoomOverview);
   }
   const [view, setView] = useState(initialView);
+  const [prevInitialView, setPrevInitialView] = useState(initialView);
+  if (prevInitialView !== initialView) {
+    setPrevInitialView(initialView);
+    setView(initialView);
+  }
   const [navSeq, setNavSeq] = useState(0);
   const props = { user, demo, view, locale };
   const [open,setOpen] = useState(false);
@@ -67,10 +72,6 @@ export default function Studio({ demo, language, view: initialView, account, ini
     title,
     bottomOffset: view === "rooms" ? 88 : view === "editor" ? 52 : 24,
   });
-
-  useEffect(() => {
-    setView(initialView);
-  }, [initialView]);
 
   // Client-side SPA navigation for /studio?... links (0ms view switching, preserves history & back/forward)
   useEffect(() => {

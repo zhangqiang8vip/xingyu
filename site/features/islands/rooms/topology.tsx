@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Icon } from "../icons";
-import type { Snapshot, Translate } from "./api";
+import type { Relay, RelayAgentState, Snapshot, Translate } from "./api";
 import { AgentIcon, brandOf } from "./agent-icons";
 import type { AgentProfile, AgentRunState } from "./protocol";
 
@@ -53,11 +53,12 @@ export default function Topology({
 
   function isHostFolded(nodeId: string, hostAgents: string[]): boolean {
     if (nodeId in foldedOverrides) return foldedOverrides[nodeId];
+    if (relays.length <= 2) return false;
     const hasActiveWork = hostAgents.some(a => {
       const p = profileByName.get(a.toLowerCase());
       if (!p) return false;
       const isPrimaryHere = p.primaryNode === nodeId;
-      return isPrimaryHere && (p.state === "awaiting_input" || p.state === "working" || p.state === "completed");
+      return isPrimaryHere && (p.state === "awaiting_input" || p.state === "working" || p.state === "degraded" || p.stats.messages > 0);
     });
     return !hasActiveWork;
   }
@@ -69,26 +70,52 @@ export default function Topology({
   function dotClass(s: AgentRunState): string {
     if (s === "awaiting_input") return "rm-dot is-warn";
     if (s === "working") return "rm-dot is-work";
-    if (s === "completed") return "rm-dot is-ok";
-    if (s === "failed") return "rm-dot is-err";
-    if (s === "standby") return "rm-dot is-idle";
+    if (s === "degraded") return "rm-dot is-err";
+    if (s === "standby") return "rm-dot is-ok";
     return "rm-dot";
   }
 
-  function renderStatusBadge(p: AgentProfile, isPrimaryOnNode: boolean) {
-    if (!isPrimaryOnNode) {
-      return <span className="rm-side-muted">{t("待命", "Idle")}</span>;
+  function resolveNodeAgentState(node: Relay, agent: string, p?: AgentProfile): AgentRunState {
+    const rt = node.agent_states?.[agent];
+    if (p && p.primaryNode === node.node_id) {
+      return p.state;
     }
-    if (p.state === "awaiting_input") {
+    if (rt?.busy) return "working";
+    if (rt?.health === "degraded") return "degraded";
+    return p?.isOnline === false ? "offline" : "standby";
+  }
+
+  function renderStatusBadge(p: AgentProfile, isPrimaryOnNode: boolean, runtime?: RelayAgentState) {
+    if (runtime?.health === "degraded" || (isPrimaryOnNode && p.state === "degraded")) {
+      return (
+        <span
+          className="rm-side-badge is-err"
+          title={runtime?.reason || p.degradedReason || t("本地 CLI 或桥接探活失败", "Local CLI or bridge unavailable")}
+        >
+          {t("接入异常", "Degraded")}
+        </span>
+      );
+    }
+    if (isPrimaryOnNode && p.state === "awaiting_input") {
       return <span className="rm-side-badge is-warn">{t("待确认", "Choice")}</span>;
     }
-    if (p.state === "working") {
+    if ((isPrimaryOnNode && p.state === "working") || runtime?.busy) {
       return <span className="rm-side-badge is-work">{t("执行中", "Active")}</span>;
     }
-    if (p.state === "failed") {
-      return <span className="rm-side-badge is-err">{t("异常", "Error")}</span>;
+    if (!p.isOnline) {
+      return <span className="rm-side-muted">{t("离线", "Off")}</span>;
     }
-    if (p.recentDiff) {
+    if (runtime?.mode === "qa_only" || p.qaOnly) {
+      return (
+        <span
+          className="rm-side-badge is-qa"
+          title={t("低 Token 保护期：仅支持问答与思路咨询", "Low-token protection: Q&A only")}
+        >
+          {t("仅问答", "Q&A")}
+        </span>
+      );
+    }
+    if (isPrimaryOnNode && p.recentDiff) {
       return (
         <span className="rm-side-diff">
           <b className="is-add">+{p.recentDiff.insertions}</b>
@@ -96,7 +123,7 @@ export default function Topology({
         </span>
       );
     }
-    return <span className="rm-side-muted">{p.isOnline ? t("待命", "Idle") : t("离线", "Off")}</span>;
+    return <span className="rm-side-muted">{t("待命", "Ready")}</span>;
   }
 
   // Folded 54px Mini Avatar Rail (VS Code / Cursor / Linear style)
@@ -170,7 +197,7 @@ export default function Topology({
             </div>
           ) : (
             relays.map(node => {
-              const entries = Object.entries(node.rooms_meta ?? {});
+              const entries = Object.entries(node.rooms_meta ?? {}).filter(([k]) => !k.startsWith("_"));
               const metaRoom = (room && node.rooms_meta?.[room] ? room : entries[0]?.[0]) || node.rooms[0] || "";
               const meta = (metaRoom ? node.rooms_meta?.[metaRoom] : undefined) || entries[0]?.[1];
               const isFresh = !meta?.head_ts || meta.head_ts >= (maxHeadByRoom[metaRoom] ?? 0) - 60;
@@ -192,12 +219,12 @@ export default function Topology({
                     </span>
                     <span className="rm-host-dots" aria-hidden="true">
                       {node.agents.map(a => {
-                        const p = profileByName.get(a.toLowerCase());
-                        const primary = p?.primaryNode === node.node_id;
+                        const ag = a.toLowerCase();
+                        const p = profileByName.get(ag);
                         return (
                           <i
                             key={a}
-                            className={dotClass(primary && p ? p.state : "standby")}
+                            className={dotClass(resolveNodeAgentState(node, ag, p))}
                           />
                         );
                       })}
@@ -211,6 +238,8 @@ export default function Topology({
                         const p = profileByName.get(a);
                         if (!p) return null;
                         const isPrimaryHere = p.primaryNode === node.node_id;
+                        const rt = node.agent_states?.[a];
+                        const nodeState = resolveNodeAgentState(node, a, p);
                         const active =
                           stage === "desk" &&
                           selectedAgent === p.agent &&
@@ -224,15 +253,17 @@ export default function Topology({
                             onClick={() => onSelectAgent(p.agent, node.node_id)}
                           >
                             <div className="rm-side-row1">
-                              <span className={dotClass(isPrimaryHere ? p.state : "standby")} />
+                              <span className={dotClass(nodeState)} />
                               <AgentIcon name={p.agent} size={13} />
                               <strong>@{p.agent}</strong>
-                              {renderStatusBadge(p, isPrimaryHere)}
+                              {renderStatusBadge(p, isPrimaryHere, rt)}
                             </div>
                             <div className="rm-side-row2">
                               {isPrimaryHere
                                 ? p.currentHeadline
-                                : t(`在此设备待命（${meta?.branch || "main"}）`, `Standby on ${node.node_id}`)}
+                                : rt?.health === "degraded" && rt.reason
+                                  ? `${t("接入异常：", "Degraded: ")}${rt.reason}`
+                                  : t(`在此设备待命（${meta?.branch || "main"}）`, `Standby on ${node.node_id}`)}
                             </div>
                           </button>
                         );
@@ -247,6 +278,7 @@ export default function Topology({
           <div className="rm-side-list">
             {fleet.map(p => {
               const active = stage === "desk" && selectedAgent === p.agent;
+              const primaryRuntime = p.devices.find(d => d.nodeId === p.primaryNode)?.runtime ?? p.devices[0]?.runtime;
               return (
                 <button
                   key={p.agent}
@@ -259,7 +291,7 @@ export default function Topology({
                     <span className={dotClass(p.state)} />
                     <AgentIcon name={p.agent} size={14} />
                     <strong>@{p.agent}</strong>
-                    {renderStatusBadge(p, true)}
+                    {renderStatusBadge(p, true, primaryRuntime)}
                   </div>
                   <div className="rm-side-row2">
                     {p.primaryNode ? `${p.primaryNode} · ` : ""}

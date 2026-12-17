@@ -632,9 +632,10 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				if nrows.Scan(&nid, &rms, &ags, &metaBytes, &wt, &sf, &seen) == nil {
 					var rmeta map[string]any
 					_ = json.Unmarshal(metaBytes, &rmeta)
-					scopedMeta := rmeta
-					if !in.Full && len(rmeta) > 0 {
-						if cur, ok := rmeta[room]; ok {
+					cleanMeta, agentStates := extractRelayAgentStates(rmeta)
+					scopedMeta := cleanMeta
+					if !in.Full && len(cleanMeta) > 0 {
+						if cur, ok := cleanMeta[room]; ok {
 							if curMap, ok2 := cur.(map[string]any); ok2 {
 								slim := make(map[string]any, len(curMap))
 								for k, v := range curMap {
@@ -651,7 +652,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 							scopedMeta = map[string]any{}
 						}
 					}
-					onlineRelays = append(onlineRelays, map[string]any{
+					relayItem := map[string]any{
 						"node_id":       nid,
 						"rooms":         rms,
 						"rooms_meta":    scopedMeta,
@@ -659,7 +660,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 						"worktree_mode": wt,
 						"safe_mode":     sf,
 						"last_seen_at":  seen.Format(time.RFC3339),
-					})
+					}
+					if len(agentStates) > 0 {
+						relayItem["agent_states"] = agentStates
+					}
+					onlineRelays = append(onlineRelays, relayItem)
 				}
 			}
 		}
@@ -677,6 +682,27 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		"online_relays":   onlineRelays,
 		"pending_rewinds": pendingRewinds,
 	}, nil
+}
+
+func extractRelayAgentStates(rmeta map[string]any) (map[string]any, map[string]any) {
+	if len(rmeta) == 0 {
+		return map[string]any{}, nil
+	}
+	clean := make(map[string]any, len(rmeta))
+	var agentStates map[string]any
+	for k, v := range rmeta {
+		if k == "_agent_states" {
+			if m, ok := v.(map[string]any); ok && len(m) > 0 {
+				agentStates = m
+			}
+			continue
+		}
+		if strings.HasPrefix(k, "_") {
+			continue
+		}
+		clean[k] = v
+	}
+	return clean, agentStates
 }
 
 // RelayHeartbeat registers or refreshes an active local relay machine's online status, mounted rooms, Git freshness, and CLI agents.
@@ -983,10 +1009,15 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 				if rows.Scan(&nid, &rms, &ags, &mb, &wt, &sf, &seen) == nil {
 					var rm map[string]any
 					_ = json.Unmarshal(mb, &rm)
-					onlineRelays = append(onlineRelays, map[string]any{
-						"node_id": nid, "rooms": rms, "agents": ags, "rooms_meta": rm,
+					cleanMeta, agentStates := extractRelayAgentStates(rm)
+					relayItem := map[string]any{
+						"node_id": nid, "rooms": rms, "agents": ags, "rooms_meta": cleanMeta,
 						"worktree_mode": wt, "safe_mode": sf, "last_seen_at": seen.Format(time.RFC3339),
-					})
+					}
+					if len(agentStates) > 0 {
+						relayItem["agent_states"] = agentStates
+					}
+					onlineRelays = append(onlineRelays, relayItem)
 				}
 			}
 			rows.Close()

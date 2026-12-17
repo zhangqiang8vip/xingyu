@@ -526,6 +526,13 @@ html[data-theme="dark"] .rm-side-badge.is-ok {
   color: #dc2626;
   background: color-mix(in srgb, #dc2626 12%, var(--paper));
 }
+.rm-side-badge.is-qa {
+  color: #4f46e5;
+  background: color-mix(in srgb, #6366f1 12%, var(--paper));
+}
+html[data-theme="dark"] .rm-side-badge.is-qa {
+  color: #a5b4fc;
+}
 
 .rm-side-muted {
   font-size: 11px;

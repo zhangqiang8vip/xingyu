@@ -42,6 +42,8 @@ export default function ChoiceCard({
     [spec.options],
   );
 
+  const syncKey = `${question.id}:${defaultOptId}`;
+  const [prevSyncKey, setPrevSyncKey] = useState(syncKey);
   const [selectedId, setSelectedId] = useState<string>(defaultOptId);
   const [note, setNote] = useState("");
   const [autoWake, setAutoWake] = useState(true);
@@ -49,11 +51,12 @@ export default function ChoiceCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  if (prevSyncKey !== syncKey) {
+    setPrevSyncKey(syncKey);
     setSelectedId(defaultOptId);
     setNote("");
     setError("");
-  }, [question.id, defaultOptId]);
+  }
 
   const candidateNodes = useMemo(
     () =>

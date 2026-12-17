@@ -388,6 +388,7 @@ export default function GlobalAskWidget() {
   const [pinnedSelection, setPinnedSelection] = useState("");
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
+  const [canAbort, setCanAbort] = useState(false);
   const [messages, setMessages] = useState<AskTurnMessage[]>([]);
 
   const streamRef = useRef<HTMLDivElement>(null);
@@ -430,6 +431,7 @@ export default function GlobalAskWidget() {
     if (prevIsolationRef.current !== isolationKey) {
       prevIsolationRef.current = isolationKey;
       abortRef.current?.abort();
+      setCanAbort(false);
       setMessages([]);
       setPinnedSelection("");
     }
@@ -482,6 +484,7 @@ export default function GlobalAskWidget() {
         const asstId = crypto.randomUUID();
         const controller = new AbortController();
         abortRef.current = controller;
+        setCanAbort(true);
 
         setMessages(prev => [
           ...prev,
@@ -545,6 +548,7 @@ export default function GlobalAskWidget() {
           );
         } finally {
           abortRef.current = null;
+          setCanAbort(false);
           setBusy(false);
         }
         return;
@@ -803,7 +807,7 @@ export default function GlobalAskWidget() {
     }
     if (ctx.surface === "public_blog" && cit.slug) {
       e.preventDefault();
-      window.location.hash = "#read/" + encodeURIComponent(cit.slug);
+      window.location.assign("#read/" + encodeURIComponent(cit.slug));
     }
   }
 
@@ -1259,7 +1263,7 @@ export default function GlobalAskWidget() {
                         ? (zh ? "本机直连 Agent 思考与执行中…" : "Browser-direct Agent running…")
                         : (zh ? "优先检索当前内容并匹配关联依据…" : "Checking current view & related context…")}
                     </span>
-                    {abortRef.current && (
+                    {canAbort && (
                       <button
                         type="button"
                         className="ga-step-mini-btn"

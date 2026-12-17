@@ -40,6 +40,16 @@ export type RoomGitMeta = {
   live_streams?: LiveAgentStream[];
 };
 
+export type RelayAgentState = {
+  health: "ready" | "degraded" | "offline";
+  busy?: boolean;
+  active_tasks?: number;
+  active_rooms?: string[];
+  mode?: "full" | "qa_only";
+  reason?: string;
+  checked_at?: string;
+};
+
 export type Relay = {
   node_id: string;
   agents: string[];
@@ -48,6 +58,7 @@ export type Relay = {
   safe_mode: boolean;
   worktree_mode: boolean;
   rooms_meta?: Record<string, RoomGitMeta>;
+  agent_states?: Record<string, RelayAgentState>;
 };
 
 export type Question = {
@@ -133,6 +144,44 @@ function streamKey(s: Pick<LiveAgentStream, "room" | "session" | "agent">): stri
   return `${s.room.toLowerCase()}:${(s.session || "default").toLowerCase()}:${s.agent.toLowerCase()}`;
 }
 
+function normalizeRelay(relay: Relay): Relay {
+  const rawMeta = (relay.rooms_meta ?? {}) as Record<string, unknown>;
+  const embeddedStates = rawMeta._agent_states;
+  const rawStates =
+    relay.agent_states && Object.keys(relay.agent_states).length > 0
+      ? relay.agent_states
+      : embeddedStates && typeof embeddedStates === "object"
+        ? (embeddedStates as Record<string, RelayAgentState>)
+        : undefined;
+
+  let agent_states: Record<string, RelayAgentState> | undefined;
+  if (rawStates) {
+    agent_states = {};
+    for (const [k, v] of Object.entries(rawStates)) {
+      if (v && typeof v === "object") {
+        agent_states[k.toLowerCase()] = v;
+      }
+    }
+  }
+
+  let rooms_meta = relay.rooms_meta;
+  if (Object.keys(rawMeta).some(k => k.startsWith("_"))) {
+    const cleanMeta: Record<string, RoomGitMeta> = {};
+    for (const [k, v] of Object.entries(rawMeta)) {
+      if (!k.startsWith("_") && v && typeof v === "object") {
+        cleanMeta[k] = v as RoomGitMeta;
+      }
+    }
+    rooms_meta = cleanMeta;
+  }
+
+  return {
+    ...relay,
+    rooms_meta,
+    ...(agent_states ? { agent_states } : {}),
+  };
+}
+
 function mergeActiveStreams(relays: Relay[], extra: LiveAgentStream[] = [], roomFilter = ""): LiveAgentStream[] {
   const now = Date.now();
   const byKey = new Map<string, LiveAgentStream>();
@@ -206,7 +255,7 @@ function enrichSnapshot(room: string, overview: Overview, activity: Activity, di
         };
   });
 
-  const rawRelays = overview.online_relays ?? [];
+  const rawRelays = (overview.online_relays ?? []).map(normalizeRelay);
   const live_streams = mergeActiveStreams(rawRelays, overview.live_streams ?? [], room);
   const online_relays = rawRelays.filter(r => !r.node_id.startsWith(STREAM_CARRIER_PREFIX));
 
@@ -228,7 +277,7 @@ function enrichSnapshot(room: string, overview: Overview, activity: Activity, di
 export function seedRoomOverview(raw: unknown) {
   if (!raw || typeof raw !== "object" || ROOM_SNAPSHOT_CACHE.has("")) return;
   const ov = raw as Partial<Overview>;
-  const relays = Array.isArray(ov.online_relays) ? ov.online_relays : [];
+  const relays = (Array.isArray(ov.online_relays) ? ov.online_relays : []).map(normalizeRelay);
   const pending = Array.isArray(ov.pending_decisions) ? ov.pending_decisions : [];
   const recent = Array.isArray(ov.recent_decisions) ? ov.recent_decisions : [];
   const leases = Array.isArray(ov.active_leases) ? ov.active_leases : [];

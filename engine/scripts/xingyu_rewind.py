@@ -77,6 +77,26 @@ def is_task_aborted(task_id: str) -> bool:
         return task_id in _ABORTED_TASK_IDS
 
 
+def list_active_procs() -> list[dict[str, str]]:
+    """返回当前本机仍在运行中的子进程快照（自动忽略已退出的进程）。"""
+    items: list[dict[str, str]] = []
+    with _PROC_LOCK:
+        for tid, info in list(_ACTIVE_PROCS.items()):
+            proc = info.get("proc")
+            try:
+                if proc is None or proc.poll() is not None:
+                    continue
+            except Exception:
+                continue
+            items.append({
+                "task_id": str(tid),
+                "room": str(info.get("room") or ""),
+                "session": str(info.get("session") or ""),
+                "agent": str(info.get("agent") or "").lower(),
+            })
+    return items
+
+
 def _kill_proc_tree(proc: subprocess.Popen) -> None:
     try:
         if proc.poll() is not None:
