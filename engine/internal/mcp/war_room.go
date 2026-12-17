@@ -37,6 +37,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		NativeSessionID      string         `json:"native_session_id"`
 		AutoAttach           bool           `json:"auto_attach"`
 		Model                string         `json:"model"`
+		Effort               string         `json:"effort"`
 		GitCommit            string         `json:"git_commit"`
 		RejectedAlternatives []string       `json:"rejected_alternatives"`
 		FromAgent            string         `json:"from_agent"`
@@ -103,6 +104,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		meta["model"] = mdl
+	}
+	if eff := strings.TrimSpace(in.Effort); eff != "" {
+		meta["effort"] = eff
 	}
 	if gc := strings.TrimSpace(in.GitCommit); gc != "" {
 		meta["git_commit"] = gc
@@ -278,6 +282,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		out["model"] = mdl
 	}
+	if eff := strings.TrimSpace(in.Effort); eff != "" {
+		out["effort"] = eff
+	}
 	if kind == "dispatch" {
 		if matchingNodes == nil {
 			matchingNodes = []string{}
@@ -291,6 +298,15 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				out["warning"] = fmt.Sprintf("no online relay node is currently listening on room %q for agent %q; task is queued until a relay connects", room, toAgent)
 			}
 		}
+	}
+	if s.sse != nil {
+		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+			"room":       room,
+			"message_id": msgID,
+			"kind":       kind,
+			"from_agent": fromAgent,
+			"to_agent":   toAgent,
+		})
 	}
 	return out, nil
 }
@@ -403,6 +419,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
 						item["model"] = mdl
 					}
+					if eff, ok := metaMap["effort"].(string); ok && eff != "" {
+						item["effort"] = eff
+					}
 					if docID != nil {
 						item["document_id"] = docID
 					}
@@ -477,6 +496,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				}
 				if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
 					item["model"] = mdl
+				}
+				if eff, ok := metaMap["effort"].(string); ok && eff != "" {
+					item["effort"] = eff
 				}
 				if docID != nil {
 					item["document_id"] = docID
@@ -616,6 +638,13 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.sse != nil {
+		s.sse.Broadcast(pc.TenantID, "war_room.heartbeat", map[string]any{
+			"node_id": nid,
+			"status":  st,
+			"rooms":   normRooms,
+		})
 	}
 	return map[string]any{
 		"node_id":      nid,
@@ -778,6 +807,9 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 			_, e := tx.Exec(ctx, `DELETE FROM agent_resource_leases WHERE room = $1 AND resource_key = $2 AND LOWER(holder_agent) = LOWER($3)`, room, rk, agentName)
 			return e
 		})
+		if err == nil && s.sse != nil {
+			s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{"room": room, "resource_key": rk, "released": true})
+		}
 		return map[string]any{"room": room, "resource_key": rk, "released": true}, err
 	}
 
@@ -804,6 +836,14 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 	if err != nil {
 		return nil, err
 	}
+	if s.sse != nil {
+		s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{
+			"room":         room,
+			"resource_key": rk,
+			"holder_agent": agentName,
+			"leased":       true,
+		})
+	}
 	return map[string]any{
 		"room":         room,
 		"resource_key": rk,
@@ -813,19 +853,36 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 	}, nil
 }
 
-// WarRoomOverview returns a single compact Human-in-the-Loop snapshot: online PCs, pending [NEED_DECISION]
+// WarRoomOverview returns a single compact Human-in-the-Loop snapshot: online PCs, active rooms, pending [NEED_DECISION]
 // questions, active leases, recent ADR decisions, and knowledge health (including drifted docs).
 func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContext, room string) (map[string]any, error) {
 	if s.appPool == nil {
-		return map[string]any{"online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}}, nil
+		return map[string]any{"active_rooms": []any{}, "online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}}, nil
 	}
 	roomFilter := strings.TrimSpace(room)
+	activeRooms := make([]string, 0)
 	onlineRelays := make([]map[string]any, 0)
 	pendingDecisions := make([]map[string]any, 0)
 	activeLeases := make([]map[string]any, 0)
 	recentDecisions := make([]map[string]any, 0)
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if rows, qerr := tx.Query(ctx, `
+			SELECT DISTINCT room
+			FROM agent_room_messages
+			WHERE COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND ($1 = '' OR room = $1)
+			ORDER BY room LIMIT 50
+		`, roomFilter); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var rm string
+				if rows.Scan(&rm) == nil && rm != "" {
+					activeRooms = append(activeRooms, rm)
+				}
+			}
+			rows.Close()
+		}
 		if rows, qerr := tx.Query(ctx, `
 			SELECT node_id, rooms, agents, rooms_meta, worktree_mode, safe_mode, last_seen_at
 			FROM agent_relay_nodes
@@ -924,6 +981,7 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
 	return map[string]any{
 		"room_filter":       roomFilter,
+		"active_rooms":      activeRooms,
 		"online_relays":     onlineRelays,
 		"pending_decisions": pendingDecisions,
 		"active_leases":     activeLeases,

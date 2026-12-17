@@ -191,6 +191,165 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
             self.assertEqual(posted[0]["kind"], "decision")
             self.assertEqual(posted[1]["session"], "curator")
 
+    def test_parse_model_and_effort_and_counterexamples(self) -> None:
+        self.assertEqual(xy_relay.parse_model_and_effort("gpt-6.3-astra@high"), ("gpt-6.3-astra", "high"))
+        self.assertEqual(xy_relay.parse_model_and_effort("grok-4.7@xhigh"), ("grok-4.7", "xhigh"))
+        self.assertEqual(xy_relay.parse_model_and_effort("gemini-pro-orchestrator@max"), ("gemini-pro-orchestrator", "max"))
+        # 反例 1：带连字符的内置强度模型名，不得误拆出 --effort
+        self.assertEqual(xy_relay.parse_model_and_effort("gemini-4-carbon-high"), ("gemini-4-carbon-high", ""))
+        # 反例 2：Vertex AI @YYYYMMDD 版本号模型 ID，不得把日期后缀误判为 effort
+        self.assertEqual(
+            xy_relay.parse_model_and_effort("claude-sonnet-4-5@20250929"),
+            ("claude-sonnet-4-5@20250929", ""),
+        )
+        # 冲突优先级：显式 effort 覆盖 @ 简写后缀
+        self.assertEqual(xy_relay.parse_model_and_effort("gpt-6.3-astra@low", "high"), ("gpt-6.3-astra", "high"))
+
+    def test_build_official_cli_cmd_effort_flags(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(xy_relay, "resolve_agent_argv0", side_effect=lambda a: [a]):
+            agy_pro = xy_relay.build_official_cli_cmd("agy", "solve", None, "gemini-pro-orchestrator@high", 120, True)
+            self.assertIn("--model", agy_pro)
+            self.assertEqual(agy_pro[agy_pro.index("--model") + 1], "gemini-pro-orchestrator")
+            self.assertIn("--effort", agy_pro)
+            self.assertEqual(agy_pro[agy_pro.index("--effort") + 1], "high")
+
+            agy_baked = xy_relay.build_official_cli_cmd("agy", "solve", None, "gemini-4-carbon-high", 120, True)
+            self.assertEqual(agy_baked[agy_baked.index("--model") + 1], "gemini-4-carbon-high")
+            self.assertNotIn("--effort", agy_baked)
+
+            codex_cmd = xy_relay.build_official_cli_cmd("codex", "solve", None, "gpt-6.3-astra@high", 120, True)
+            self.assertEqual(codex_cmd[codex_cmd.index("--model") + 1], "gpt-6.3-astra")
+            self.assertIn("-c", codex_cmd)
+            self.assertEqual(codex_cmd[codex_cmd.index("-c") + 1], "model_reasoning_effort=high")
+
+            grok_cmd = xy_relay.build_official_cli_cmd("grok", "solve", None, "grok-4.7@high", 120, True)
+            self.assertEqual(grok_cmd[grok_cmd.index("--model") + 1], "grok-4.7")
+            self.assertIn("--reasoning-effort", grok_cmd)
+            self.assertEqual(grok_cmd[grok_cmd.index("--reasoning-effort") + 1], "high")
+
+            claude_cmd = xy_relay.build_official_cli_cmd("claude", "solve", None, "claude-opus-4-6@max", 120, True)
+            self.assertEqual(claude_cmd[claude_cmd.index("--model") + 1], "claude-opus-4-6")
+            self.assertIn("--effort", claude_cmd)
+            self.assertEqual(claude_cmd[claude_cmd.index("--effort") + 1], "max")
+
+    def test_roundtable_same_cli_multi_model_disambiguation(self) -> None:
+        roster = xy_orch.normalize_roundtable_participants(
+            [
+                "agy:gemini-pro-orchestrator@high",
+                "agy:gemini-4-carbon-high",
+                "codex:gpt-6.3-astra@high",
+                "grok:grok-4.7@high",
+            ],
+            session_name="discuss",
+        )
+        senders = [r["sender"] for r in roster]
+        cli_sessions = [r["cli_session"] for r in roster]
+        self.assertEqual(len(set(senders)), 4)
+        self.assertNotEqual(cli_sessions[0], cli_sessions[1])
+        self.assertEqual(roster[2]["sender"], "codex")
+        self.assertEqual(roster[2]["cli_session"], "discuss")
+        self.assertEqual(roster[3]["sender"], "grok")
+
+    def test_roundtable_kickoff_first_and_streaming_without_git_repo(self) -> None:
+        import threading
+        import time
+
+        lock = threading.Lock()
+        timeline: list[tuple[str, str]] = []
+        posted: list[dict] = []
+        raw_notes: list[dict] = []
+        msg_seq = [0]
+
+        def fake_post(url: str, pat: str, tool: str, args: dict) -> dict:
+            with lock:
+                msg_seq[0] += 1
+                mid = f"00000000-0000-0000-0000-{msg_seq[0]:012d}"
+                posted.append({**args, "_mid": mid})
+                if args["kind"] == "status":
+                    timeline.append(("kickoff", args["room"]))
+                elif args["kind"] == "handoff":
+                    timeline.append(("handoff", args["to_agent"]))
+                elif args["kind"] == "result":
+                    timeline.append(("result_post", args["from_agent"]))
+                return {"message_id": mid}
+
+        def fake_kb_ensure(url: str, pat: str, room: str, **kw) -> dict:
+            with lock:
+                timeline.append(("kb_ensure", room))
+            return {
+                "ok": True,
+                "project_space_id": "sp-tier1-cf",
+                "log_space_id": "sp-tier2-cf-log",
+            }
+
+        def fake_kb_raw(url: str, pat: str, **kw) -> dict:
+            with lock:
+                raw_notes.append(kw)
+                timeline.append(("raw_note", kw["agent"]))
+            return {"ok": True, "slug": f"raw-2026-12-17-{kw['agent']}"}
+
+        delays = {
+            "agy": 0.22,    # slowest
+            "codex": 0.01,  # fastest -> must post BEFORE grok and agy finish!
+            "grok": 0.09,   # middle
+        }
+
+        def fake_invoke(seat: dict, prompt: str, work_dir: Path) -> dict:
+            self.assertTrue(work_dir.is_dir())
+            self.assertFalse((work_dir / ".git").exists())
+            time.sleep(delays[seat["agent"]])
+            with lock:
+                timeline.append(("cli_done", seat["sender"]))
+            return {
+                "ok": True,
+                "session_id": f"sid-{seat['sender']}",
+                "text": f"# 结论摘要\n- {seat['sender']} 给出 O(n) 严格单调栈解法",
+                "elapsed_s": delays[seat["agent"]],
+            }
+
+        res = xy_orch.run_roundtable_discussion(
+            url="http://x/mcp",
+            pat="pat",
+            room="cf-2291a",
+            topic="Codeforces 2291A 最优复杂度证明",
+            participants=[
+                "agy:gemini-pro-orchestrator@high",
+                "codex:gpt-6.3-astra@high",
+                "grok:grok-4.7@high",
+            ],
+            work_dir=None,
+            invoke_fn=fake_invoke,
+            post_fn=fake_post,
+            kb_ensure_fn=fake_kb_ensure,
+            kb_raw_fn=fake_kb_raw,
+        )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["completion_order"], ["codex", "grok", "agy"])
+        # 1. 开局建档 + 开题 status + 3 条席位 handoff 必须在任何 CLI 结束前全部发出
+        first_cli_done_idx = next(i for i, ev in enumerate(timeline) if ev[0] == "cli_done")
+        pre_events = [ev[0] for ev in timeline[:first_cli_done_idx]]
+        self.assertEqual(pre_events, ["kb_ensure", "kickoff", "handoff", "handoff", "handoff"])
+
+        # 2. 最快的 codex 必须在 grok 和 agy 完成前就已经通过 room_post 流式上报
+        codex_post_idx = timeline.index(("result_post", "codex"))
+        grok_done_idx = timeline.index(("cli_done", "grok"))
+        agy_done_idx = timeline.index(("cli_done", "agy"))
+        self.assertLess(codex_post_idx, grok_done_idx)
+        self.assertLess(codex_post_idx, agy_done_idx)
+
+        # 3. 每条 result 消息精确关联各自席位的 handoff_message_id 与 model@effort，且二级空间写入隔离
+        handoffs_by_agent = {m["to_agent"]: m["_mid"] for m in posted if m["kind"] == "handoff"}
+        results_by_agent = {m["from_agent"]: m for m in posted if m["kind"] == "result"}
+        self.assertEqual(results_by_agent["codex"]["reply_to_id"], handoffs_by_agent["codex"])
+        self.assertEqual(results_by_agent["codex"]["model"], "gpt-6.3-astra@high")
+        self.assertEqual(len(raw_notes), 3)
+        for rn in raw_notes:
+            self.assertEqual(rn["log_space_id"], "sp-tier2-cf-log")
+            self.assertNotEqual(rn["log_space_id"], rn["project_space_id"])
+
 
 _COUNTER = 0
 

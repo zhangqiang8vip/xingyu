@@ -20,6 +20,7 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
   - pipeline  : Run a bounded multi-round impl -> review -> fix -> merge pipeline with 4 anti-loop hard guards
   - parallel  : Launch declarative multi-agent parallel streams from a JSON spec (with file-overlap check, merge & curate)
+  - discuss   : Run a repo-optional multi-agent roundtable with kickoff-first + per-agent streaming War Room reporting
   - promote   : Promote a vetted Tier-2 entry (e.g. ADR-20261216-01) into Tier-1 canonical project docs
   - doctor    : Diagnose environment, cloud PAT, and multi-CLI MCP readiness (pass --fix to auto-configure)
 """
@@ -707,6 +708,90 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_discuss(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    raw_dir = (args.dir or "").strip()
+    work_dir = Path(raw_dir).resolve() if raw_dir else None
+    room = (args.room or "").strip()
+    if not room:
+        if work_dir is not None:
+            room = infer_room_for_dir(cfg, work_dir)
+        else:
+            print("Error: --room is required when --dir is not specified.", file=sys.stderr)
+            return 2
+
+    topic = (args.topic or "").strip()
+    if args.prompt_file:
+        pf = Path(args.prompt_file).resolve()
+        if not pf.is_file():
+            print(f"Error: prompt file not found: {pf}", file=sys.stderr)
+            return 2
+        file_topic = pf.read_text(encoding="utf-8").strip()
+        topic = f"{topic}\n\n{file_topic}".strip() if topic else file_topic
+    if not topic:
+        print("Error: provide --topic or --prompt-file.", file=sys.stderr)
+        return 2
+
+    prior_ctx = ""
+    if args.context_file:
+        cf = Path(args.context_file).resolve()
+        if not cf.is_file():
+            print(f"Error: context file not found: {cf}", file=sys.stderr)
+            return 2
+        prior_ctx = cf.read_text(encoding="utf-8")
+
+    participants = list(args.participant or [])
+    if not participants:
+        avail, _ = xy_relay.probe_available_agents(None)
+        participants = avail
+    if not participants:
+        print("Error: no participants specified (-p) and no local CLIs detected.", file=sys.stderr)
+        return 2
+
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` or set XINGYU_PAT.", file=sys.stderr)
+        return 2
+
+    existing_sp = (cfg.get("project_spaces") or {}).get(room) or {}
+    ensure_spaces = bool(cfg.get("auto_knowledge", True)) and not args.no_knowledge
+    res = xy_orch.run_roundtable_discussion(
+        url=url,
+        pat=pat,
+        room=room,
+        topic=topic,
+        participants=participants,
+        work_dir=work_dir,
+        session_name=args.session,
+        session_title=args.title,
+        round_label=args.round_label,
+        prior_context=prior_ctx,
+        timeout_sec=args.timeout,
+        default_models=cfg.get("default_models") or {},
+        ensure_spaces=ensure_spaces,
+        record_raw=ensure_spaces and not args.no_raw,
+        project_space_id=str(existing_sp.get("project_space_id") or existing_sp.get("space_id") or ""),
+        log_space_id=str(existing_sp.get("log_space_id") or ""),
+    )
+    sp_info = res.get("spaces") or {}
+    if sp_info.get("ok") and sp_info.get("project_space_id") and sp_info.get("log_space_id"):
+        ps_map = dict(cfg.get("project_spaces") or {})
+        if ps_map.get(room) != {
+            "project_space_id": sp_info["project_space_id"],
+            "log_space_id": sp_info["log_space_id"],
+        }:
+            ps_map[room] = {
+                "project_space_id": sp_info["project_space_id"],
+                "log_space_id": sp_info["log_space_id"],
+            }
+            cfg["project_spaces"] = ps_map
+            save_config(cfg)
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if (res.get("ok") or res.get("partial_ok")) else 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_config()
     if args.url:
@@ -938,6 +1023,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_pa.add_argument("--url", default="")
     p_pa.add_argument("--pat", default="")
     p_pa.set_defaults(func=cmd_parallel)
+
+    p_dc = sub.add_parser("discuss", help="Run a repo-optional multi-agent roundtable with real-time per-agent War Room streaming")
+    p_dc.add_argument("-r", "--room", default="", help="War Room / project slug (e.g. cf-2291a)")
+    p_dc.add_argument("-t", "--topic", default="", help="Discussion prompt or question")
+    p_dc.add_argument("--prompt-file", default="", help="Read full discussion topic from a UTF-8 file")
+    p_dc.add_argument("-p", "--participant", action="append", default=[], help="Repeatable seat spec: <agent>[:<model>[@<effort>]] or <alias>=<agent>:<model>@<effort>")
+    p_dc.add_argument("-s", "--session", default="discuss", help="War Room session thread name (default: discuss)")
+    p_dc.add_argument("--title", default="", help="Human-readable session title shown in Studio Collaboration UI")
+    p_dc.add_argument("--round", dest="round_label", default="Round 1", help="Round label (e.g. 'Round 1', 'Round 2 Cross-Check')")
+    p_dc.add_argument("--context-file", default="", help="Optional UTF-8 file with prior round conclusions or shared context")
+    p_dc.add_argument("--dir", default="", help="Optional existing working directory (omit for pre-repo discussions)")
+    p_dc.add_argument("--timeout", type=int, default=180, help="Per-agent CLI timeout in seconds (default: 180)")
+    p_dc.add_argument("--no-knowledge", action="store_true", help="Skip auto-creating Tier-1/Tier-2 project knowledge spaces")
+    p_dc.add_argument("--no-raw", action="store_true", help="Skip recording per-agent Tier-2 raw discussion notes")
+    p_dc.add_argument("--url", default="")
+    p_dc.add_argument("--pat", default="")
+    p_dc.set_defaults(func=cmd_discuss)
 
     p_dr = sub.add_parser("doctor", help="Diagnose environment, cloud PAT, and multi-CLI MCP readiness")
     p_dr.add_argument("--fix", action="store_true", help="Safely auto-configure missing Codex/Grok XINGYU MCP entries (with .bak backup)")

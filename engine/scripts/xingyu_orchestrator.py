@@ -533,3 +533,444 @@ def run_parallel_workstreams(
         "test_result": test_res,
         "curator_dispatched": curator_dispatched,
     }
+
+
+def parse_participant_spec(
+    raw: str | dict[str, Any],
+    *,
+    default_models: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """
+    解析圆桌讨论参与者规格，支持字典或紧凑字符串语法：
+      - `codex`
+      - `codex:gpt-6.3-astra@high`
+      - `agy:gemini-4-carbon-high`
+      - `agy-pro=agy:gemini-pro-orchestrator@high`（显式指定房间内发送者别名）
+    """
+    models_map = default_models or {}
+    if isinstance(raw, dict):
+        agent = str(raw.get("agent") or "").strip().lower()
+        if not agent:
+            raise ValueError("participant dict requires non-empty `agent`")
+        custom_label = str(raw.get("label") or "").strip()
+        raw_model = str(raw.get("model") or models_map.get(agent) or "").strip()
+        raw_effort = str(raw.get("effort") or "").strip()
+    else:
+        token = str(raw or "").strip()
+        if not token:
+            raise ValueError("participant spec cannot be empty")
+        custom_label = ""
+        if "=" in token and (":" not in token or token.index("=") < token.index(":")):
+            custom_label, token = token.split("=", 1)
+            custom_label = custom_label.strip()
+            token = token.strip()
+        if ":" in token:
+            agent_part, model_part = token.split(":", 1)
+            agent = agent_part.strip().lower()
+            raw_model = model_part.strip()
+        else:
+            agent = token.strip().lower()
+            raw_model = str(models_map.get(agent) or "").strip()
+        if not agent:
+            raise ValueError(f"invalid participant spec: {raw!r}")
+        raw_effort = ""
+
+    clean_model, clean_effort = xy_relay.parse_model_and_effort(raw_model, raw_effort)
+    display_model = xy_relay.format_model_with_effort(clean_model, clean_effort)
+    return {
+        "agent": agent,
+        "label": custom_label,
+        "model": clean_model,
+        "effort": clean_effort,
+        "display_model": display_model,
+        "model_field": display_model if (clean_model or clean_effort) else "",
+    }
+
+
+def normalize_roundtable_participants(
+    participants: list[str | dict[str, Any]],
+    *,
+    session_name: str,
+    default_models: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    规范化参与者清单；当同一本地 CLI 承载多个不同模型（如两个 `agy` 模型同台讨论）时，
+    自动拆分独立本地会话槽位与房间发送者标识，防止会话互相覆盖或串线。
+    """
+    parsed = [parse_participant_spec(item, default_models=default_models) for item in participants]
+    agent_counts: dict[str, int] = {}
+    for p in parsed:
+        agent_counts[p["agent"]] = agent_counts.get(p["agent"], 0) + 1
+
+    roster: list[dict[str, Any]] = []
+    seen_senders: set[str] = set()
+    for idx, p in enumerate(parsed):
+        agent = p["agent"]
+        multi_same_cli = agent_counts[agent] > 1
+        if p["label"]:
+            sender = p["label"]
+        elif multi_same_cli:
+            suffix = xy_relay.sanitize_slug(p["model"] or p["effort"] or str(idx + 1))[:24]
+            sender = f"{agent}-{suffix}"
+        else:
+            sender = agent
+
+        base_sender = sender
+        dup_idx = 2
+        while sender.lower() in seen_senders:
+            sender = f"{base_sender}-{dup_idx}"
+            dup_idx += 1
+        seen_senders.add(sender.lower())
+
+        cli_session = (
+            f"{session_name}-{xy_relay.sanitize_slug(sender)}"
+            if (multi_same_cli or p["label"])
+            else session_name
+        )
+        roster.append({
+            **p,
+            "index": idx,
+            "sender": sender,
+            "cli_session": cli_session,
+        })
+    return roster
+
+
+def build_roundtable_prompt(
+    *,
+    room: str,
+    topic: str,
+    round_label: str,
+    participant: dict[str, Any],
+    roster_summary: str,
+    prior_context: str = "",
+) -> str:
+    """构造只读圆桌讨论提示词，要求模型输出结论清晰、可直接交叉核对的结构化观点。"""
+    ctx_block = (
+        f"\n[PRIOR ROUND / SHARED CONTEXT]\n{prior_context.strip()}\n"
+        if prior_context.strip()
+        else ""
+    )
+    return (
+        f"[XINGYU MULTI-AGENT ROUNDTABLE — READ-ONLY | Room: {room} | {round_label}]\n"
+        f"Your seat: @{participant['sender']} (CLI={participant['agent']}, model={participant['display_model']})\n"
+        f"Panelists in this round: {roster_summary}\n"
+        f"{ctx_block}\n"
+        f"[DISCUSSION TOPIC]\n{topic.strip()}\n\n"
+        f"[OUTPUT CONTRACT]\n"
+        f"1. Start with a concise `# 结论摘要` (1-3 bullets stating your core position or algorithm/design choice).\n"
+        f"2. Provide concrete reasoning, edge cases, complexity/trade-off proof, and counterexamples.\n"
+        f"3. Do NOT modify files or wait on interactive user input; answer directly in Markdown."
+    )
+
+
+def run_roundtable_discussion(
+    *,
+    url: str,
+    pat: str,
+    room: str,
+    topic: str,
+    participants: list[str | dict[str, Any]],
+    work_dir: Path | None = None,
+    session_name: str = "discuss",
+    session_title: str = "",
+    round_label: str = "Round 1",
+    prior_context: str = "",
+    timeout_sec: int = 180,
+    max_post_chars: int = 3600,
+    default_models: dict[str, str] | None = None,
+    ensure_spaces: bool = True,
+    record_raw: bool = True,
+    project_space_id: str = "",
+    log_space_id: str = "",
+    invoke_fn: Callable[[dict[str, Any], str, Path], dict[str, Any]] | None = None,
+    post_fn: Callable[[str, str, str, dict[str, Any]], dict[str, Any]] = xy_relay.mcp_call,
+    kb_ensure_fn: Callable[..., dict[str, Any]] = xy_kb.ensure_project_knowledge,
+    kb_raw_fn: Callable[..., dict[str, Any]] = xy_kb.record_raw_note,
+) -> dict[str, Any]:
+    """
+    无仓库前置依赖的多模型圆桌讨论编排器（`xingyu.py discuss`）：
+      1. 开局零延迟建档与上报：自动确保一级项目空间 + 二级 `作战实验室 · 自动记录` 子空间，
+         并在启动任何本地 CLI 前立刻向 War Room 写入开题公告与各席位 `handoff` 进行中状态。
+      2. 并行执行 + 逐个流式上报：通过 `concurrent.futures.as_completed` 监听，任一模型一完成立即单独
+         `room_post` 上报结果（绝不因慢模型拖住快模型），同时按需在二级空间沉淀个人 `raw` 原始笔记。
+    """
+    import concurrent.futures
+    import tempfile
+
+    clean_room = (room or "").strip()
+    clean_topic = (topic or "").strip()
+    if not clean_room:
+        return {"ok": False, "error": "room is required"}
+    if not clean_topic:
+        return {"ok": False, "error": "topic is required"}
+    if not participants:
+        return {"ok": False, "error": "at least one participant is required"}
+
+    try:
+        roster = normalize_roundtable_participants(
+            participants,
+            session_name=(session_name or "discuss").strip() or "discuss",
+            default_models=default_models,
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    clean_session = (session_name or "discuss").strip() or "discuss"
+    resolved_title = (session_title or "").strip() or f"{clean_room} · 多模型圆桌讨论"
+    run_id = f"disc-{uuid.uuid4().hex[:8]}"
+    roster_summary = ", ".join(f"@{p['sender']} ({p['display_model']})" for p in roster)
+
+    spaces_info: dict[str, Any] = {}
+    resolved_proj_space = project_space_id.strip()
+    resolved_log_space = log_space_id.strip()
+    if ensure_spaces and url and pat:
+        try:
+            spaces_info = kb_ensure_fn(
+                url,
+                pat,
+                clean_room,
+                project_space_id=resolved_proj_space,
+                log_space_id=resolved_log_space,
+                auto_create=True,
+            )
+            if spaces_info.get("ok"):
+                resolved_proj_space = str(spaces_info.get("project_space_id") or resolved_proj_space)
+                resolved_log_space = str(spaces_info.get("log_space_id") or resolved_log_space)
+        except Exception as exc:
+            spaces_info = {"ok": False, "error": str(exc)}
+
+    kickoff_message_id = ""
+    if url and pat:
+        topic_preview = clean_topic if len(clean_topic) <= 1200 else clean_topic[:1180] + "\n...(truncated)"
+        kickoff_body = (
+            f"### [ROUND_START | {run_id} | {round_label}] {resolved_title}\n"
+            f"- **参与席位**: {roster_summary}\n\n"
+            f"{topic_preview}"
+        )
+        try:
+            kres = post_fn(url, pat, "room_post", {
+                "room": clean_room,
+                "session": clean_session,
+                "session_title": resolved_title,
+                "from_agent": "orchestrator",
+                "kind": "status",
+                "body": kickoff_body,
+            })
+            kickoff_message_id = str((kres or {}).get("message_id") or "")
+        except Exception:
+            kickoff_message_id = ""
+
+        for p in roster:
+            handoff_payload: dict[str, Any] = {
+                "room": clean_room,
+                "session": clean_session,
+                "session_title": resolved_title,
+                "from_agent": "orchestrator",
+                "to_agent": p["sender"],
+                "kind": "handoff",
+                "body": f"[{round_label} 圆桌席位思考中 | model={p['display_model']}]\n议题：{clean_topic[:280]}",
+            }
+            if p["model_field"]:
+                handoff_payload["model"] = p["model_field"]
+            if kickoff_message_id:
+                handoff_payload["reply_to_id"] = kickoff_message_id
+            try:
+                hres = post_fn(url, pat, "room_post", handoff_payload)
+                p["handoff_message_id"] = str((hres or {}).get("message_id") or "")
+            except Exception:
+                p["handoff_message_id"] = ""
+    else:
+        for p in roster:
+            p["handoff_message_id"] = ""
+
+    temp_ctx = None
+    if work_dir is not None and work_dir.exists():
+        effective_dir = work_dir.resolve()
+    else:
+        temp_ctx = tempfile.TemporaryDirectory(prefix="xingyu-discuss-")
+        effective_dir = Path(temp_ctx.name).resolve()
+
+    def _invoke_seat(p: dict[str, Any]) -> dict[str, Any]:
+        prompt = build_roundtable_prompt(
+            room=clean_room,
+            topic=clean_topic,
+            round_label=round_label,
+            participant=p,
+            roster_summary=roster_summary,
+            prior_context=prior_context,
+        )
+        t0 = time.time()
+        if invoke_fn is not None:
+            raw_res = invoke_fn(p, prompt, effective_dir)
+        else:
+            raw_res = xy_relay.invoke_native_agent(
+                url,
+                pat,
+                p["agent"],
+                clean_room,
+                p["cli_session"],
+                p["model"],
+                prompt,
+                effective_dir,
+                effective_dir,
+                timeout_sec,
+                safe=True,
+                enforce_lease_hook=False,
+                session_title=resolved_title,
+                effort=p["effort"],
+            )
+        elapsed_s = raw_res.get("elapsed_s")
+        if elapsed_s is None:
+            elapsed_s = round(time.time() - t0, 1)
+        return {
+            **raw_res,
+            "ok": bool(raw_res.get("ok")),
+            "agent": p["agent"],
+            "sender": p["sender"],
+            "model": p["display_model"],
+            "effort": p["effort"],
+            "elapsed_s": elapsed_s,
+        }
+
+    by_index: dict[int, dict[str, Any]] = {}
+    streamed_events: list[dict[str, Any]] = []
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(roster), 6))) as pool:
+            fut_to_seat = {pool.submit(_invoke_seat, p): p for p in roster}
+            for order_num, fut in enumerate(concurrent.futures.as_completed(fut_to_seat), start=1):
+                p = fut_to_seat[fut]
+                try:
+                    seat_res = fut.result()
+                except Exception as exc:
+                    seat_res = {
+                        "ok": False,
+                        "agent": p["agent"],
+                        "sender": p["sender"],
+                        "model": p["display_model"],
+                        "effort": p["effort"],
+                        "error": str(exc),
+                        "text": "",
+                        "elapsed_s": 0.0,
+                    }
+
+                raw_text = str(seat_res.get("text") or seat_res.get("error") or "(empty)").strip()
+                post_text = (
+                    raw_text[: max_post_chars - 40] + "\n...[truncated]"
+                    if len(raw_text) > max_post_chars
+                    else raw_text
+                )
+                reply_kind = "question" if xy_relay.xy_ctx.needs_decision(post_text) else "result"
+                sid = str(seat_res.get("session_id") or "")
+                card = (
+                    f"[ok={seat_res.get('ok')} | agent={p['sender']} | model={p['display_model']} | "
+                    f"session={clean_session} | title={resolved_title} | mode=roundtable | "
+                    f"branch=(read-only) | sid={sid or '-'} | {seat_res.get('elapsed_s', '?')}s]\n{post_text}"
+                )
+
+                posted_msg_id = ""
+                if url and pat:
+                    reply_target = str(p.get("handoff_message_id") or kickoff_message_id or "")
+                    post_args: dict[str, Any] = {
+                        "room": clean_room,
+                        "session": clean_session,
+                        "session_title": resolved_title,
+                        "from_agent": p["sender"],
+                        "to_agent": "orchestrator",
+                        "kind": reply_kind,
+                        "body": card,
+                    }
+                    if p["model_field"]:
+                        post_args["model"] = p["model_field"]
+                    if sid:
+                        post_args["native_session_id"] = sid
+                    if reply_target:
+                        post_args["reply_to_id"] = reply_target
+                    try:
+                        pres = post_fn(url, pat, "room_post", post_args)
+                        posted_msg_id = str((pres or {}).get("message_id") or "")
+                    except Exception as exc:
+                        seat_res["post_error"] = str(exc)
+
+                raw_note_res: dict[str, Any] = {}
+                if (
+                    record_raw
+                    and seat_res.get("ok")
+                    and url
+                    and pat
+                    and resolved_proj_space
+                    and resolved_log_space
+                ):
+                    first_line = next(
+                        (
+                            ln.lstrip("#*- ").strip()
+                            for ln in raw_text.splitlines()
+                            if ln.strip() and not ln.strip().startswith("# 结论摘要")
+                        ),
+                        raw_text[:120],
+                    )
+                    try:
+                        raw_note_res = kb_raw_fn(
+                            url,
+                            pat,
+                            room=clean_room,
+                            project_space_id=resolved_proj_space,
+                            log_space_id=resolved_log_space,
+                            agent=p["sender"],
+                            section_key="adr",
+                            entry_title=f"{round_label} 圆桌观点 · {resolved_title[:40]} ({p['display_model']})",
+                            summary=first_line[:220],
+                            module="roundtable",
+                            tags=["discuss", p["agent"]],
+                            ref=posted_msg_id or run_id,
+                        )
+                    except Exception as exc:
+                        raw_note_res = {"ok": False, "error": str(exc)}
+
+                enriched = {
+                    "index": p["index"],
+                    "completion_order": order_num,
+                    "sender": p["sender"],
+                    "agent": p["agent"],
+                    "model": p["display_model"],
+                    "effort": p["effort"],
+                    "ok": bool(seat_res.get("ok")),
+                    "session_id": sid,
+                    "elapsed_s": seat_res.get("elapsed_s"),
+                    "posted_message_id": posted_msg_id,
+                    "handoff_message_id": p.get("handoff_message_id", ""),
+                    "raw_note": raw_note_res,
+                    "text": raw_text,
+                }
+                if seat_res.get("error"):
+                    enriched["error"] = seat_res["error"]
+                by_index[p["index"]] = enriched
+                streamed_events.append({
+                    "completion_order": order_num,
+                    "sender": p["sender"],
+                    "model": p["display_model"],
+                    "ok": enriched["ok"],
+                    "posted_message_id": posted_msg_id,
+                    "elapsed_s": enriched["elapsed_s"],
+                })
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+
+    ordered_results = [by_index[i] for i in range(len(roster)) if i in by_index]
+    any_ok = any(r["ok"] for r in ordered_results)
+    all_ok = len(ordered_results) == len(roster) and all(r["ok"] for r in ordered_results)
+    return {
+        "ok": all_ok,
+        "partial_ok": any_ok and not all_ok,
+        "run_id": run_id,
+        "room": clean_room,
+        "session": clean_session,
+        "session_title": resolved_title,
+        "round_label": round_label,
+        "kickoff_message_id": kickoff_message_id,
+        "spaces": spaces_info,
+        "completion_order": [e["sender"] for e in streamed_events],
+        "streamed_events": streamed_events,
+        "participants": ordered_results,
+    }

@@ -237,6 +237,39 @@ def save_session(session_key: str, native_session_id: str | None) -> None:
     xy_sess.save_session_entry(session_key, native_session_id)
 
 
+KNOWN_EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+
+
+def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[str, str]:
+    """
+    拆分模型名称与推理强度参数。
+    仅当 `@` 后缀命中已知推理强度档位（如 `gpt-6.3-astra@high`）时才剥离后缀，避免误伤 Vertex `@YYYYMMDD` 模型 ID；
+    显式传入的 `explicit_effort` 优先级高于模型简写后缀。
+    """
+    raw_model = (model_spec or "").strip()
+    inferred_effort = ""
+    if "@" in raw_model:
+        base_model, suffix = raw_model.rsplit("@", 1)
+        cand = suffix.strip().lower()
+        if cand in KNOWN_EFFORT_LEVELS:
+            raw_model = base_model.strip()
+            inferred_effort = cand
+    eff = (explicit_effort or "").strip().lower() or inferred_effort
+    return raw_model, eff
+
+
+def format_model_with_effort(model: str, effort: str = "") -> str:
+    """格式化模型与推理强度组合标识，用于协作房间消息头与会话审计展示。"""
+    m, eff = parse_model_and_effort(model, effort)
+    if m and eff:
+        return f"{m}@{eff}"
+    if m:
+        return m
+    if eff:
+        return f"(default)@{eff}"
+    return "(default)"
+
+
 def build_official_cli_cmd(
     agent: str,
     prompt: str,
@@ -246,15 +279,18 @@ def build_official_cli_cmd(
     safe: bool,
     unified_title: str = "",
     auto_approve: bool = True,
+    effort: str = "",
 ) -> list[str]:
     base = resolve_agent_argv0(agent)
-    m = model.strip()
+    m, eff = parse_model_and_effort(model, effort)
     if agent == "agy":
         cmd = [*base]
         if native_session:
             cmd += ["--conversation", native_session]
         if m:
             cmd += ["--model", m]
+        if eff:
+            cmd += ["--effort", eff]
         cmd += ["--print", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s"]
         if safe:
             cmd += ["--sandbox", "--mode", "plan"]
@@ -265,6 +301,8 @@ def build_official_cli_cmd(
         cmd = [*base, "-p", prompt, "--output-format", "json"]
         if m:
             cmd += ["--model", m]
+        if eff:
+            cmd += ["--effort", eff]
         if unified_title:
             cmd += ["--name", unified_title]
         if native_session:
@@ -278,6 +316,8 @@ def build_official_cli_cmd(
         tail = ["--json", "--skip-git-repo-check", "--color", "never", "--trust"]
         if m:
             tail += ["--model", m]
+        if eff:
+            tail += ["-c", f"model_reasoning_effort={eff}"]
         if safe:
             tail += ["--sandbox", "read-only"]
         elif auto_approve:
@@ -289,6 +329,8 @@ def build_official_cli_cmd(
         cmd = [*base]
         if m:
             cmd += ["--model", m]
+        if eff:
+            cmd += ["--reasoning-effort", eff]
         if native_session:
             cmd += ["--resume", native_session]
         if safe:
@@ -346,10 +388,12 @@ def build_official_cli_cmd(
     custom = load_custom_agents()
     if agent in custom:
         spec = custom[agent]
-        tpl_vars = {"prompt": prompt, "model": m, "session_id": native_session or "", "title": unified_title}
+        tpl_vars = {"prompt": prompt, "model": m, "effort": eff, "session_id": native_session or "", "title": unified_title}
         cmd = [str(tok).format(**tpl_vars) for tok in (spec.get("cmd") or [])]
         if m and spec.get("model_args"):
             cmd += [str(tok).format(**tpl_vars) for tok in spec["model_args"]]
+        if eff and spec.get("effort_args"):
+            cmd += [str(tok).format(**tpl_vars) for tok in spec["effort_args"]]
         if native_session and spec.get("resume_args"):
             cmd += [str(tok).format(**tpl_vars) for tok in spec["resume_args"]]
         if safe and spec.get("safe_args"):
@@ -566,7 +610,10 @@ def invoke_native_agent(
     explicit_native_id: str = "",
     session_title: str = "",
     auto_attach: bool = False,
+    effort: str = "",
 ) -> dict:
+    clean_model, clean_effort = parse_model_and_effort(model, effort)
+    display_model = format_model_with_effort(clean_model, clean_effort)
     skey = f"{room}:{session_name}:{agent}"
     resolved = xy_sess.resolve_session_for_dispatch(
         room=room,
@@ -597,8 +644,8 @@ def invoke_native_agent(
         prompt, is_new_session=is_new_session, project_brief=project_brief
     )
     cmd = build_official_cli_cmd(
-        agent, wrapped_prompt, prev_sid, model, timeout_sec, safe,
-        unified_title=unified_title, auto_approve=True,
+        agent, wrapped_prompt, prev_sid, clean_model, timeout_sec, safe,
+        unified_title=unified_title, auto_approve=True, effort=clean_effort,
     )
     if enforce_lease_hook and agent == "claude":
         ensure_claude_lease_hook(cwd)
@@ -644,7 +691,8 @@ def invoke_native_agent(
         return {
             "ok": proc.returncode == 0 and bool(text),
             "agent": agent,
-            "model": model or "(default)",
+            "model": display_model,
+            "effort": clean_effort,
             "session": session_name,
             "session_id": final_sid,
             "unified_title": unified_title,
@@ -658,7 +706,8 @@ def invoke_native_agent(
         return {
             "ok": False,
             "agent": agent,
-            "model": model or "(default)",
+            "model": display_model,
+            "effort": clean_effort,
             "session": session_name,
             "session_id": prev_sid,
             "unified_title": unified_title,
@@ -684,7 +733,10 @@ def execute_dispatch(
     mid = msg["id"]
     sender = msg.get("from_agent", "unknown")
     session_name = (msg.get("session") or "default").strip() or "default"
-    model = (msg.get("model") or default_model or "").strip()
+    raw_model = (msg.get("model") or default_model or "").strip()
+    raw_effort = (msg.get("effort") or "").strip()
+    clean_model, clean_effort = parse_model_and_effort(raw_model, raw_effort)
+    model = format_model_with_effort(clean_model, clean_effort) if (clean_model or clean_effort) else ""
     explicit_native_id = (msg.get("native_session_id") or "").strip()
     session_title = (msg.get("session_title") or "").strip()
     auto_attach = bool(msg.get("auto_attach"))
@@ -697,11 +749,12 @@ def execute_dispatch(
     )
 
     result = invoke_native_agent(
-        url, pat, agent, room, session_name, model, task_body, work_dir, repo_dir,
+        url, pat, agent, room, session_name, clean_model, task_body, work_dir, repo_dir,
         timeout_sec, safe, enforce_lease_hook,
         explicit_native_id=explicit_native_id,
         session_title=session_title,
         auto_attach=auto_attach,
+        effort=clean_effort,
     )
 
     log_dir = repo_dir / ".xingyu-relay-logs"

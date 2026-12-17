@@ -49,6 +49,7 @@ export type Message = Question & {
   kind: string;
   status: string;
   model?: string;
+  effort?: string;
   target_node?: string;
   claimed_by_node?: string;
   reply_to_id?: string;
@@ -66,6 +67,7 @@ export type Lease = {
 };
 
 export type Overview = {
+  active_rooms?: string[];
   online_relays: Relay[];
   pending_decisions: Question[];
   recent_decisions: DecisionSummary[];
@@ -164,7 +166,9 @@ export function seedRoomOverview(raw: unknown) {
   const pending = Array.isArray(ov.pending_decisions) ? ov.pending_decisions : [];
   const recent = Array.isArray(ov.recent_decisions) ? ov.recent_decisions : [];
   const leases = Array.isArray(ov.active_leases) ? ov.active_leases : [];
+  const activeRooms = Array.isArray(ov.active_rooms) ? ov.active_rooms : [];
   const rooms = [...new Set([
+    ...activeRooms,
     ...relays.flatMap(n => n.rooms ?? []),
     ...leases.map(l => l.room),
     ...pending.map(p => p.room),
@@ -180,6 +184,7 @@ export function seedRoomOverview(raw: unknown) {
     })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   ROOM_SNAPSHOT_CACHE.set("", {
+    active_rooms: activeRooms,
     online_relays: relays,
     pending_decisions: pending,
     recent_decisions: recent,
@@ -204,6 +209,7 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
 
   const [overview, directActivity] = await Promise.all([overviewPromise, activityPromise]);
   const discoveredRooms = new Set([
+    ...(overview.active_rooms ?? []),
     ...overview.online_relays.flatMap(node => node.rooms ?? []),
     ...overview.active_leases.map(item => item.room),
     ...overview.pending_decisions.map(item => item.room),
@@ -233,7 +239,8 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
             at: String(m.created_at ?? m.at ?? new Date().toISOString()),
             session: meta.session ? String(meta.session) : undefined,
             session_title: meta.session_title ? String(meta.session_title) : undefined,
-            model: meta.model ? String(meta.model) : undefined,
+            model: meta.model ? String(meta.model) : (m.model ? String(m.model) : undefined),
+            effort: meta.effort ? String(meta.effort) : (m.effort ? String(m.effort) : undefined),
             reply_to_id: meta.reply_to_id ? String(meta.reply_to_id) : undefined,
             git_commit: meta.git_commit ? String(meta.git_commit) : undefined,
             native_session_id: meta.native_session_id ? String(meta.native_session_id) : undefined,
@@ -330,6 +337,7 @@ export type Post = {
   confirm_stale?: boolean;
   native_session_id?: string;
   model?: string;
+  effort?: string;
   auto_attach?: boolean;
   git_commit?: string;
   rejected_alternatives?: string[];

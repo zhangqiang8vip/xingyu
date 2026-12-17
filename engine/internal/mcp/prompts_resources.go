@@ -145,8 +145,11 @@ const productManualMarkdown = `# XINGYU Playbook (Compact)
 - Preview before publishing (` + "`publication_preview`" + `); pass ` + "`auto_redact=true`" + ` to ` + "`publication_publish`" + ` to sanitize secrets/private IPs.
 
 ## 3. Multi-Agent War Room & Relay
-- Call ` + "`room_read(room)`" + ` first to inspect ` + "`online_relays`" + ` (available ` + "`agents`" + `, Git freshness, existing ` + "`sessions`" + `) and ` + "`active_leases`" + `.
-- **Never** dispatch to an agent missing from ` + "`online_relays[].agents`" + `.
+- **Real-Time Streaming (Mandatory)**: NEVER run multi-CLI discussions or sub-tasks silently into local scratch files waiting for all agents to finish before reporting.
+  - For repo-optional multi-model roundtables (algorithm/architecture/review panels, even before a Git repo exists), run: ` + "`uv run python engine/scripts/xingyu.py discuss --room <room> -p <cli>:<model>@<effort> -p ... --topic \"...\"`" + `. It auto-ensures Tier-1/Tier-2 spaces, posts kickoff immediately, and streams each agent's result via ` + "`room_post`" + ` the instant that agent finishes.
+  - If orchestrating manually, post kickoff (` + "`room_post(kind=\"status\")`" + ` + per-agent ` + "`kind=\"handoff\"`" + `) BEFORE launching CLIs, and post each agent's ` + "`room_post(kind=\"result\", reply_to_id=...)`" + ` immediately upon completion.
+- **Reasoning Effort**: ` + "`room_post`" + ` and ` + "`xingyu.py`" + ` support ` + "`effort`" + ` (` + "`low/medium/high/xhigh/max`" + `) and ` + "`model@effort`" + ` shorthand (e.g. ` + "`gpt-6.3-astra@high`" + `, ` + "`grok-4.7@high`" + `, ` + "`gemini-pro-orchestrator@high`" + `).
+- Call ` + "`room_read(room)`" + ` first when dispatching to ` + "`online_relays`" + ` (available ` + "`agents`" + `, Git freshness, existing ` + "`sessions`" + `) and ` + "`active_leases`" + `; **never** dispatch (` + "`kind=\"dispatch\"`" + `) to an agent missing from ` + "`online_relays[].agents`" + `.
 - If >=2 PCs are online for the room, ask the user which ` + "`target_node`" + ` to run on. Stale-Git PCs require ` + "`confirm_stale=true`" + `.
 - Reuse existing local CLI sessions via ` + "`native_session_id`" + ` or ` + "`auto_attach=true`" + `; pass ` + "`session_title`" + ` for unified ` + "`[XY:<room>/<session>] <title>`" + ` naming.
 - When a CLI posts ` + "`kind=\"question\"`" + ` (` + "`[NEED_DECISION]`" + `), show options to the user and reply with ` + "`room_post(kind=\"dispatch\", reply_to_id=<id>, session=<same>, to_agent=<same>)`" + `.
