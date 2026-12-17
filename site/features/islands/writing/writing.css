@@ -220,6 +220,106 @@ html[data-theme="dark"] [data-shade="3"]:is(.wr-space-dot, .wr-space-emblem, .wr
   color: var(--tone);
   font-weight: 600;
 }
+.wr-subspaces-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 16px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.wr-subspaces-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--faint);
+  letter-spacing: .03em;
+}
+.wr-subspaces-label small {
+  font-size: 11px;
+  background: var(--wash);
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--faint);
+}
+.wr-subspaces-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+.wr-folder-tile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--wash) 52%, var(--paper));
+  color: var(--tone);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color .15s ease, background-color .15s ease, transform .15s ease, box-shadow .15s ease;
+}
+.wr-folder-tile:hover {
+  border-color: color-mix(in srgb, var(--sea) 36%, var(--rule));
+  background: var(--paper);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(16, 41, 69, .06);
+}
+.wr-folder-tile-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--sea);
+  background: var(--hint);
+}
+.wr-folder-tile-icon[data-shade="1"] { color: #0f8a68; background: color-mix(in srgb, #16b489 15%, var(--paper)); }
+.wr-folder-tile-icon[data-shade="2"] { color: #c47714; background: color-mix(in srgb, #ec9926 16%, var(--paper)); }
+.wr-folder-tile-icon[data-shade="3"] { color: #6c4ed9; background: color-mix(in srgb, #7c5dfa 14%, var(--paper)); }
+.wr-folder-tile-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wr-folder-tile-copy strong {
+  font-size: 14px;
+  font-weight: 620;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wr-folder-tile-copy small {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wr-folder-tile-arrow {
+  color: var(--faint);
+  opacity: .55;
+  flex: none;
+  transition: transform .15s ease, opacity .15s ease, color .15s ease;
+}
+.wr-folder-tile:hover .wr-folder-tile-arrow {
+  opacity: 1;
+  color: var(--sea);
+  transform: translateX(2px);
+}
+.wr-folder-only-note {
+  padding: 14px 4px 4px;
+  font-size: 13px;
+  color: var(--faint);
+  text-align: center;
+}
 .wr-rail-title {
   display: flex;
   align-items: center;

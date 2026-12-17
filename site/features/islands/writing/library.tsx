@@ -87,15 +87,15 @@ function collectDescendantIds(id: string, spaces: Space[]): Set<string> {
   return blocked;
 }
 
-function SpaceDialog({ api, current, spaces, editing, done, close }: {
-  api: Writer; current: Space; spaces: Space[]; editing: boolean; done: (item: Space) => void; close: () => void;
+function SpaceDialog({ api, current, spaces, editing, defaultParentId, done, close }: {
+  api: Writer; current: Space; spaces: Space[]; editing: boolean; defaultParentId?: string; done: (item: Space) => void; close: () => void;
 }) {
   const { t } = api;
   const task = useTask(t);
   const [name, setName] = useState(editing ? current.name : "");
   const [description, setDescription] = useState(editing ? current.description : "");
   const [workspace, setWorkspace] = useState(current.workspace_id);
-  const [parentId, setParentId] = useState(editing ? (current.parent_space_id ?? "") : "");
+  const [parentId, setParentId] = useState(editing ? (current.parent_space_id ?? "") : (defaultParentId ?? ""));
   const workspaces = Array.from(new Map(spaces.map(s => [s.workspace_id, s.name])));
   const blockedIds = useMemo(() => (editing ? collectDescendantIds(current.id, spaces) : new Set<string>()), [editing, current.id, spaces]);
   const parentOptions = useMemo(() => [
@@ -137,8 +137,9 @@ function SpaceDialog({ api, current, spaces, editing, done, close }: {
   </Modal>;
 }
 
-function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
-  api: Writer; space: Space; shade: number; ancestors: Space[]; onSelectSpace: (id: string) => void; edit: () => void;
+function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, onCreateChild, edit }: {
+  api: Writer; space: Space; shade: number; ancestors: Space[]; childNodes: SpaceNode[];
+  onSelectSpace: (id: string) => void; onCreateChild: () => void; edit: () => void;
 }) {
   const { t, demo, documents } = api;
   const state = useRead(useCallback(() => documents(space.id) as Promise<DocItem[]>, [documents, space.id]));
@@ -147,6 +148,15 @@ function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
   const [layout, setLayout] = useState<"list" | "grid">("list");
   const [trash, setTrash] = useState<DocItem>();
   const task = useTask(t);
+
+  const filteredChildren = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return childNodes;
+    return childNodes.filter(n =>
+      n.space.name.toLowerCase().includes(needle) ||
+      (n.space.description?.toLowerCase().includes(needle) ?? false),
+    );
+  }, [childNodes, query]);
 
   const filtered = useMemo(() => {
     if (!state.data) return undefined;
@@ -181,6 +191,7 @@ function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
           )}
           <div className="wr-name">
             <h2>{space.name}</h2>
+            {childNodes.length > 0 && <small>{childNodes.length} {t("个子空间", "folders")}</small>}
             {state.data && <small>{state.data.length} {t("篇", "docs")}</small>}
             <button className="is-icon" onClick={edit} title={t("编辑空间信息", "Edit space")} aria-label={t("编辑空间", "Edit space")}>
               <Icon name="pen" size={15} />
@@ -199,6 +210,9 @@ function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
         </div>
       </div>
       <div className="wr-actions">
+        <button type="button" className="st-btn" onClick={onCreateChild}>
+          <Icon name="folder" size={15} />{t("新建子空间", "New subfolder")}
+        </button>
         <a className="st-btn st-primary" href={studioUrl("editor", demo, { space: space.id })} data-route-transition="none">
           <Icon name="pen" size={16} />{t("新建文档", "New document")}
         </a>
@@ -257,11 +271,45 @@ function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
         </div>
       </div>
 
+      {filteredChildren.length > 0 && (
+        <div className="wr-subspaces-block">
+          <div className="wr-subspaces-label">
+            <span>{t("子空间", "Subspaces")}</span>
+            <small>{filteredChildren.length}</small>
+          </div>
+          <div className="wr-subspaces-grid">
+            {filteredChildren.map(child => (
+              <button
+                key={child.space.id}
+                type="button"
+                className="wr-folder-tile"
+                onClick={() => onSelectSpace(child.space.id)}
+              >
+                <span className="wr-folder-tile-icon" data-shade={child.shade}>
+                  <Icon name="folder" size={18} />
+                </span>
+                <span className="wr-folder-tile-copy">
+                  <strong>{child.space.name}</strong>
+                  <small>
+                    {child.children.length > 0
+                      ? t(`${child.children.length} 个子空间`, `${child.children.length} subfolders`)
+                      : (child.space.description || t("点击进入空间", "Open folder"))}
+                  </small>
+                </span>
+                <span className="wr-folder-tile-arrow" aria-hidden="true">
+                  <Icon name="arrow" size={15} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {!filtered && <Pending state={state} t={t} />}
-      {filtered?.length === 0 && (
+      {filtered?.length === 0 && filteredChildren.length === 0 && (
         <div className="wr-empty">
           <Icon name="page" size={26} />
-          {query ? t("没有找到匹配的文档", "No matching documents") : t("这个空间还没有文档，开始写下第一篇吧。", "No documents in this space yet. Write the first one.")}
+          {query ? t("没有找到匹配的文档或子空间", "No matching documents or folders") : t("这个空间还没有文档，开始写下第一篇吧。", "No documents in this space yet. Write the first one.")}
           {query ? (
             <button className="st-btn" onClick={() => setQuery("")}>{t("清空筛选条件", "Clear filter")}</button>
           ) : (
@@ -274,6 +322,11 @@ function Documents({ api, space, shade, ancestors, onSelectSpace, edit }: {
               </a>
             </div>
           )}
+        </div>
+      )}
+      {filtered?.length === 0 && filteredChildren.length > 0 && !query && (
+        <div className="wr-folder-only-note">
+          <span>{t("当前层级暂无直属文档，可点击上方子空间继续进入，或直接在此层级新建文档。", "No direct documents here — open a subfolder above or create a document at this level.")}</span>
         </div>
       )}
 
@@ -425,7 +478,7 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
   const { t, demo } = api;
   const state = useRead(api.spaces);
   const [selected, setSelected] = useState(spaceId);
-  const [dialog, setDialog] = useState<"create" | "edit">();
+  const [dialog, setDialog] = useState<"create" | "create-child" | "edit">();
   const [spaceQuery, setSpaceQuery] = useState("");
   const [renderLimit, setRenderLimit] = useState(TREE_PAGE_SIZE);
   // 默认收起子空间（仅展开当前选中空间的祖先链），空间再多也清爽不炸屏
@@ -494,6 +547,19 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
 
   const slicedRows = visibleRows.slice(0, renderLimit);
   const remainingCount = visibleRows.length - slicedRows.length;
+
+  const childNodes = useMemo(() => {
+    if (!current) return [];
+    function findNode(list: SpaceNode[]): SpaceNode | undefined {
+      for (const n of list) {
+        if (n.space.id === current.id) return n;
+        const hit = findNode(n.children);
+        if (hit) return hit;
+      }
+      return undefined;
+    }
+    return findNode(tree.roots)?.children ?? [];
+  }, [current, tree.roots]);
 
   return <div className="wr-lib-layout">
     <aside className="st-panel wr-space-rail" aria-label={t("空间目录", "Spaces directory")}>
@@ -618,15 +684,25 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
       space={current}
       shade={currentIndex % 4}
       ancestors={ancestors}
+      childNodes={childNodes}
       onSelectSpace={choose}
+      onCreateChild={() => setDialog("create-child")}
       key={current.id}
       edit={() => setDialog("edit")}
     />
 
-    {dialog && <SpaceDialog api={api} spaces={spaces} current={current} editing={dialog === "edit"} close={() => setDialog(undefined)} done={item => {
-      state.setData(dialog === "create" ? [...spaces, item] : spaces.map(space => space.id === item.id ? item : space));
-      choose(item.id);
-      setDialog(undefined);
-    }} />}
+    {dialog && <SpaceDialog
+      api={api}
+      spaces={spaces}
+      current={current}
+      editing={dialog === "edit"}
+      defaultParentId={dialog === "create-child" ? current.id : ""}
+      close={() => setDialog(undefined)}
+      done={item => {
+        state.setData(dialog === "edit" ? spaces.map(space => space.id === item.id ? item : space) : [...spaces, item]);
+        choose(item.id);
+        setDialog(undefined);
+      }}
+    />}
   </div>;
 }
