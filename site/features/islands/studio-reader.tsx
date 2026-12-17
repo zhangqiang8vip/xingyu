@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { estimateReadingMinutes } from "@/app/content-utils";
 import { Icon } from "./icons";
+import { MinimapOutline, OverflowTags, WarmTooltip } from "./overflow-kit";
 import { studioUrl, type StudioProps } from "./studio-kit";
+import { useRegisterAskContext } from "./global-ask/context-bus";
 import { writingApi } from "./writing/api";
 import { extractOutline } from "./writing/blocks-catalog";
 import type { Draft } from "./writing/demo";
@@ -42,6 +44,22 @@ export function StudioReader({ docId, demo, locale, close }: {
   const doc = state.id === docId ? state.doc : undefined;
   const error = state.id === docId ? state.error : undefined;
 
+  useRegisterAskContext(
+    50,
+    doc
+      ? {
+          surface: "studio",
+          kind: "studio_doc",
+          lang,
+          demo,
+          documentId: doc.id,
+          spaceId: doc.space_id,
+          title: doc.title,
+          content: doc.summary ? `${doc.summary}\n\n${doc.content_markdown}` : doc.content_markdown,
+        }
+      : null,
+  );
+
   const headings = useMemo(() => extractOutline(doc?.content_markdown ?? ""), [doc?.content_markdown]);
   const charCount = useMemo(
     () => Array.from((doc?.content_markdown ?? "").replace(/\s/g, "")).length,
@@ -67,9 +85,13 @@ export function StudioReader({ docId, demo, locale, close }: {
     <div className="cmd-reader-box">
       <header className="cmd-reader-head">
         <div className="cmd-reader-meta">
-          <div className="st-row" style={{ gap: 8 }}>
-            <strong>{doc?.title || t("正在打开文稿…", "Opening…")}</strong>
-            {doc && <span className="wr-ver-pill" style={{ marginLeft: 0 }}>v{doc.head_version}</span>}
+          <div className="st-row" style={{ gap: 8, minWidth: 0 }}>
+            <WarmTooltip label={doc?.title || ""} onlyWhenTruncated>
+              <strong className="ok-line-1" style={{ display: "block", maxWidth: "min(52vw, 560px)" }}>
+                {doc?.title || t("正在打开文稿…", "Opening…")}
+              </strong>
+            </WarmTooltip>
+            {doc && <span className="wr-ver-pill" style={{ marginLeft: 0, flexShrink: 0 }}>v{doc.head_version}</span>}
           </div>
           {doc && (
             <span>
@@ -130,7 +152,7 @@ export function StudioReader({ docId, demo, locale, close }: {
                 {!/^#\s/.test(doc.content_markdown.trimStart()) && <h1>{doc.title}</h1>}
                 {doc.tags?.length > 0 && (
                   <div className="rd-tags">
-                    {doc.tags.map(tag => <span key={tag} className="rd-tag">#{tag}</span>)}
+                    <OverflowTags tags={doc.tags} maxVisible={5} lang={lang} tagClassName="rd-tag" />
                   </div>
                 )}
                 {doc.summary && <p className="rd-lead">{doc.summary}</p>}
@@ -145,21 +167,15 @@ export function StudioReader({ docId, demo, locale, close }: {
         </div>
 
         {doc && hasToc && (
-          <aside className="cmd-reader-toc" aria-label={t("章节目录", "Contents")}>
-            <strong>{t("章节目录", "Contents")}</strong>
-            <nav>
-              {headings.map((h, idx) => (
-                <button
-                  key={`${h.line}-${h.text}`}
-                  type="button"
-                  data-level={h.level}
-                  onClick={() => jumpToHeading(h.text, idx)}
-                >
-                  {h.text}
-                </button>
-              ))}
-            </nav>
-          </aside>
+          <MinimapOutline
+            headings={headings}
+            articleRef={articleRef}
+            scrollRootRef={scrollerRef}
+            onJump={jumpToHeading}
+            defaultPinned={headings.length <= 18}
+            lang={lang}
+            ariaLabel={t("章节目录", "Contents")}
+          />
         )}
       </div>
     </div>

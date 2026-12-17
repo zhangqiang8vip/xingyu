@@ -47,11 +47,11 @@
 .cm-shell .cm-count { padding: 1px 7px; font-size: 13px; vertical-align: middle; }
 .cm-shell .cm-badge { max-width: 46%; }
 .cm-shell .cm-person, .cm-shell .cm-notice {
-  display: flex; gap: 16px; align-items: center; padding-block: 19px;
+  display: flex; gap: 15px; align-items: center; padding-block: 14px;
 }
 .cm-shell .cm-line, .cm-shell .cm-person + .cm-person, .cm-shell .cm-notice { border-top: 1px solid var(--rule); }
 .cm-shell .cm-person:last-child, .cm-shell .cm-notice:last-child, .cm-shell .cm-line:last-child { padding-bottom: 4px; }
-.cm-shell .cm-line { padding: 14px 0; font-size: 14px; }
+.cm-shell .cm-line { padding: 11px 0; font-size: 13.5px; }
 .cm-shell .cm-line > span { color: var(--faint); }
 .cm-shell .cm-line > div { text-align: right; min-width: 0; }
 .cm-shell .cm-line code { font-size: 13px; }
@@ -91,10 +91,19 @@
 .cm-shell .cm-quota progress::-webkit-progress-value { background: var(--sea); border-radius: 5px; }
 .cm-shell .cm-preview { padding: 22px; background: var(--wash); border-radius: 15px; }
 .cm-shell .cm-preview .markdown-body { margin-top: 22px; }
+.cm-shell .cm-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(280px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
 .cm-shell .cm-profile { position: relative; overflow: hidden; }
-.cm-shell .cm-profile::before { content: ""; height: 102px; margin: -24px -24px 0; display: block; background: url("/images/islands/coast.webp") center 58% / cover; }
-.cm-shell .cm-profile .cm-person { padding-top: 12px; }
-.cm-shell .cm-profile .cm-person > :is(img, .cm-icon) { width: 86px; height: 86px; border: 4px solid var(--paper); margin-top: -38px; font-size: 30px; }
+.cm-shell .cm-profile::before { content: ""; height: 72px; margin: -18px -22px 0; display: block; background: url("/images/islands/coast.webp") center 58% / cover; }
+.cm-shell .cm-profile .cm-person { padding-top: 10px; }
+.cm-shell .cm-profile .cm-person > :is(img, .cm-icon) { width: 74px; height: 74px; border: 4px solid var(--paper); margin-top: -32px; font-size: 26px; }
+@media (max-width: 960px) {
+  .cm-shell .cm-bento { grid-template-columns: minmax(0, 1fr); }
+}
 .cm-shell .cm-empty { display: grid; gap: 12px; padding: 54px 0; text-align: center; place-items: center; }
 .cm-shell .cm-error, .cm-shell .cm-success { font-size: 14px; color: var(--cm-ok); padding: 10px 14px; background: var(--wash); border-radius: 10px; }
 .cm-shell .cm-error { color: var(--cm-warn); }

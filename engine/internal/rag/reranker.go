@@ -156,115 +156,19 @@ func (c *ChatService) ListMessages(ctx context.Context, pc *domain.PrincipalCont
 
 // AskStream streams grounded citations and answer tokens via SSE callbacks (supports real OpenAI SSE streaming or extractive chunks).
 func (c *ChatService) AskStream(ctx context.Context, pc *domain.PrincipalContext, sessionID uuid.UUID, question string, onCitations func([]ChatCitation), onDelta func(string)) (*ChatMessage, error) {
-	if strings.TrimSpace(question) == "" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "question required", nil)
-	}
-	var scopeMode string
-	var scopeID *uuid.UUID
-	var ownerID uuid.UUID
-	err := c.ragSvc.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT owner_principal_id, scope_mode, scope_id FROM chat_sessions WHERE id = $1`, sessionID).Scan(&ownerID, &scopeMode, &scopeID)
-	})
-	if err != nil {
-		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "chat session not found", nil)
-	}
-	if ownerID != pc.ActorID {
-		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "cannot access another principal's chat session", nil)
-	}
-
-	searchReq := SearchRequest{Query: question, TopK: 5}
-	if scopeMode == "space" && scopeID != nil {
-		searchReq.SpaceIDs = []uuid.UUID{*scopeID}
-	}
-	t0 := time.Now()
-	searchRes, err := c.ragSvc.Search(ctx, pc, searchReq)
-	if err != nil {
-		return nil, err
-	}
-	hits := searchRes.Hits
-	if scopeMode == "document" && scopeID != nil {
-		var filtered []SearchHit
-		for _, h := range hits {
-			if h.DocumentID == *scopeID {
-				filtered = append(filtered, h)
-			}
-		}
-		hits = filtered
-	}
-	topScore := float32(0)
-	if len(hits) > 0 {
-		topScore = float32(hits[0].Score)
-	}
-	_ = c.ragSvc.LogQuery(ctx, pc, question, string(searchRes.StrategyUsed), len(hits), topScore, int(time.Since(t0).Milliseconds()), len(hits) == 0)
-
-	citations := make([]ChatCitation, 0, len(hits))
-	var ctxBuilder strings.Builder
-	for i, h := range hits {
-		idx := i + 1
-		citations = append(citations, ChatCitation{
-			Index: idx, DocumentID: h.DocumentID, Title: h.Title, HeadingPath: h.ASTPath, Snippet: h.Snippet, Score: h.Score,
-		})
-		ctxBuilder.WriteString(fmt.Sprintf("[%d] %s (%s): %s\n", idx, h.Title, h.ASTPath, h.Snippet))
-	}
-	if onCitations != nil {
-		onCitations(citations)
-	}
-
-	var fullAnswer strings.Builder
-	if len(citations) == 0 {
-		msg := "未在你有权限访问的知识库范围内找到与该问题直接相关的依据。"
-		fullAnswer.WriteString(msg)
-		if onDelta != nil {
-			onDelta(msg)
-		}
-	} else if c.llmBaseURL != "" && c.llmAPIKey != "" {
-		if err := c.streamLLM(ctx, question, ctxBuilder.String(), func(delta string) {
-			fullAnswer.WriteString(delta)
-			if onDelta != nil {
-				onDelta(delta)
-			}
-		}); err != nil {
-			fallback := buildExtractiveAnswer(question, citations)
-			fullAnswer.WriteString(fallback)
-			if onDelta != nil {
-				onDelta(fallback)
-			}
-		}
-	} else {
-		answer := buildExtractiveAnswer(question, citations)
-		// Stream line-by-line so SSE clients exercise real incremental rendering
-		for _, line := range strings.SplitAfter(answer, "\n") {
-			if line == "" {
-				continue
-			}
-			fullAnswer.WriteString(line)
-			if onDelta != nil {
-				onDelta(line)
-			}
-		}
-	}
-
-	citBytes, _ := json.Marshal(citations)
-	asstMsg := &ChatMessage{SessionID: sessionID, Role: "assistant", Content: fullAnswer.String(), Citations: citations}
-	err = c.ragSvc.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO chat_messages (tenant_id, session_id, role, content, citations) VALUES ($1, $2, 'user', $3, '[]'::jsonb)`, pc.TenantID, sessionID, question); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `INSERT INTO chat_messages (tenant_id, session_id, role, content, citations) VALUES ($1, $2, 'assistant', $3, $4) RETURNING id, created_at`, pc.TenantID, sessionID, asstMsg.Content, citBytes).Scan(&asstMsg.ID, &asstMsg.CreatedAt); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1`, sessionID)
-		return err
-	})
-	return asstMsg, err
+	return c.AskStreamWithContext(ctx, pc, sessionID, question, nil, onCitations, onDelta)
 }
 
 func (c *ChatService) streamLLM(ctx context.Context, question, contextBlock string, onDelta func(string)) error {
+	return c.streamLLMWithSystem(ctx, "你是 XINGYU 知识库问答助手。严格仅基于提供的带编号证据回答问题，使用 [1]、[2] 格式标注来源，不得编造未提供的信息。", question, contextBlock, onDelta)
+}
+
+func (c *ChatService) streamLLMWithSystem(ctx context.Context, systemPrompt, question, contextBlock string, onDelta func(string)) error {
 	payload := map[string]any{
-		"model": c.llmModel,
+		"model":  c.llmModel,
 		"stream": true,
 		"messages": []map[string]string{
-			{"role": "system", "content": "你是 XINGYU 知识库问答助手。严格仅基于提供的带编号证据回答问题，使用 [1]、[2] 格式标注来源，不得编造未提供的信息。"},
+			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": fmt.Sprintf("参考证据：\n%s\n\n问题：%s", contextBlock, question)},
 		},
 		"temperature": 0.2,

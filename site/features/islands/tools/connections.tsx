@@ -289,7 +289,7 @@ function ComponentsCatalog({ demo, locale: { t } }: StudioProps) {
     });
   }
 
-  return <div className="st-stack">
+  return <div className="xt-bento">
     <section className="st-panel st-stack">
       <div className="xt-between">
         <h2 className="st-title">{t("自定义组件注册表", "Custom component registry")}</h2>
@@ -343,10 +343,12 @@ export function Connections(props: StudioProps) {
     catalog: t("文档组件", "Components"),
     ...(admin ? { oauth: "OAuth", log: t("活动", "Activity"), model: t("问答配置", "Model settings") } : {}),
   };
-  return <div className="st-stack">
-    <section className="st-panel st-stack xt-endpoint">
-      <h2 className="st-title"><Icon name="link" size={22} />{t("连接你的 AI 助手", "Connect your AI assistant")}</h2>
-      <p className="st-muted">{t("在支持 MCP 的客户端添加 HTTP 服务，粘贴地址。选择 OAuth 登录或用个人令牌连接。", "Add an HTTP server in your MCP client. Paste this URL and sign in via OAuth or a personal token.")}</p>
+  return <div className="st-stack xt-conn-root">
+    <section className="st-panel xt-endpoint">
+      <div className="xt-endpoint-copy">
+        <h2 className="st-title"><Icon name="link" size={20} />{t("连接你的 AI 助手", "Connect your AI assistant")}</h2>
+        <p className="st-muted">{t("在支持 MCP 的客户端添加 HTTP 服务，粘贴地址并选择 OAuth 或个人令牌授权。", "Add an HTTP server in your MCP client. Paste this URL and sign in via OAuth or a personal token.")}</p>
+      </div>
       <div className="xt-between"><code>{endpoint}</code><Copy value={endpoint} t={t} /></div>
     </section>
     <Tabs labels={labels} active={tab} select={select} />

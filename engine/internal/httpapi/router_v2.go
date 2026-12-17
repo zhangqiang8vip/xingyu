@@ -731,13 +731,14 @@ func (r *Router) registerExtendedRoutes() {
 				return
 			}
 			var in struct {
-				Question string `json:"question"`
+				Question string          `json:"question"`
+				Context  *rag.AskContext `json:"context,omitempty"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			if err := json.NewDecoder(io.LimitReader(req.Body, 256<<10)).Decode(&in); err != nil {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 				return
 			}
-			msg, err := r.svc.Chat.Ask(req.Context(), pc, id, in.Question)
+			msg, err := r.svc.Chat.AskWithContext(req.Context(), pc, id, in.Question, in.Context)
 			if err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return
@@ -751,9 +752,10 @@ func (r *Router) registerExtendedRoutes() {
 				return
 			}
 			var in struct {
-				Question string `json:"question"`
+				Question string          `json:"question"`
+				Context  *rag.AskContext `json:"context,omitempty"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			if err := json.NewDecoder(io.LimitReader(req.Body, 256<<10)).Decode(&in); err != nil {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 				return
 			}
@@ -766,7 +768,7 @@ func (r *Router) registerExtendedRoutes() {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("X-Accel-Buffering", "no")
 
-			msg, err := r.svc.Chat.AskStream(req.Context(), pc, id, in.Question,
+			msg, err := r.svc.Chat.AskStreamWithContext(req.Context(), pc, id, in.Question, in.Context,
 				func(cits []rag.ChatCitation) {
 					b, _ := json.Marshal(cits)
 					fmt.Fprintf(w, "event: citations\ndata: %s\n\n", string(b))
@@ -788,6 +790,67 @@ func (r *Router) registerExtendedRoutes() {
 			fmt.Fprintf(w, "event: done\ndata: %s\n\n", string(b))
 			flusher.Flush()
 		}))
+		r.mux.HandleFunc("POST /public/v1/sites/{handle}/ask", func(w http.ResponseWriter, req *http.Request) {
+			if !r.pubLimiter.Allow(req.RemoteAddr) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			if r.svc.Pub == nil {
+				domain.WriteError(w, "", domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "publication service unavailable", nil))
+				return
+			}
+			handle := strings.TrimSpace(req.PathValue("handle"))
+			var in struct {
+				Question      string `json:"question"`
+				FocusSlug     string `json:"focus_slug,omitempty"`
+				FocusTitle    string `json:"focus_title,omitempty"`
+				FocusContent  string `json:"focus_content,omitempty"`
+				SelectionText string `json:"selection_text,omitempty"`
+				FocusOnly     bool   `json:"focus_only,omitempty"`
+			}
+			if err := json.NewDecoder(io.LimitReader(req.Body, 128<<10)).Decode(&in); err != nil {
+				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+				return
+			}
+			site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), handle, 50)
+			if err != nil {
+				domain.WriteError(w, "", err)
+				return
+			}
+			docs := make([]rag.PublicAskDoc, 0, len(posts))
+			for _, p := range posts {
+				if p.Visibility != "public" || p.WithdrawnAt != nil {
+					continue
+				}
+				md := p.SnapshotMarkdown
+				if md == "" {
+					md = p.FallbackMarkdown
+				}
+				docs = append(docs, rag.PublicAskDoc{
+					DocumentID: p.SourceDocumentID,
+					Slug:       p.Slug,
+					Title:      p.Title,
+					Summary:    p.Summary,
+					Markdown:   md,
+				})
+			}
+			res, err := r.svc.Chat.AnswerPublicSite(
+				req.Context(),
+				site.Handle,
+				docs,
+				in.Question,
+				in.FocusSlug,
+				in.FocusTitle,
+				in.FocusContent,
+				in.SelectionText,
+				in.FocusOnly,
+			)
+			if err != nil {
+				domain.WriteError(w, "", err)
+				return
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+		})
 		r.mux.HandleFunc("GET /api/v1/analytics/search-misses", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			misses, err := r.svc.RAG.ListSearchMisses(req.Context(), pc, 20)
 			if err != nil {

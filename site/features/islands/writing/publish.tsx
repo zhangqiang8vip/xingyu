@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { IslandAvatar } from "../avatar";
 import { Icon } from "../icons";
+import { MiddleTruncate, WarmTooltip } from "../overflow-kit";
 import { studioUrl } from "../studio-kit";
 import { SelectMenu } from "../ui-kit";
 import type { Draft, Post, Site } from "./demo";
@@ -37,7 +38,7 @@ function PublishedList({ api, site }: { api: Writer; site: Site }) {
   if (!state.data) return <Pending state={state} t={t} />;
   const posts = state.data;
   const matches = posts.filter(post => [post.title, post.slug].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
-  return <section className="st-panel">
+  return <section className="st-panel wr-pub-panel">
     <div className="wr-between wr-wrap">
       <div className="wr-name"><h2>{t("公开文章", "Public posts")}</h2><small>{posts.length}</small></div>
       <label className="wr-search"><Icon name="search" size={17}/><input type="search" placeholder={t("搜索标题或地址", "Search posts")}
@@ -49,8 +50,12 @@ function PublishedList({ api, site }: { api: Writer; site: Site }) {
     <div className="wr-pub-list">{matches.map(post => <article key={post.logical_publication_id} className="wr-pub-card">
       <div className="wr-pub-card-main">
         <div className="wr-doc-row-title">
-          <h3>{post.title}</h3>
-          <code className="wr-slug-pill">/{post.slug}</code>
+          <WarmTooltip label={post.title} onlyWhenTruncated>
+            <h3 className="ok-line-1">{post.title}</h3>
+          </WarmTooltip>
+          <code className="wr-slug-pill" style={{ maxWidth: 240, overflow: "hidden" }}>
+            <MiddleTruncate text={"/" + post.slug} tailChars={12} />
+          </code>
         </div>
         {post.summary && <p className="wr-pub-summary">{post.summary}</p>}
         <small>{t("发布于", "Published")} · {formatTime(post.published_at, api)}</small>
@@ -85,7 +90,7 @@ export function Publishing({ api, siteId }: { api: Writer; siteId: string }) {
   if (!state.data) return <Pending state={state} t={t} />;
   const site = state.data.find(s => s.id === selected) ?? state.data[0];
   if (!site) return <div className="st-panel wr-empty">{t("没有可用的发布站点，请联系管理员。", "No active blogs. Contact your administrator.")}</div>;
-  return <div className="st-stack">
+  return <div className="st-stack wr-pub-root">
     <header className="st-panel wr-space-hero">
       <div className="wr-space-hero-main">
         <IslandAvatar seed={site.handle} size={50} />

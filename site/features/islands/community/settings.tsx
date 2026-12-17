@@ -42,7 +42,7 @@ function Account(props: SectionProps) {
   const sites = useResource<{ sites: Site[] | null }>(props, "/api/v1/sites", {
     sites: [{ id: "linyu", title: t("海边手记", "Coastal diary"), handle: "linyu", subtitle: t("风、潮汐与日常生活", "Wind, tides and everyday life"), status: "active" }],
   });
-  return <>
+  return <div className="cm-bento">
     <section className="st-panel cm-profile">
       <div className="cm-person">
         <IslandAvatar seed={avatarSeed} size={76} />
@@ -94,7 +94,7 @@ function Account(props: SectionProps) {
       </div>)}
       {sites.data && !sites.data.sites?.length && <p className="cm-empty">{t("还没有绑定的博客。", "No blogs are connected yet.")}</p>}
     </section>
-  </>;
+  </div>;
 }
 
 function Categories(props: SectionProps) {
@@ -217,7 +217,7 @@ function PageEditor({ slug, original, saveDemo, locale, demo, user, dirtyRef }: 
     </div> : <fieldset className="st-stack" disabled={action.busy}>
       <Label title={t("页面标题", "Page title")}><input className="st-field" required value={draft.title} onChange={event => setChanges({ ...draft, title: event.target.value })} /></Label>
       <Label title={t("副标题", "Subtitle")}><input className="st-field" value={draft.subtitle} onChange={event => setChanges({ ...draft, subtitle: event.target.value })} /></Label>
-      <Label title={t("正文 · Markdown", "Body · Markdown")}><textarea className="st-field" rows={9} value={draft.content_markdown} onChange={event => setChanges({ ...draft, content_markdown: event.target.value })} /></Label>
+      <Label title={t("正文 · Markdown", "Body · Markdown")}><textarea className="st-field" rows={6} value={draft.content_markdown} onChange={event => setChanges({ ...draft, content_markdown: event.target.value })} /></Label>
     </fieldset>}
     {editable && <div className="cm-actions">
       <button type="button" className="st-btn" onClick={() => setPreview(!preview)}>{preview ? t("继续编辑", "Edit") : t("预览", "Preview")}</button>

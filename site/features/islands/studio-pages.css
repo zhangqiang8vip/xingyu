@@ -82,10 +82,10 @@
 html[data-theme="dark"] .st-comment-pill[data-tone="ok"] { color: #6ee7b7; }
 html[data-theme="dark"] .st-comment-pill[data-tone="warn"] { color: #fcd34d; }
 
-.st-template-grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); }
+.st-template-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); }
 .st-template-grid button {
   text-align: left;
-  padding: 0 0 19px;
+  padding: 0 0 15px;
   overflow: hidden;
   transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
 }
@@ -95,10 +95,93 @@ html[data-theme="dark"] .st-comment-pill[data-tone="warn"] { color: #fcd34d; }
   transform: translateY(-2px);
   box-shadow: var(--panel-shadow);
 }
-.st-template-grid img { width: 100%; aspect-ratio: 1.94; object-fit: cover; }
-.st-template-grid strong { margin: 16px 20px 5px; display: flex; align-items: center; justify-content: space-between; font-size: 16.5px; font-weight: 650; }
-.st-template-grid span { margin-inline: 20px; display: block; line-height: 1.55; }
-.st-template-preview { background: var(--wash); border: 1px solid var(--rule); color: var(--body); padding: 20px; border-radius: 14px; white-space: pre-wrap; font-size: 14px; line-height: 1.75; }
+.st-template-grid img { width: 100%; aspect-ratio: 2.35; object-fit: cover; }
+.st-template-grid strong { margin: 13px 18px 4px; display: flex; align-items: center; justify-content: space-between; font-size: 15.5px; font-weight: 650; }
+.st-template-grid span { margin-inline: 18px; display: block; line-height: 1.5; font-size: 13px; }
+.st-template-preview { background: var(--wash); border: 1px solid var(--rule); color: var(--body); padding: 16px 18px; border-radius: 14px; white-space: pre-wrap; font-size: 13.5px; line-height: 1.7; max-height: 36dvh; overflow-y: auto; }
+
+/* Knowledge Health Single-Screen Bento Grid & Cards */
+.rm-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.rm-metric {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: 0 1px 2px rgba(16, 41, 69, .03);
+}
+.rm-metric small {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--faint);
+}
+.rm-metric strong {
+  font-size: 26px;
+  font-weight: 740;
+  line-height: 1.2;
+  letter-spacing: -.03em;
+  color: var(--tone);
+  font-variant-numeric: tabular-nums;
+}
+.rm-metric span {
+  font-size: 12px;
+  color: var(--faint);
+}
+.rm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.rm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 15px;
+  border-radius: 13px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--wash) 42%, var(--paper));
+}
+.rm-card-warn {
+  border-color: color-mix(in srgb, #ec9926 32%, var(--rule));
+  background: color-mix(in srgb, #ec9926 7%, var(--paper));
+}
+.rm-code {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  color: var(--body);
+}
+.rm-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--wash);
+  color: var(--faint);
+}
+.rm-tag-sea {
+  background: var(--hint);
+  color: var(--sea);
+}
+
+@media (max-width: 920px) {
+  .rm-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rm-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (max-width: 620px) {
   .st-form-line input.st-field { flex: 1 0 100%; }

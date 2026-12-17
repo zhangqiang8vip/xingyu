@@ -32,6 +32,7 @@ const strokes = {
   bookmark: "M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4.5L5 21Z",
   layers: "m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5",
   stars: "M9.5 4C8 10 8 11 2 13c6 1.5 6.5 2 7.5 8 1.5-6 2-6.5 8-8-6-2-6.5-3-8-9ZM19 2v6m-3-3h6m-2 12v4m-2-2h4",
+  trash: "M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v6m4-6v6",
 };
 
 export type SymbolName = keyof typeof strokes;

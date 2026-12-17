@@ -1,0 +1,1238 @@
+.ga-root {
+  --ga-bg: rgba(255, 255, 255, 0.96);
+  --ga-surface: #f6f9fd;
+  --ga-surface-hover: #edf3fb;
+  --ga-tone: #122236;
+  --ga-body: #3c4f65;
+  --ga-faint: #6b7b8f;
+  --ga-rule: rgba(18, 34, 54, 0.11);
+  --ga-rule-strong: rgba(18, 34, 54, 0.18);
+  --ga-accent: #1168dc;
+  --ga-accent-soft: rgba(17, 104, 220, 0.1);
+  --ga-emerald: #0d9488;
+  --ga-emerald-soft: rgba(13, 148, 136, 0.12);
+  --ga-indigo: #6366f1;
+  --ga-indigo-soft: rgba(99, 102, 241, 0.12);
+  --ga-shadow: 0 22px 54px -12px rgba(15, 31, 53, 0.22), 0 4px 16px rgba(15, 31, 53, 0.08);
+  --ga-orb-shadow: 0 10px 28px rgba(17, 104, 220, 0.26), 0 2px 8px rgba(15, 31, 53, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--ga-tone);
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+html[data-theme="dark"] .ga-root {
+  --ga-bg: rgba(11, 24, 43, 0.95);
+  --ga-surface: #11233b;
+  --ga-surface-hover: #172e4c;
+  --ga-tone: #f1f6fd;
+  --ga-body: #c4d2e3;
+  --ga-faint: #8fa3bd;
+  --ga-rule: rgba(148, 179, 214, 0.16);
+  --ga-rule-strong: rgba(148, 179, 214, 0.26);
+  --ga-accent: #5ca8ff;
+  --ga-accent-soft: rgba(92, 168, 255, 0.15);
+  --ga-emerald: #2dd4bf;
+  --ga-emerald-soft: rgba(45, 212, 191, 0.16);
+  --ga-indigo: #a5b4fc;
+  --ga-indigo-soft: rgba(165, 180, 252, 0.16);
+  --ga-shadow: 0 26px 64px -10px rgba(0, 0, 0, 0.62), 0 4px 18px rgba(0, 0, 0, 0.36);
+  --ga-orb-shadow: 0 12px 30px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(92, 168, 255, 0.24);
+}
+
+.ga-root *,
+.ga-root *::before,
+.ga-root *::after {
+  box-sizing: border-box;
+}
+
+/* ============================================================
+   1. 可拖拽 · 可贴边半隐灵动悬浮球 (Floating Orb)
+   ============================================================ */
+.ga-orb-wrap {
+  position: fixed;
+  z-index: 2147483000;
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.ga-orb-wrap.is-dragging {
+  transition: none !important;
+  cursor: grabbing;
+}
+
+.ga-orb-wrap.is-docked.is-right {
+  transform: translateX(calc(100% - 20px));
+  opacity: 0.78;
+}
+
+.ga-orb-wrap.is-docked.is-left {
+  transform: translateX(calc(-100% + 20px));
+  opacity: 0.78;
+}
+
+.ga-orb-wrap.is-docked:hover,
+.ga-orb-wrap.is-docked:focus-within {
+  transform: translateX(0);
+  opacity: 1;
+}
+
+.ga-orb-hint {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-50%) scale(0.97);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  background: var(--ga-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--ga-rule-strong);
+  box-shadow: 0 8px 24px rgba(15, 31, 53, 0.14);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ga-tone);
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ga-orb-wrap.is-left .ga-orb-hint {
+  right: auto;
+  left: calc(100% + 10px);
+}
+
+.ga-orb-hint kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ga-faint);
+  background: var(--ga-surface);
+  border: 1px solid var(--ga-rule);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.ga-orb-wrap:hover .ga-orb-hint,
+.ga-orb-wrap:focus-within .ga-orb-hint {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+.ga-orb-wrap.is-dragging .ga-orb-hint {
+  opacity: 0 !important;
+}
+
+.ga-orb-cluster {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ga-orb-btn {
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: linear-gradient(135deg, #1368dc 0%, #0e4fb3 55%, #0d9488 100%);
+  color: #ffffff;
+  box-shadow: var(--ga-orb-shadow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  padding: 0;
+  position: relative;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+}
+
+.ga-orb-btn:hover {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.ga-orb-btn:active {
+  cursor: grabbing;
+  transform: scale(0.97);
+}
+
+.ga-orb-btn:focus-visible {
+  outline: 3px solid var(--ga-accent);
+  outline-offset: 3px;
+}
+
+.ga-orb-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #2dd4bf;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px rgba(13, 148, 136, 0.3);
+}
+
+html[data-theme="dark"] .ga-orb-dot {
+  border-color: #0b182b;
+}
+
+.ga-orb-dock-toggle {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--ga-rule-strong);
+  background: var(--ga-bg);
+  color: var(--ga-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.15s ease, transform 0.15s ease, color 0.15s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+
+.ga-orb-wrap.is-left .ga-orb-dock-toggle {
+  right: auto;
+  left: -6px;
+}
+
+.ga-orb-cluster:hover .ga-orb-dock-toggle,
+.ga-orb-dock-toggle:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.ga-orb-dock-toggle:hover {
+  color: var(--ga-tone);
+  background: var(--ga-surface-hover);
+}
+
+/* ============================================================
+   2. 划词即问微胶囊 (Selection Quick-Ask Pill)
+   ============================================================ */
+.ga-selection-pill {
+  position: fixed;
+  z-index: 2147483001;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--ga-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--ga-rule-strong);
+  box-shadow: 0 10px 30px rgba(15, 31, 53, 0.2), 0 2px 6px rgba(15, 31, 53, 0.08);
+  animation: ga-pop-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ga-selection-pill button {
+  border: 0;
+  background: transparent;
+  color: var(--ga-tone);
+  font-size: 12px;
+  font-weight: 560;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.ga-selection-pill button.is-primary {
+  background: var(--ga-accent-soft);
+  color: var(--ga-accent);
+  font-weight: 640;
+}
+
+.ga-selection-pill button:hover {
+  background: var(--ga-surface-hover);
+}
+
+.ga-selection-pill button.is-primary:hover {
+  background: var(--ga-accent);
+  color: #ffffff;
+}
+
+.ga-selection-sep {
+  width: 1px;
+  height: 13px;
+  background: var(--ga-rule);
+}
+
+/* ============================================================
+   3. 右下非模态随身问答浮窗 (Non-Modal Floating Copilot Card)
+   ============================================================ */
+.ga-panel {
+  position: fixed;
+  z-index: 2147483002;
+  width: min(410px, calc(100vw - 24px));
+  height: min(560px, calc(100dvh - 40px));
+  display: flex;
+  flex-direction: column;
+  background: var(--ga-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--ga-rule-strong);
+  border-radius: 18px;
+  box-shadow: var(--ga-shadow);
+  overflow: hidden;
+  animation: ga-pop-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ga-panel.is-wide {
+  width: min(520px, calc(100vw - 24px));
+  height: min(640px, calc(100dvh - 36px));
+}
+
+@keyframes ga-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ga-head {
+  padding: 10px 12px 9px;
+  border-bottom: 1px solid var(--ga-rule);
+  background: var(--ga-surface);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.ga-head:active {
+  cursor: grabbing;
+}
+
+.ga-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ga-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ga-brand-glyph {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #1368dc, #0d9488);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ga-brand-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ga-brand-title strong {
+  font-size: 13.5px;
+  font-weight: 680;
+  color: var(--ga-tone);
+  white-space: nowrap;
+}
+
+.ga-brand-title kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ga-faint);
+  background: var(--ga-bg);
+  border: 1px solid var(--ga-rule);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.ga-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.ga-icon-btn {
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ga-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.ga-icon-btn:hover {
+  background: var(--ga-surface-hover);
+  color: var(--ga-tone);
+}
+
+/* 实时焦点感知与级联切换条 */
+.ga-scope-bar {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ga-focus-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--ga-bg);
+  border: 1px solid var(--ga-rule);
+}
+
+.ga-focus-badge svg {
+  color: var(--ga-emerald);
+  flex-shrink: 0;
+}
+
+.ga-focus-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ga-focus-copy strong {
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--ga-tone);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.ga-focus-copy small {
+  font-size: 10.5px;
+  color: var(--ga-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.ga-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ga-bg);
+  border: 1px solid var(--ga-rule);
+  flex-shrink: 0;
+}
+
+.ga-mode-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--ga-faint);
+  font-size: 11px;
+  font-weight: 580;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.ga-mode-switch button[aria-pressed="true"] {
+  background: var(--ga-accent-soft);
+  color: var(--ga-accent);
+  font-weight: 660;
+}
+
+/* 消息流单滚动区 */
+.ga-stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ga-welcome {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ga-welcome-card {
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--ga-surface);
+  border: 1px solid var(--ga-rule);
+}
+
+.ga-welcome-card strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ga-tone);
+  margin-bottom: 4px;
+}
+
+.ga-welcome-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ga-faint);
+  line-height: 1.5;
+}
+
+.ga-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ga-chip {
+  text-align: left;
+  border: 1px solid var(--ga-rule);
+  background: var(--ga-bg);
+  color: var(--ga-body);
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.ga-chip:hover {
+  border-color: var(--ga-accent);
+  background: var(--ga-surface);
+  color: var(--ga-tone);
+}
+
+.ga-chip svg {
+  color: var(--ga-faint);
+  flex-shrink: 0;
+}
+
+.ga-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ga-msg.is-user {
+  align-items: flex-end;
+}
+
+.ga-msg-bubble {
+  max-width: 92%;
+  border-radius: 13px;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.58;
+  word-break: break-word;
+}
+
+.ga-msg.is-user .ga-msg-bubble {
+  background: var(--ga-accent);
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+}
+
+.ga-msg.is-assistant .ga-msg-bubble {
+  max-width: 100%;
+  background: var(--ga-surface);
+  border: 1px solid var(--ga-rule);
+  color: var(--ga-tone);
+  border-bottom-left-radius: 4px;
+}
+
+.ga-user-quote {
+  font-size: 11px;
+  opacity: 0.88;
+  border-left: 2px solid rgba(255, 255, 255, 0.65);
+  padding-left: 7px;
+  margin-bottom: 5px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ga-rich p {
+  margin: 0 0 6px;
+}
+
+.ga-rich p:last-child,
+.ga-rich ul:last-child {
+  margin-bottom: 0;
+}
+
+.ga-rich ul {
+  margin: 4px 0 8px;
+  padding-left: 17px;
+}
+
+.ga-rich li {
+  margin-bottom: 4px;
+}
+
+.ga-rich code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: var(--ga-bg);
+  border: 1px solid var(--ga-rule);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.ga-inline-em {
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ga-faint);
+}
+
+.ga-cite-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 680;
+  background: var(--ga-accent-soft);
+  color: var(--ga-accent);
+  vertical-align: baseline;
+}
+
+/* 层级化溯源引用卡 */
+.ga-citations {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.ga-cit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--ga-rule);
+  background: var(--ga-bg);
+  text-decoration: none;
+  color: inherit;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+a.ga-cit-card:hover,
+button.ga-cit-card:hover {
+  border-color: var(--ga-accent);
+  background: var(--ga-surface);
+  cursor: pointer;
+}
+
+.ga-cit-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ga-tier-pill {
+  font-size: 10.5px;
+  font-weight: 660;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ga-tier-pill[data-tier="selection"],
+.ga-tier-pill[data-tier="current"] {
+  background: var(--ga-emerald-soft);
+  color: var(--ga-emerald);
+}
+
+.ga-tier-pill[data-tier="space"],
+.ga-tier-pill[data-tier="blog"] {
+  background: var(--ga-accent-soft);
+  color: var(--ga-accent);
+}
+
+.ga-tier-pill[data-tier="global"] {
+  background: var(--ga-indigo-soft);
+  color: var(--ga-indigo);
+}
+
+.ga-cit-title {
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--ga-tone);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ga-cit-snippet {
+  font-size: 11px;
+  color: var(--ga-faint);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+.ga-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ga-faint);
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--ga-surface);
+  border: 1px solid var(--ga-rule);
+  align-self: flex-start;
+}
+
+.ga-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ga-emerald);
+  animation: ga-blink 1.1s infinite ease-in-out;
+}
+
+@keyframes ga-blink {
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+/* 底部输入与划选引用固定栏 */
+.ga-foot {
+  border-top: 1px solid var(--ga-rule);
+  padding: 9px 10px 10px;
+  background: var(--ga-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ga-pinned-selection {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--ga-emerald-soft);
+  border: 1px solid rgba(13, 148, 136, 0.25);
+  font-size: 11.5px;
+}
+
+.ga-pinned-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.ga-pinned-copy strong {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 680;
+  color: var(--ga-emerald);
+}
+
+.ga-pinned-copy p {
+  margin: 1px 0 0;
+  color: var(--ga-tone);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.ga-composer-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  background: var(--ga-bg);
+  border: 1px solid var(--ga-rule-strong);
+  border-radius: 12px;
+  padding: 6px 7px 6px 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ga-composer-box:focus-within {
+  border-color: var(--ga-accent);
+  box-shadow: 0 0 0 3px var(--ga-accent-soft);
+}
+
+.ga-composer-box textarea {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ga-tone);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: none;
+  max-height: 96px;
+  min-height: 22px;
+  padding: 2px 0;
+}
+
+.ga-composer-box textarea::placeholder {
+  color: var(--ga-faint);
+}
+
+.ga-send-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--ga-accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.ga-send-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ga-send-btn:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+@media (max-width: 960px) {
+  .ga-orb-wrap {
+    width: 40px;
+    height: 40px;
+  }
+  .ga-orb-btn {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ga-orb-hint {
+    display: none;
+  }
+  .ga-panel,
+  .ga-panel.is-wide {
+    left: 10px !important;
+    right: 10px !important;
+    bottom: 12px !important;
+    top: auto !important;
+    width: auto !important;
+    height: min(72dvh, 520px);
+  }
+}
+
+/* ============================================================
+   4. 客户端本机直连 BYOK 配置抽屉与全功能 Agent 工具步骤卡
+   ============================================================ */
+.ga-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ga-rule);
+  background: var(--ga-bg);
+  color: var(--ga-faint);
+  font-size: 10.5px;
+  font-weight: 620;
+  cursor: pointer;
+  max-width: 148px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ga-conn-pill:hover {
+  border-color: var(--ga-accent);
+  color: var(--ga-tone);
+}
+
+.ga-conn-pill.is-live {
+  background: var(--ga-emerald-soft);
+  border-color: rgba(13, 148, 136, 0.28);
+  color: var(--ga-emerald);
+}
+
+.ga-conn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.ga-agent-bar {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--ga-rule);
+  font-size: 11px;
+  color: var(--ga-faint);
+}
+
+.ga-settings-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ga-settings-note {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--ga-emerald-soft);
+  border: 1px solid rgba(13, 148, 136, 0.24);
+  font-size: 11px;
+  color: var(--ga-tone);
+  line-height: 1.42;
+}
+
+.ga-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ga-field-group label {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--ga-body);
+}
+
+.ga-input {
+  width: 100%;
+  border: 1px solid var(--ga-rule-strong);
+  background: var(--ga-bg);
+  color: var(--ga-tone);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  outline: none;
+}
+
+.ga-input:focus {
+  border-color: var(--ga-accent);
+  box-shadow: 0 0 0 3px var(--ga-accent-soft);
+}
+
+.ga-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ga-preset-chip {
+  border: 1px solid var(--ga-rule);
+  background: var(--ga-bg);
+  color: var(--ga-body);
+  font-size: 11px;
+  font-weight: 580;
+  padding: 3px 6.5px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ga-preset-chip:hover,
+.ga-preset-chip.is-active {
+  border-color: var(--ga-accent);
+  background: var(--ga-accent-soft);
+  color: var(--ga-accent);
+}
+
+.ga-settings-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--ga-bg);
+  padding-top: 6px;
+  border-top: 1px solid var(--ga-rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.ga-btn {
+  border: 1px solid var(--ga-rule-strong);
+  background: var(--ga-bg);
+  color: var(--ga-tone);
+  font-size: 12px;
+  font-weight: 620;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ga-btn:hover {
+  background: var(--ga-surface-hover);
+}
+
+.ga-btn.is-primary {
+  background: var(--ga-accent);
+  border-color: var(--ga-accent);
+  color: #ffffff;
+}
+
+.ga-btn.is-primary:hover {
+  opacity: 0.94;
+}
+
+.ga-btn.is-emerald {
+  background: var(--ga-emerald);
+  border-color: var(--ga-emerald);
+  color: #ffffff;
+}
+
+.ga-test-feedback {
+  font-size: 11.5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  line-height: 1.45;
+}
+
+.ga-test-feedback.is-ok {
+  background: var(--ga-emerald-soft);
+  color: var(--ga-emerald);
+}
+
+.ga-test-feedback.is-err {
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+}
+
+html[data-theme="dark"] .ga-test-feedback.is-err {
+  color: #fca5a5;
+}
+
+/* ReAct 工具执行流与内联预览确认卡 */
+.ga-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.ga-step-card {
+  border: 1px solid var(--ga-rule);
+  background: var(--ga-bg);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ga-step-card[data-status="awaiting_confirm"] {
+  border-color: var(--ga-accent);
+  box-shadow: 0 0 0 2px var(--ga-accent-soft);
+}
+
+.ga-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ga-step-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ga-step-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ga-faint);
+}
+
+.ga-step-card[data-status="running"] .ga-step-dot {
+  background: var(--ga-accent);
+  animation: ga-blink 1s infinite;
+}
+
+.ga-step-card[data-status="done"] .ga-step-dot {
+  background: var(--ga-emerald);
+}
+
+.ga-step-card[data-status="awaiting_confirm"] .ga-step-dot {
+  background: #d97706;
+}
+
+.ga-step-card[data-status="error"] .ga-step-dot {
+  background: #dc2626;
+}
+
+.ga-step-title {
+  color: var(--ga-tone);
+  font-weight: 590;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ga-step-mini-btn {
+  border: 1px solid var(--ga-rule-strong);
+  background: var(--ga-surface);
+  color: var(--ga-tone);
+  font-size: 10.5px;
+  font-weight: 620;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.ga-step-mini-btn:hover {
+  border-color: var(--ga-accent);
+  color: var(--ga-accent);
+}
+
+.ga-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--ga-rule);
+}
+
+.ga-confirm-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.ga-confirm-meta strong {
+  color: var(--ga-tone);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ga-confirm-meta span {
+  color: var(--ga-faint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.ga-confirm-diff {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--ga-surface);
+  border: 1px solid var(--ga-rule);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ga-body);
+  max-height: 116px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ga-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+

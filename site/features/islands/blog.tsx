@@ -5,8 +5,10 @@ import { formatLongDate, formatPublicationYear, isEditableTarget } from "@/app/c
 import { Header, Footer, Portrait, useLanguage, type Locale } from "./chrome";
 import { IslandAvatar } from "./avatar";
 import { Icon } from "./icons";
+import { OverflowTags, WarmTooltip } from "./overflow-kit";
 import { blogUrl, publicPath, type BlogResult, type Language, type Entry, type Publication } from "./publication";
 import { ArticleReader, CopyLink } from "./reader";
+import { useRegisterAskContext } from "./global-ask/context-bus";
 import "./blog.css";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -54,21 +56,45 @@ function Identity({ blog, locale }: { blog: Publication; locale: Locale }) {
 
 const englishDate = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", dateStyle: "medium" });
 
-function EntryCard({ entry, locale, saved, toggle, compact }: {
-  entry: Entry; locale: Locale; saved: boolean; toggle: () => void; compact: boolean;
+function entryTone(slug: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 4;
+}
+
+function EntryCard({ entry, locale, saved, toggle, compact, grid }: {
+  entry: Entry; locale: Locale; saved: boolean; toggle: () => void; compact: boolean; grid?: boolean;
 }) {
   const { lang, t } = locale;
   const label = saved ? t("取消收藏", "Remove bookmark") : t("收藏文章", "Bookmark post");
   return <article className="is-entry">
     <a href={"#read/" + encodeURIComponent(entry.slug)} data-route-transition="none">
       {!compact && entry.image && <div className="is-thumb"><img loading="lazy" src={entry.image} alt="" /></div>}
+      {!compact && !entry.image && grid && (
+        <div className="is-thumb is-editorial-plate" data-tone={entryTone(entry.slug)} aria-hidden="true">
+          <svg className="is-plate-svg" viewBox="0 0 320 160" fill="none">
+            <circle cx="268" cy="36" r="68" stroke="currentColor" strokeWidth="1" strokeDasharray="4 5" />
+            <circle cx="268" cy="36" r="108" stroke="currentColor" strokeWidth="1" opacity="0.5" />
+            <path d="M24 128H296M24 36H140" stroke="currentColor" strokeWidth="1" opacity="0.35" />
+          </svg>
+          <span className="is-plate-badge">
+            {entry.tags[0] ? `#${entry.tags[0]}` : t("文稿手记", "Essay")}
+          </span>
+          <strong className="is-plate-quote">{entry.title}</strong>
+        </div>
+      )}
       <div className="is-entry-text">
-        <h3>{entry.title}</h3>
+        <WarmTooltip label={entry.title} onlyWhenTruncated>
+          <h3>{entry.title}</h3>
+        </WarmTooltip>
         {!compact && <p>{entry.summary}</p>}
         <div className="is-meta">
-          <time dateTime={entry.date}>{lang === "zh" ? formatLongDate(entry.date) : englishDate.format(new Date(entry.date))}</time>
-          {!compact && <><i /><span><Icon name="clock" size={14} />{entry.minutes}{t(" 分钟阅读", " min read")}</span>
-            {entry.tags.slice(0, 2).map(tag => <span className="is-tag" key={tag}>#{tag}</span>)}</>}
+          <time className="ok-tabular" dateTime={entry.date}>{lang === "zh" ? formatLongDate(entry.date) : englishDate.format(new Date(entry.date))}</time>
+          {!compact && <><i /><span className="ok-tabular"><Icon name="clock" size={14} />{entry.minutes}{t(" 分钟阅读", " min read")}</span>
+            <OverflowTags tags={entry.tags} maxVisible={2} lang={lang} tagClassName="is-tag" /></>}
         </div>
       </div>
     </a>
@@ -221,7 +247,7 @@ function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
         const year = formatPublicationYear(entry.date);
         return <div key={entry.slug}>
           {compact && (!index || year !== formatPublicationYear(entries[index - 1].date)) && <h2>{year}</h2>}
-          <EntryCard entry={entry} locale={locale} compact={compact} saved={saved.includes(entry.slug)} toggle={() => toggle(entry.slug)} />
+          <EntryCard entry={entry} locale={locale} compact={compact} grid={!compact && view === "grid"} saved={saved.includes(entry.slug)} toggle={() => toggle(entry.slug)} />
         </div>;
       })}
     </div>
@@ -242,6 +268,31 @@ export default function Blog({ initialLanguage, result, primaryHandle }: {
   const locale = useLanguage(initialLanguage);
   const { t, lang } = locale;
   const blog = typeof result === "string" ? null : result;
+
+  useRegisterAskContext(
+    10,
+    blog
+      ? {
+          surface: "public_blog",
+          kind: "blog_home",
+          lang,
+          demo: blog.sample,
+          blogHandle: blog.handle,
+          blogTitle: blog.title,
+          blogSample: blog.sample,
+          blogPosts: blog.posts,
+          title: `${blog.title} (@${blog.handle})`,
+          content: [
+            `# ${blog.title} (@${blog.handle})`,
+            blog.subtitle || "",
+            "## 已公开文章目录",
+            ...blog.posts.slice(0, 20).map(p => `- 《${p.title}》：${p.summary || ""}`),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        }
+      : null,
+  );
   return <div id="top" className="is-shell is-blog" lang={lang}>
     <Header locale={locale}>{blog?.sample
       ? <a href="/studio?demo=1" data-route-transition="none">{t("回到工作台","Back to studio")}</a>

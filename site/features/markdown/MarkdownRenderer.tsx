@@ -10,8 +10,9 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { visit } from "unist-util-visit";
 import MarkdownMermaid from "./MarkdownMermaid";
-import MarkdownCodeCopyButton from "./MarkdownCodeCopyButton";
+import MarkdownCollapsibleCode from "./MarkdownCollapsibleCode";
 import MarkdownKatexStyles from "./MarkdownKatexStyles";
+import "../islands/overflow-kit.css";
 import XingyuBlockView from "../document-blocks/XingyuBlockView";
 import { parseXingyuBlock } from "../document-blocks/schema";
 import XingyuDocumentView from "../document-blocks/XingyuDocumentView";
@@ -154,7 +155,18 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
           if (document.ok) return <XingyuDocumentView source={source} />;
           // Malformed/unknown documents remain visible as ordinary fenced code.
         }
-        return <div className="md-code-block"><span className="md-code-language">{languageLabel(language)}</span><pre {...props}>{preChildren}</pre><MarkdownCodeCopyButton value={source} /></div>;
+        return (
+          <MarkdownCollapsibleCode languageLabel={languageLabel(language)} source={source}>
+            <pre {...props}>{preChildren}</pre>
+          </MarkdownCollapsibleCode>
+        );
+      },
+      table({ children: tableChildren, ...props }) {
+        return (
+          <div className="md-table-sandbox">
+            <table {...props}>{tableChildren}</table>
+          </div>
+        );
       },
       code({ className, children: codeChildren, ...props }) {
         const language = /language-(\S+)/.exec(className || "")?.[1];

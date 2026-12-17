@@ -3,7 +3,7 @@
 .st-page[data-view="rooms"] {
   --st-max: 1920px;
   --edge: 14px;
-  height: calc(100dvh - 74px);
+  height: calc(100dvh - var(--st-top-h, 58px));
   padding: 10px 14px 12px;
   overflow: hidden;
 }
@@ -393,7 +393,6 @@ html[data-theme="dark"] .rm-svg-mono {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -712,7 +711,6 @@ html[data-theme="dark"] .rm-jump-btn {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   padding: 16px 22px;
 }
 
@@ -1353,7 +1351,6 @@ html[data-theme="dark"] .rm-rec-tag {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   padding: 10px;
 }
 

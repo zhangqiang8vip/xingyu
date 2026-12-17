@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { request, type StudioProps } from "./studio-kit";
+import { ClampedProse, WarmTooltip } from "./overflow-kit";
 import { SelectMenu } from "./ui-kit";
 import { demoMessages, publicMessages, storeMessages } from "./discussion";
 import { writingApi, type Writer } from "./writing/api";
@@ -49,12 +50,14 @@ function Thread({ api, handle, slug }: { api:Writer; handle:string; slug:string 
         : item.status === "pending" ? t("待审核", "Pending") : t("已隐藏", "Hidden");
       return <article key={item.id} className="st-comment-card">
         <div className="st-comment-avatar" aria-hidden="true">{author.slice(0, 1).toUpperCase()}</div>
-        <div className="st-comment-body">
+        <div className="st-comment-body" style={{ minWidth: 0 }}>
           <div className="st-comment-head">
-            <strong>{author}</strong>
+            <WarmTooltip label={author} onlyWhenTruncated>
+              <strong className="ok-line-1" style={{ maxWidth: 240 }}>{author}</strong>
+            </WarmTooltip>
             <span className="st-comment-pill" data-tone={statusTone}>{statusText}</span>
           </div>
-          <p>{item.body_text}</p>
+          <ClampedProse text={item.body_text} lines={3} charThreshold={180} lang={api.lang} />
           {actions(item.id, item.status)}
         </div>
       </article>;
@@ -62,14 +65,32 @@ function Thread({ api, handle, slug }: { api:Writer; handle:string; slug:string 
   </>;
 }
 
-function SiteThreads({api,site}:{api:Writer;site:Site}) {
+function SiteThreads({
+  api,
+  site,
+  sites,
+  onSelectSite,
+}: {
+  api: Writer;
+  site: Site;
+  sites: Site[];
+  onSelectSite: (handle: string) => void;
+}) {
   const posts = useRead(useCallback(() => api.posts(site),[api,site]));
   const [slug,setSlug]=useState("");
   if (!posts.data) return <Pending state={posts} t={api.t}/>;
   const post = posts.data.find(p=>p.slug === slug) ?? posts.data[0];
   if (!post) return <p>{api.t("暂无公开文章。","No posts yet.")}</p>;
   return <>
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: 12, alignItems: "end" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 0.9fr) minmax(220px, 1.5fr) auto", gap: 12, alignItems: "end" }}>
+      <label>{api.t("站点","Blog")}
+        <SelectMenu
+          ariaLabel={api.t("站点","Blog")}
+          value={site.handle}
+          options={sites.map(s => ({ value: s.handle, label: s.title, badge: "@" + s.handle, icon: "globe" as const }))}
+          onChange={onSelectSite}
+        />
+      </label>
       <label>{api.t("文章","Post")}
         <SelectMenu
           ariaLabel={api.t("文章","Post")}
@@ -95,17 +116,8 @@ function Comments(props:StudioProps) {
     <section className="st-panel st-stack">
       <h2 className="st-title">{t("按文章管理留言","Comments by post")}</h2>
       {!sites.data && <Pending state={sites} t={t}/>}
-      {site ? <>
-        <label>{t("站点","Blog")}
-          <SelectMenu
-            ariaLabel={t("站点","Blog")}
-            value={site.handle}
-            options={(sites.data ?? []).map(s => ({ value: s.handle, label: s.title, badge: "@" + s.handle, icon: "globe" as const }))}
-            onChange={setHandle}
-          />
-        </label>
-        <SiteThreads key={site.id} api={api} site={site}/>
-      </> : sites.data && <p className="st-muted">{t("暂无可用站点。","No sites available.")}</p>}
+      {site ? <SiteThreads key={site.id} api={api} site={site} sites={sites.data ?? [site]} onSelectSite={setHandle}/>
+        : sites.data && <p className="st-muted">{t("暂无可用站点。","No sites available.")}</p>}
     </section>
   </div>;
 }

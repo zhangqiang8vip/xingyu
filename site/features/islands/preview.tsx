@@ -4,8 +4,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { estimateReadingMinutes } from "@/app/content-utils";
 import { Header, useLanguage } from "./chrome";
 import { Icon } from "./icons";
+import { MinimapOutline } from "./overflow-kit";
 import type { Language } from "./publication";
 import { CopyLink } from "./reader";
+import { useRegisterAskContext } from "./global-ask/context-bus";
 import { request } from "./studio-kit";
 import { extractOutline } from "./writing/blocks-catalog";
 import { useRead } from "./writing/common";
@@ -41,6 +43,21 @@ export default function Preview({ language }: { language: Language }) {
 
   const content = preview.data;
   const headings = useMemo(() => extractOutline(content?.content_markdown ?? ""), [content?.content_markdown]);
+  const isDemoPreview = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1";
+
+  useRegisterAskContext(
+    20,
+    content
+      ? {
+          surface: "preview",
+          kind: "preview_doc",
+          lang,
+          demo: isDemoPreview,
+          title: content.title,
+          content: content.summary ? `${content.summary}\n\n${content.content_markdown}` : content.content_markdown,
+        }
+      : null,
+  );
   const charCount = useMemo(
     () => Array.from((content?.content_markdown ?? "").replace(/\s/g, "")).length,
     [content?.content_markdown],
@@ -90,21 +107,14 @@ export default function Preview({ language }: { language: Language }) {
           </div>
 
           {headings.length > 0 && (
-            <aside className="rd-toc-card" aria-label={t("章节导读", "Contents")}>
-              <strong>{t("章节导读", "On this page")}</strong>
-              <nav>
-                {headings.map((h, idx) => (
-                  <button
-                    key={`${h.line}-${h.text}`}
-                    type="button"
-                    data-level={h.level}
-                    onClick={() => jumpToHeading(h.text, idx)}
-                  >
-                    {h.text}
-                  </button>
-                ))}
-              </nav>
-            </aside>
+            <MinimapOutline
+              headings={headings}
+              articleRef={bodyRef}
+              onJump={jumpToHeading}
+              defaultPinned={headings.length <= 18}
+              lang={lang}
+              ariaLabel={t("章节导读", "Contents")}
+            />
           )}
         </div>
       ) : preview.error || content === null ? (

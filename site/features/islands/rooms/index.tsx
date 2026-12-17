@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
+import { useRegisterAskContext } from "../global-ask/context-bus";
 import { studioUrl, type StudioProps } from "../studio-kit";
 import { AgentIcon } from "./agent-icons";
 import {
@@ -159,6 +160,49 @@ export default function Rooms(props: StudioProps) {
       ? stepCursor
       : Math.max(0, agentSteps.length - 1);
   const currentStepMsg = agentSteps[effectiveStepIdx];
+
+  const roomAskSummary = useMemo(() => {
+    const activeRoom = room || rooms[0] || "main";
+    const lines = [
+      `# 多端协作房间 #${activeRoom}`,
+      activeProfile
+        ? `当前聚焦智能体：@${activeProfile.agent}（状态：${activeProfile.state}，终端：${activeProfile.primaryNode || "local"}，摘要：${activeProfile.currentHeadline}）`
+        : "",
+    ].filter(Boolean);
+    if (currentStepMsg?.body) {
+      lines.push(`## 当前步骤详情\n${currentStepMsg.body}`);
+    }
+    if (data?.active_leases?.length) {
+      lines.push(
+        `## 活跃文件写锁\n` +
+          data.active_leases.map(l => `- ${l.resource_key}（持有者：@${l.holder_agent}${l.note ? ` · ${l.note}` : ""}）`).join("\n"),
+      );
+    }
+    const recentDecisions = (data?.messages ?? [])
+      .filter(m => m.kind === "decision" || (m.kind === "question" && m.status === "open"))
+      .slice(0, 4);
+    if (recentDecisions.length) {
+      lines.push(
+        `## 待确认方案与近期决策\n` +
+          recentDecisions.map(m => `- [@${m.from_agent}] ${m.body.slice(0, 260)}`).join("\n"),
+      );
+    }
+    return lines.join("\n\n");
+  }, [activeProfile, currentStepMsg?.body, data?.active_leases, data?.messages, room, rooms]);
+
+  useRegisterAskContext(20, {
+    surface: "studio",
+    kind: "collab_room",
+    lang,
+    demo,
+    roomId: room || rooms[0] || "main",
+    agentName: activeAgentName,
+    title: activeAgentName
+      ? `@${activeAgentName} · #${room || rooms[0] || "main"}`
+      : (zh ? "多端协作工作台" : "Collaboration Desk"),
+    content: roomAskSummary,
+    bottomOffset: 88,
+  });
 
   // Reset step cursor & free-prompt override when switching agents
   useEffect(() => {

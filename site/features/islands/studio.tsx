@@ -7,6 +7,7 @@ import { studioUrl, type StudioProps, type StudioUser } from "./studio-kit";
 import { Sidebar, Topbar, viewTitle } from "./studio-navigation";
 import { CommandPalette } from "./studio-command";
 import { StudioReader } from "./studio-reader";
+import { useRegisterAskContext } from "./global-ask/context-bus";
 import Home, { seedHomeDesk } from "./studio-home";
 import { seedRoomOverview } from "./rooms/api";
 import "./studio.css";
@@ -57,6 +58,15 @@ export default function Studio({ demo, language, view: initialView, account, ini
   const [readDocId, setReadDocId] = useState("");
   const mounted = useSyncExternalStore(subscribe, () => true, () => false);
   const title = viewTitle(view,locale);
+
+  useRegisterAskContext(5, {
+    surface: "studio",
+    kind: "studio_view",
+    lang: locale.lang,
+    demo,
+    title,
+    bottomOffset: view === "rooms" ? 88 : view === "editor" ? 52 : 24,
+  });
 
   useEffect(() => {
     setView(initialView);

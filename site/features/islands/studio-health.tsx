@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
+import { ClampedProse, MiddleTruncate, WarmTooltip } from "./overflow-kit";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
 import { SelectMenu } from "./ui-kit";
 import { Tabs, useAction } from "./tools/shared";
@@ -228,14 +229,23 @@ export default function Health(props: StudioProps) {
         </div>
         {!health?.drifted_docs?.length ? <p className="st-muted">{t("所有文档与代码库保持同步。", "All documents are aligned with code.")}</p> :
           health.drifted_docs.map(item => <div className="rm-card rm-card-warn" key={item.document_id}>
-            <div className="rm-between">
-              <strong>{item.title || docTitle(item.document_id)}</strong>
-              <a className="st-btn" href={studioUrl("editor", demo, { doc: item.document_id })} data-route-transition="none">
+            <div className="rm-between" style={{ gap: 10 }}>
+              <WarmTooltip label={item.title || docTitle(item.document_id)} onlyWhenTruncated>
+                <strong className="ok-line-1" style={{ flex: 1 }}>{item.title || docTitle(item.document_id)}</strong>
+              </WarmTooltip>
+              <a className="st-btn" style={{ flexShrink: 0 }} href={studioUrl("editor", demo, { doc: item.document_id })} data-route-transition="none">
                 <Icon name="pen" size={15} />{t("去更新", "Update")}
               </a>
             </div>
             <div className="rm-tags">
-              {item.changed_files.map(file => <span className="rm-code" key={file}>{file}</span>)}
+              {item.changed_files.slice(0, 6).map(file => (
+                <span className="rm-code" key={file} style={{ maxWidth: 280 }}>
+                  <MiddleTruncate text={file} tailChars={16} />
+                </span>
+              ))}
+              {item.changed_files.length > 6 && (
+                <span className="rm-code">+{item.changed_files.length - 6}</span>
+              )}
             </div>
           </div>)}
       </section>
@@ -244,11 +254,13 @@ export default function Health(props: StudioProps) {
         <h2 className="st-title">{t("待复核清单", "Stale verifications")}</h2>
         {!stale.length ? <p className="st-muted">{t("当前没有过期未复核的文档。", "No stale documents found.")}</p> :
           stale.map(item => <div className="rm-card" key={item.document_id}>
-            <div className="rm-between">
-              <strong>{item.title || docTitle(item.document_id)}</strong>
-              {item.verify_interval_days && <span className="rm-tag">{item.verify_interval_days}{t(" 天周期", "d cycle")}</span>}
+            <div className="rm-between" style={{ gap: 10 }}>
+              <WarmTooltip label={item.title || docTitle(item.document_id)} onlyWhenTruncated>
+                <strong className="ok-line-1" style={{ flex: 1 }}>{item.title || docTitle(item.document_id)}</strong>
+              </WarmTooltip>
+              {item.verify_interval_days && <span className="rm-tag" style={{ flexShrink: 0 }}>{item.verify_interval_days}{t(" 天周期", "d cycle")}</span>}
             </div>
-            {item.notes && <p className="st-muted">{item.notes}</p>}
+            {item.notes && <ClampedProse text={item.notes} lines={2} charThreshold={110} lang={lang} className="st-muted" />}
             <a className="st-btn" href={studioUrl("reviews", demo)} data-route-transition="none">{t("标记复核", "Verify now")}</a>
           </div>)}
       </section>

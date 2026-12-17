@@ -1,4 +1,4 @@
-.wr-root { min-width: 0; color: var(--tone); }
+.wr-root { min-width: 0; color: var(--tone); display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .wr-root :is(input, textarea, select) { color: var(--tone); }
 .wr-root button:disabled { cursor: not-allowed; opacity: .5; }
 .wr-between, .wr-actions, .wr-name, .wr-search, .wr-post, .wr-doc, .wr-doc > a, .wr-spaces button span, .wr-modes {
@@ -20,15 +20,14 @@
   align-items: start;
 }
 .wr-space-rail {
-  padding: 16px 14px;
+  padding: 15px 13px;
   position: sticky;
   top: 20px;
   max-height: calc(100dvh - 40px);
   overflow-y: auto;
-  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 .wr-rail-head {
   display: flex;
@@ -444,11 +443,11 @@ html[data-theme="dark"] [data-shade="3"]:is(.wr-space-dot, .wr-space-emblem, .wr
 
 .wr-lib-main { min-width: 0; }
 .wr-space-hero {
-  padding: 20px 24px;
+  padding: 15px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
   flex-wrap: wrap;
   background: linear-gradient(125deg, var(--paper) 55%, color-mix(in srgb, var(--hint) 60%, var(--paper)));
 }
@@ -477,10 +476,14 @@ html[data-theme="dark"] [data-shade="3"]:is(.wr-space-dot, .wr-space-emblem, .wr
 }
 .wr-space-meta i { font-style: normal; opacity: .45; }
 
-.wr-doc-panel { padding: 20px 24px; }
+.wr-doc-panel { padding: 16px 20px; }
 .wr-lib-toolbar {
-  padding-bottom: 16px;
+  padding-bottom: 13px;
   border-bottom: 1px solid var(--rule);
+  flex-shrink: 0;
+}
+.wr-doc-body {
+  min-width: 0;
 }
 .wr-name h2 { font-size: 20px; font-weight: 700; letter-spacing: -.015em; }
 .wr-name small { background: var(--hint); border-radius: 12px; padding: 2px 9px; color: var(--sea); font-size: 12px; font-weight: 600; }
@@ -634,7 +637,7 @@ html[data-theme="dark"] [data-shade="3"]:is(.wr-space-dot, .wr-space-emblem, .wr
 @media (max-width: 920px) {
   .wr-lib-layout { grid-template-columns: minmax(0, 1fr); }
   .wr-space-rail { position: static; max-height: none; }
-  .wr-space-list { max-height: 260px; overflow-y: auto; padding-right: 2px; scrollbar-width: thin; }
+  .wr-space-list { max-height: 260px; overflow-y: auto; padding-right: 2px; }
   .wr-rail-foot { display: none; }
 }
 
@@ -845,10 +848,14 @@ html[data-theme=dark] .wr-modes button[aria-pressed="true"] { background: #172b4
   width: 100%;
 }
 .wr-vditor-host .vditor-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
   padding: 6px clamp(18px, 3.5vw, 48px) !important;
   border-top: 1px solid var(--rule) !important;
   border-bottom: 1px solid var(--rule) !important;
   background: color-mix(in srgb, var(--wash) 24%, var(--paper)) !important;
+  backdrop-filter: blur(10px);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1026,7 +1033,6 @@ html[data-theme=dark] .wr-vditor-host .vditor-hint {
   gap: 2px;
   max-height: 62svh;
   overflow-y: auto;
-  scrollbar-width: thin;
 }
 .wr-outline-item {
   display: flex;
@@ -1131,7 +1137,6 @@ html[data-theme=dark] .wr-block-cats button[aria-selected="true"] {
   max-height: 292px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -1239,3 +1244,260 @@ html[data-theme=dark] .wr-block-glyph[data-cat="xingyu"] { color: #6ee7b7; }
   .wr-dialog { padding: 18px; }
   .wr-actions .st-field, .wr-actions .ui-select { max-width: 60vw; }
 }
+
+/* ============================================================
+   万级虚拟列表、紧凑单行密度与防爆框扩展样式
+   ============================================================ */
+.wr-name small {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wr-space-title-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wr-subspaces-more {
+  margin-top: 10px;
+  width: 100%;
+  border: 1px dashed var(--rule);
+  background: color-mix(in srgb, var(--wash) 72%, var(--paper));
+  color: var(--body);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 7px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.wr-subspaces-more:hover {
+  border-color: var(--sea);
+  color: var(--sea);
+  background: var(--hint);
+}
+
+.wr-doc-row-title h3,
+.wr-doc-card h3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.wr-doc-card h3 {
+  -webkit-line-clamp: 2;
+}
+
+.wr-doc-row.is-compact-row {
+  min-height: 40px;
+  contain: content;
+}
+
+.wr-doc-row.is-compact-row .wr-doc-row-link {
+  padding: 6px 10px;
+  gap: 10px;
+  align-items: center;
+}
+
+.wr-doc-row.is-compact-row .wr-symbol {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.wr-doc-row.is-compact-row .wr-doc-row-title h3 {
+  font-size: 13.5px;
+  font-weight: 590;
+}
+
+.wr-virtual-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wr-virtual-meta {
+  align-self: flex-end;
+  font-size: 11.5px;
+  color: var(--faint);
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+.wr-virtual-scroll {
+  max-height: min(68dvh, 660px);
+  padding-right: 4px;
+}
+
+/* ============================================================
+   Desktop 100dvh Native Single-Screen Library & Writing Studio
+   ============================================================ */
+@media (min-width: 921px) {
+  .wr-lib-layout {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    gap: 14px;
+    align-items: stretch;
+  }
+  .wr-space-rail {
+    position: static;
+    height: 100%;
+    max-height: none;
+    overflow: hidden;
+  }
+  .wr-space-list {
+    flex: 1;
+    min-height: 0;
+  }
+  .wr-lib-main {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .wr-space-hero {
+    flex-shrink: 0;
+  }
+  .wr-root .wr-doc-panel {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wr-doc-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: 10px;
+  }
+  .wr-doc-body .wr-doc-list,
+  .wr-doc-body .wr-cards-grid {
+    margin-top: 0;
+  }
+  .wr-doc-body.is-virtual-mode {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wr-doc-body.is-virtual-mode .wr-subspaces-block {
+    max-height: 24dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    flex-shrink: 0;
+  }
+  .wr-doc-body.is-virtual-mode .wr-virtual-box {
+    flex: 1;
+    min-height: 160px;
+  }
+  .wr-doc-body.is-virtual-mode .wr-virtual-scroll {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* Single-Screen Writing Studio */
+  .wr-work {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .wr-top {
+    flex-shrink: 0;
+    margin-block: 0;
+  }
+  .wr-paper {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wr-toolbar,
+  .wr-foot {
+    flex-shrink: 0;
+  }
+  .wr-foot {
+    padding: 9px 56px 9px 20px;
+  }
+  .wr-stage {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .wr-stage[data-outline="open"] > .ok-minimap {
+    border-left: 1px solid var(--rule);
+    background: color-mix(in srgb, var(--wash) 26%, var(--paper));
+    padding: 16px 12px;
+    height: 100%;
+    overflow-y: auto;
+  }
+  .wr-main-col {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .wr-doc-head {
+    padding-top: 22px;
+  }
+  .wr-pages,
+  .wr-vditor-host .vditor-content {
+    min-height: 300px;
+  }
+  .wr-pages[data-mode="split"] .wr-preview-pane {
+    max-height: none;
+    overflow-y: visible;
+  }
+  .wr-outline {
+    position: static;
+    height: 100%;
+    max-height: none;
+    overflow: hidden;
+  }
+  .wr-outline-list {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* Single-Screen Publishing View */
+  .wr-pub-root {
+    flex: 1;
+    min-height: 0;
+    gap: 12px;
+  }
+  .wr-root .wr-pub-panel {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wr-pub-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-top: 12px;
+  }
+}
+

@@ -4,7 +4,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import { formatLongDate } from "@/app/content-utils";
 import type { Locale } from "./chrome";
 import { Icon } from "./icons";
+import { MinimapOutline, OverflowTags } from "./overflow-kit";
 import { readEntry, type Entry, type Publication } from "./publication";
+import { useRegisterAskContext } from "./global-ask/context-bus";
 import { extractOutline } from "./writing/blocks-catalog";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -67,6 +69,21 @@ function ReaderContent({
   const headings = useMemo(() => extractOutline(content ?? ""), [content]);
   const charCount = useMemo(() => Array.from((content ?? "").replace(/\s/g, "")).length, [content]);
 
+  useRegisterAskContext(
+    50,
+    typeof content === "string"
+      ? {
+          surface: "public_blog",
+          kind: "blog_post",
+          lang,
+          blogHandle: handle,
+          focusSlug: entry.slug,
+          title: entry.title,
+          content: entry.summary ? `${entry.summary}\n\n${content}` : content,
+        }
+      : null,
+  );
+
   const loading = <p className="rd-loading" role="status">{t("正在打开文章…", "Opening post…")}</p>;
   if (content === undefined) return loading;
   if (content === null) {
@@ -99,7 +116,7 @@ function ReaderContent({
         {!/^#\s/.test(content.trimStart()) && <h1>{entry.title}</h1>}
         {entry.tags.length > 0 && (
           <div className="rd-tags">
-            {entry.tags.map(tag => <span className="rd-tag" key={tag}>#{tag}</span>)}
+            <OverflowTags tags={entry.tags} maxVisible={5} lang={lang} tagClassName="rd-tag" />
           </div>
         )}
         {showSummaryDeck && <p className="rd-lead">{entry.summary}</p>}
@@ -117,21 +134,14 @@ function ReaderContent({
     </div>
 
     {headings.length > 0 && showToc && (
-      <aside className="is-reader-toc" aria-label={t("章节目录", "Contents")}>
-        <strong>{t("章节目录", "On this page")}</strong>
-        <nav>
-          {headings.map((h, idx) => (
-            <button
-              key={`${h.line}-${h.text}`}
-              type="button"
-              data-level={h.level}
-              onClick={() => jumpToHeading(h.text, idx)}
-            >
-              {h.text}
-            </button>
-          ))}
-        </nav>
-      </aside>
+      <MinimapOutline
+        headings={headings}
+        articleRef={articleRef}
+        onJump={jumpToHeading}
+        defaultPinned={headings.length <= 18}
+        lang={lang}
+        ariaLabel={t("章节目录", "Contents")}
+      />
     )}
   </div>;
 }

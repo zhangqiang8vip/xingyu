@@ -27,12 +27,23 @@ type ChatSession struct {
 }
 
 type ChatCitation struct {
-	Index       int       `json:"index"`
-	DocumentID  uuid.UUID `json:"document_id"`
-	Title       string    `json:"title"`
-	HeadingPath string    `json:"heading_path"`
-	Snippet     string    `json:"snippet"`
-	Score       float64   `json:"score"`
+	Index       int        `json:"index"`
+	DocumentID  uuid.UUID  `json:"document_id"`
+	SpaceID     *uuid.UUID `json:"space_id,omitempty"`
+	Slug        string     `json:"slug,omitempty"`
+	Title       string     `json:"title"`
+	HeadingPath string     `json:"heading_path"`
+	Snippet     string     `json:"snippet"`
+	Score       float64    `json:"score"`
+	Tier        string     `json:"tier,omitempty"`
+	TierLabel   string     `json:"tier_label,omitempty"`
+}
+
+func marshalCitations(citations []ChatCitation) ([]byte, error) {
+	if citations == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal(citations)
 }
 
 type ChatMessage struct {
@@ -89,111 +100,7 @@ func (c *ChatService) CreateSession(ctx context.Context, pc *domain.PrincipalCon
 }
 
 func (c *ChatService) Ask(ctx context.Context, pc *domain.PrincipalContext, sessionID uuid.UUID, question string) (*ChatMessage, error) {
-	if strings.TrimSpace(question) == "" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "question required", nil)
-	}
-	// 1. Load session scope & verify ownership
-	var scopeMode string
-	var scopeID *uuid.UUID
-	var ownerID uuid.UUID
-	err := c.ragSvc.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			SELECT owner_principal_id, scope_mode, scope_id FROM chat_sessions WHERE id = $1
-		`, sessionID).Scan(&ownerID, &scopeMode, &scopeID)
-	})
-	if err != nil {
-		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "chat session not found", nil)
-	}
-	if ownerID != pc.ActorID {
-		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "cannot access another principal's chat session", nil)
-	}
-
-	// 2. Retrieve ACL-filtered grounded context
-	searchReq := SearchRequest{Query: question, TopK: 5}
-	if scopeMode == "space" && scopeID != nil {
-		searchReq.SpaceIDs = []uuid.UUID{*scopeID}
-	}
-	start := time.Now()
-	searchRes, err := c.ragSvc.Search(ctx, pc, searchReq)
-	if err != nil {
-		return nil, err
-	}
-	latencyMs := int(time.Since(start).Milliseconds())
-
-	// Filter to single document if scope_mode == "document"
-	hits := searchRes.Hits
-	if scopeMode == "document" && scopeID != nil {
-		var filtered []SearchHit
-		for _, h := range hits {
-			if h.DocumentID == *scopeID {
-				filtered = append(filtered, h)
-			}
-		}
-		hits = filtered
-	}
-
-	// Log query telemetry for Search Misses analytics
-	topScore := float32(0)
-	if len(hits) > 0 {
-		topScore = float32(hits[0].Score)
-	}
-	isMiss := len(hits) == 0
-	_ = c.ragSvc.LogQuery(ctx, pc, question, string(searchRes.StrategyUsed), len(hits), topScore, latencyMs, isMiss)
-
-	citations := make([]ChatCitation, 0, len(hits))
-	var ctxBuilder strings.Builder
-	for i, h := range hits {
-		idx := i + 1
-		citations = append(citations, ChatCitation{
-			Index:       idx,
-			DocumentID:  h.DocumentID,
-			Title:       h.Title,
-			HeadingPath: h.ASTPath,
-			Snippet:     h.Snippet,
-			Score:       h.Score,
-		})
-		ctxBuilder.WriteString(fmt.Sprintf("[%d] %s (%s): %s\n", idx, h.Title, h.ASTPath, h.Snippet))
-	}
-
-	// 3. Generate grounded answer (OpenAI-compatible LLM if configured, else deterministic extractive synthesis)
-	answer := ""
-	if len(citations) == 0 {
-		answer = "未在你有权限访问的知识库范围内找到与该问题直接相关的依据。"
-	} else if c.llmBaseURL != "" && c.llmAPIKey != "" {
-		answer, err = c.callLLM(ctx, question, ctxBuilder.String())
-		if err != nil {
-			answer = buildExtractiveAnswer(question, citations)
-		}
-	} else {
-		answer = buildExtractiveAnswer(question, citations)
-	}
-
-	// 4. Persist user message + assistant message with citations
-	citBytes, _ := json.Marshal(citations)
-	asstMsg := &ChatMessage{
-		SessionID: sessionID,
-		Role:      "assistant",
-		Content:   answer,
-		Citations: citations,
-	}
-	err = c.ragSvc.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO chat_messages (tenant_id, session_id, role, content, citations)
-			VALUES ($1, $2, 'user', $3, '[]'::jsonb)
-		`, pc.TenantID, sessionID, question); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO chat_messages (tenant_id, session_id, role, content, citations)
-			VALUES ($1, $2, 'assistant', $3, $4)
-			RETURNING id, created_at
-		`, pc.TenantID, sessionID, answer, citBytes).Scan(&asstMsg.ID, &asstMsg.CreatedAt); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1`, sessionID)
-		return err
-	})
-	return asstMsg, err
+	return c.AskWithContext(ctx, pc, sessionID, question, nil)
 }
 
 func buildExtractiveAnswer(question string, citations []ChatCitation) string {
@@ -206,10 +113,14 @@ func buildExtractiveAnswer(question string, citations []ChatCitation) string {
 }
 
 func (c *ChatService) callLLM(ctx context.Context, question, contextBlock string) (string, error) {
+	return c.callLLMWithSystem(ctx, "你是 XINGYU 知识库问答助手。严格仅基于提供的带编号证据回答问题，使用 [1]、[2] 格式标注来源，不得编造未提供的信息。", question, contextBlock)
+}
+
+func (c *ChatService) callLLMWithSystem(ctx context.Context, systemPrompt, question, contextBlock string) (string, error) {
 	payload := map[string]any{
 		"model": c.llmModel,
 		"messages": []map[string]string{
-			{"role": "system", "content": "你是 XINGYU 知识库问答助手。严格仅基于提供的带编号证据回答问题，使用 [1]、[2] 格式标注来源，不得编造未提供的信息。"},
+			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": fmt.Sprintf("参考证据：\n%s\n\n问题：%s", contextBlock, question)},
 		},
 		"temperature": 0.2,

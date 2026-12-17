@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ByokInlineSettings } from "../global-ask/GlobalAskWidget";
 import { request, type StudioProps } from "../studio-kit";
 import { message, useAction } from "./shared";
 
@@ -6,7 +7,7 @@ type Config = { provider: string; base_url: string; model: string; enabled: bool
 type Props = Pick<StudioProps, "locale" | "demo">;
 const path = "/api/v1/admin/ask-config";
 
-export function ModelSettings({ demo, locale: { t } }: Props) {
+export function ModelSettings({ demo, locale: { lang, t } }: Props) {
   const [config, setConfig] = useState<Config | null>(demo ? {
     provider: "openrouter", base_url: "https://openrouter.ai/api/v1", model: "auto", enabled: true, daily_quota: 200, api_key_masked: "sk-or-v1-••••••••••••9a4c",
   } : null);
@@ -24,7 +25,11 @@ export function ModelSettings({ demo, locale: { t } }: Props) {
   }, [demo, revision]);
   if (error) return <p className="xt-error" role="alert">{error} <button onClick={() => { setError(""); refresh(r => r + 1); }}>{t("重试", "Retry")}</button></p>;
   if (!config) return <p role="status">{t("正在读取配置…", "Loading settings…")}</p>;
-  return <form className="st-panel st-stack" onSubmit={event => {
+  return <div className="st-stack">
+    <section className="st-panel ga-root" style={{ padding: 6 }}>
+      <ByokInlineSettings zh={lang === "zh"} />
+    </section>
+    <form className="st-panel st-stack" onSubmit={event => {
     event.preventDefault();
     if (!demo && !window.confirm(t("保存站点问答配置？输入的新密钥将以明文保存在服务端。", "Save site settings? New keys are stored in plain text on the server."))) return;
     void action.run(async () => {
@@ -54,5 +59,6 @@ export function ModelSettings({ demo, locale: { t } }: Props) {
     {!demo && <p className="st-muted">{t("服务端明文存储密钥。留空保留已有密钥。", "The server stores keys in plain text. Leave blank to keep the current key.")}</p>}
     {action.feedback}
     <button className="st-btn st-primary" disabled={action.busy} type="submit">{t("保存配置", "Save settings")}</button>
-  </form>;
+  </form>
+  </div>;
 }

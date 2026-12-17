@@ -1,7 +1,16 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon } from "../icons";
+import {
+  ClampedProse,
+  CollapsibleBreadcrumb,
+  OpticalScrollArea,
+  OverflowTags,
+  WarmTooltip,
+} from "../overflow-kit";
 import { studioUrl } from "../studio-kit";
 import { SelectMenu } from "../ui-kit";
+import { useRegisterAskContext } from "../global-ask/context-bus";
 import { Modal, Pending, formatTime, useRead, useTask } from "./common";
 import type { Writer } from "./api";
 import type { Space, Summary } from "./demo";
@@ -145,8 +154,10 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
   const state = useRead(useCallback(() => documents(space.id) as Promise<DocItem[]>, [documents, space.id]));
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState<"recent" | "title" | "version">("recent");
-  const [layout, setLayout] = useState<"list" | "grid">("list");
+  const [layout, setLayout] = useState<"list" | "compact" | "grid">("list");
+  const [showAllSubspaces, setShowAllSubspaces] = useState(false);
   const [trash, setTrash] = useState<DocItem>();
+  const docScrollRef = useRef<HTMLDivElement>(null);
   const task = useTask(t);
 
   const filteredChildren = useMemo(() => {
@@ -172,6 +183,35 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
   }, [state.data, query, sortBy, api.lang]);
 
   const latestDoc = state.data?.[0];
+  const useVirtualDocs = Boolean(filtered && filtered.length > 36 && layout !== "grid");
+  const docVirtualizer = useVirtualizer({
+    count: useVirtualDocs && filtered ? filtered.length : 0,
+    getScrollElement: () => docScrollRef.current,
+    estimateSize: () => (layout === "compact" ? 42 : 76),
+    overscan: 8,
+  });
+  const spaceContextContent = useMemo(() => {
+    const lines = [`# ${space.name}`];
+    if (space.description) lines.push(space.description);
+    if (state.data?.length) {
+      lines.push("## 空间文档目录");
+      for (const doc of state.data.slice(0, 20)) {
+        lines.push(`- ${doc.title}${doc.summary ? `：${doc.summary}` : ""}`);
+      }
+    }
+    return lines.join("\n\n");
+  }, [space.description, space.name, state.data]);
+
+  useRegisterAskContext(10, {
+    surface: "studio",
+    kind: "space",
+    lang: api.lang,
+    demo,
+    spaceId: space.id,
+    spaceName: space.name,
+    title: space.name,
+    content: spaceContextContent,
+  });
 
   return <section className="wr-lib-main st-stack">
     <header className="st-panel wr-space-hero">
@@ -179,32 +219,40 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
         <span className="wr-space-emblem" data-shade={shade}><Icon name="layers" size={21} /></span>
         <div className="wr-space-hero-copy">
           {ancestors.length > 0 && (
-            <nav className="wr-space-crumb" aria-label={t("空间层级路径", "Space breadcrumb")}>
-              {ancestors.map(a => (
-                <span key={a.id} className="wr-space-crumb-seg">
-                  <button type="button" onClick={() => onSelectSpace(a.id)}>{a.name}</button>
-                  <span aria-hidden="true">/</span>
-                </span>
-              ))}
-              <span className="wr-space-crumb-cur">{space.name}</span>
-            </nav>
+            <CollapsibleBreadcrumb
+              ancestors={ancestors}
+              currentName={space.name}
+              onSelect={onSelectSpace}
+              ariaLabel={t("空间层级路径", "Space breadcrumb")}
+            />
           )}
           <div className="wr-name">
-            <h2>{space.name}</h2>
-            {childNodes.length > 0 && <small>{childNodes.length} {t("个子空间", "folders")}</small>}
-            {state.data && <small>{state.data.length} {t("篇", "docs")}</small>}
+            <WarmTooltip label={space.name} onlyWhenTruncated>
+              <h2 className="wr-space-title-clamp">{space.name}</h2>
+            </WarmTooltip>
+            {childNodes.length > 0 && <small className="ok-tabular">{childNodes.length} {t("个子空间", "folders")}</small>}
+            {state.data && <small className="ok-tabular">{state.data.length} {t("篇", "docs")}</small>}
             <button className="is-icon" onClick={edit} title={t("编辑空间信息", "Edit space")} aria-label={t("编辑空间", "Edit space")}>
               <Icon name="pen" size={15} />
             </button>
           </div>
-          <p className="wr-space-sub">
-            {space.description || t("在这里沉淀结构化文稿、方案设计与长期笔记。", "Structured documents, design specs, and long-form notes.")}
-          </p>
+          <div className="wr-space-sub">
+            <ClampedProse
+              text={space.description || t("在这里沉淀结构化文稿、方案设计与长期笔记。", "Structured documents, design specs, and long-form notes.")}
+              lines={2}
+              charThreshold={120}
+              lang={api.lang}
+            />
+          </div>
           {latestDoc && (
             <div className="wr-space-meta">
               <span>{t("最近更新", "Last updated")} · {formatTime(latestDoc.updated_at, api)}</span>
               <i>·</i>
-              <span>{latestDoc.title}</span>
+              <WarmTooltip label={latestDoc.title} onlyWhenTruncated>
+                <span className="ok-line-1" style={{ maxWidth: 320, display: "inline-block", verticalAlign: "bottom" }}>
+                  {latestDoc.title}
+                </span>
+              </WarmTooltip>
             </div>
           )}
         </div>
@@ -260,6 +308,15 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
             </button>
             <button
               type="button"
+              aria-pressed={layout === "compact"}
+              title={t("紧凑单行视图", "Compact high-density rows")}
+              aria-label={t("紧凑视图", "Compact view")}
+              onClick={() => setLayout("compact")}
+            >
+              <Icon name="menu" size={15} />
+            </button>
+            <button
+              type="button"
               aria-pressed={layout === "grid"}
               title={t("卡片视图", "Card grid view")}
               aria-label={t("卡片视图", "Card grid view")}
@@ -271,14 +328,15 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
         </div>
       </div>
 
+      <div className={"wr-doc-body" + (useVirtualDocs && layout !== "grid" ? " is-virtual-mode" : "")}>
       {filteredChildren.length > 0 && (
         <div className="wr-subspaces-block">
           <div className="wr-subspaces-label">
             <span>{t("子空间", "Subspaces")}</span>
-            <small>{filteredChildren.length}</small>
+            <small className="ok-tabular">{filteredChildren.length}</small>
           </div>
           <div className="wr-subspaces-grid">
-            {filteredChildren.map(child => (
+            {(showAllSubspaces || Boolean(query.trim()) ? filteredChildren : filteredChildren.slice(0, 6)).map(child => (
               <button
                 key={child.space.id}
                 type="button"
@@ -289,8 +347,10 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
                   <Icon name="folder" size={18} />
                 </span>
                 <span className="wr-folder-tile-copy">
-                  <strong>{child.space.name}</strong>
-                  <small>
+                  <WarmTooltip label={child.space.name} onlyWhenTruncated>
+                    <strong className="ok-line-1" style={{ display: "block" }}>{child.space.name}</strong>
+                  </WarmTooltip>
+                  <small className="ok-line-1">
                     {child.children.length > 0
                       ? t(`${child.children.length} 个子空间`, `${child.children.length} subfolders`)
                       : (child.space.description || t("点击进入空间", "Open folder"))}
@@ -302,6 +362,17 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
               </button>
             ))}
           </div>
+          {!query.trim() && filteredChildren.length > 6 && (
+            <button
+              type="button"
+              className="wr-subspaces-more"
+              onClick={() => setShowAllSubspaces(v => !v)}
+            >
+              {showAllSubspaces
+                ? t("收起子空间列表 ⌃", "Collapse subspaces ⌃")
+                : t(`展开其余 ${filteredChildren.length - 6} 个子空间 ⌄`, `Show ${filteredChildren.length - 6} more subspaces ⌄`)}
+            </button>
+          )}
         </div>
       )}
 
@@ -330,89 +401,152 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
         </div>
       )}
 
-      {filtered && filtered.length > 0 && layout === "list" && (
-        <div className="wr-doc-list">
-          {filtered.map(doc => (
-            <article className="wr-doc-row" key={doc.id}>
-              <a className="wr-doc-row-link" href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
-                <span className="wr-symbol" data-shade={shade}><Icon name="page" size={18} /></span>
-                <div className="wr-doc-row-main">
-                  <div className="wr-doc-row-title">
+      {filtered && filtered.length > 0 && layout !== "grid" && (() => {
+        const renderDocRow = (doc: DocItem) => (
+          <article className={"wr-doc-row" + (layout === "compact" ? " is-compact-row" : "")} key={doc.id}>
+            <a className="wr-doc-row-link" href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
+              <span className="wr-symbol" data-shade={shade}><Icon name="page" size={layout === "compact" ? 15 : 18} /></span>
+              <div className="wr-doc-row-main">
+                <div className="wr-doc-row-title">
+                  <WarmTooltip label={doc.title} onlyWhenTruncated>
                     <h3>{doc.title}</h3>
-                    <span className="wr-ver-pill">v{doc.head_version}</span>
-                    {doc.tags?.slice(0, 2).map(tag => (
-                      <span key={tag} className="wr-mini-tag">#{tag}</span>
-                    ))}
-                  </div>
-                  <p>{doc.summary || "/" + doc.slug}</p>
+                  </WarmTooltip>
+                  <span className="wr-ver-pill ok-tabular">v{doc.head_version}</span>
+                  <OverflowTags tags={doc.tags} maxVisible={2} lang={api.lang} />
                 </div>
-                <time dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)}</time>
-              </a>
-              <div className="wr-doc-row-actions">
-                <button
-                  type="button"
-                  className="st-btn wr-btn-xs"
-                  onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
-                >
-                  <Icon name="eye" size={14} />{t("阅读", "Read")}
-                </button>
-                <details data-dismiss-outside="" className="is-pop">
-                  <summary className="is-icon" style={{ minWidth: 32, height: 32 }} aria-label={t("文档操作", "Document actions")}>•••</summary>
-                  <div className="is-menu">
-                    <a href={studioUrl("editor", demo, { doc: doc.id, space: space.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
-                    <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
-                  </div>
-                </details>
+                {layout !== "compact" && <p>{doc.summary || "/" + doc.slug}</p>}
               </div>
-            </article>
-          ))}
-        </div>
-      )}
+              <time className="ok-tabular" dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)}</time>
+            </a>
+            <div className="wr-doc-row-actions">
+              <button
+                type="button"
+                className="st-btn wr-btn-xs"
+                onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
+              >
+                <Icon name="eye" size={14} />{t("阅读", "Read")}
+              </button>
+              <details data-dismiss-outside="" className="is-pop">
+                <summary className="is-icon" style={{ minWidth: 32, height: 32 }} aria-label={t("文档操作", "Document actions")}>•••</summary>
+                <div className="is-menu">
+                  <a href={studioUrl("editor", demo, { doc: doc.id, space: space.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
+                  <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
+                </div>
+              </details>
+            </div>
+          </article>
+        );
 
-      {filtered && filtered.length > 0 && layout === "grid" && (
-        <div className="wr-cards-grid">
-          {filtered.map(doc => (
-            <article className="wr-doc-card" key={doc.id}>
-              <a className="wr-doc-card-body" href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
-                <div className="wr-doc-card-top">
-                  <span className="wr-card-glyph" data-shade={shade}><Icon name="page" size={16} /></span>
-                  <span className="wr-ver-pill">v{doc.head_version}</span>
-                </div>
-                <h3>{doc.title}</h3>
-                <p>{doc.summary || "/" + doc.slug}</p>
-                {doc.tags && doc.tags.length > 0 && (
-                  <div className="wr-card-tags">
-                    {doc.tags.slice(0, 3).map(tag => <span key={tag} className="wr-mini-tag">#{tag}</span>)}
-                  </div>
-                )}
-              </a>
-              <div className="wr-doc-card-foot">
-                <time dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)}</time>
-                <div className="wr-doc-card-actions">
-                  <button
-                    type="button"
-                    className="st-btn wr-btn-xs"
-                    onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
-                  >
-                    <Icon name="eye" size={13} />{t("阅读", "Read")}
-                  </button>
-                  <details data-dismiss-outside="" className="is-pop">
-                    <summary className="is-icon" style={{ minWidth: 28, height: 28 }} aria-label={t("文档操作", "Document actions")}>•••</summary>
-                    <div className="is-menu">
-                      <a href={studioUrl("editor", demo, { doc: doc.id, space: space.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
-                      <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
-                    </div>
-                  </details>
-                </div>
+        if (useVirtualDocs) {
+          const vItems = docVirtualizer.getVirtualItems();
+          const startNo = vItems.length ? vItems[0]!.index + 1 : 1;
+          const endNo = vItems.length ? vItems[vItems.length - 1]!.index + 1 : filtered.length;
+          return (
+            <div className="wr-virtual-box">
+              <div className="wr-virtual-meta ok-tabular" data-testid="library-virtual-counter">
+                {t(`第 ${startNo}–${endNo} / 共 ${filtered.length.toLocaleString()} 篇`, `${startNo}–${endNo} of ${filtered.length.toLocaleString()} docs`)}
               </div>
-            </article>
-          ))}
-        </div>
-      )}
+              <OpticalScrollArea
+                innerRef={docScrollRef}
+                className="wr-virtual-scroll"
+                data-testid="library-virtual-scroller"
+              >
+                <div style={{ height: docVirtualizer.getTotalSize(), width: "100%", position: "relative" }}>
+                  {vItems.map(vRow => {
+                    const doc = filtered[vRow.index]!;
+                    return (
+                      <div
+                        key={doc.id}
+                        data-index={vRow.index}
+                        ref={docVirtualizer.measureElement}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          transform: `translateY(${vRow.start}px)`,
+                        }}
+                      >
+                        {renderDocRow(doc)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </OpticalScrollArea>
+            </div>
+          );
+        }
+
+        return (
+          <div className={"wr-doc-list" + (layout === "compact" ? " is-compact-list" : "")}>
+            {filtered.map(renderDocRow)}
+          </div>
+        );
+      })()}
+
+      {filtered && filtered.length > 0 && layout === "grid" && (() => {
+        const capped = filtered.slice(0, showAllSubspaces ? filtered.length : 60);
+        const hiddenGridCount = filtered.length - capped.length;
+        return (
+          <>
+            <div className="wr-cards-grid">
+              {capped.map(doc => (
+                <article className="wr-doc-card" key={doc.id}>
+                  <a className="wr-doc-card-body" href={studioUrl("editor", demo, { space: space.id, doc: doc.id })} data-route-transition="none">
+                    <div className="wr-doc-card-top">
+                      <span className="wr-card-glyph" data-shade={shade}><Icon name="page" size={16} /></span>
+                      <span className="wr-ver-pill ok-tabular">v{doc.head_version}</span>
+                    </div>
+                    <WarmTooltip label={doc.title} onlyWhenTruncated>
+                      <h3>{doc.title}</h3>
+                    </WarmTooltip>
+                    <p>{doc.summary || "/" + doc.slug}</p>
+                    {doc.tags && doc.tags.length > 0 && (
+                      <div className="wr-card-tags">
+                        <OverflowTags tags={doc.tags} maxVisible={3} lang={api.lang} />
+                      </div>
+                    )}
+                  </a>
+                  <div className="wr-doc-card-foot">
+                    <time className="ok-tabular" dateTime={doc.updated_at}>{formatTime(doc.updated_at, api)}</time>
+                    <div className="wr-doc-card-actions">
+                      <button
+                        type="button"
+                        className="st-btn wr-btn-xs"
+                        onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
+                      >
+                        <Icon name="eye" size={13} />{t("阅读", "Read")}
+                      </button>
+                      <details data-dismiss-outside="" className="is-pop">
+                        <summary className="is-icon" style={{ minWidth: 28, height: 28 }} aria-label={t("文档操作", "Document actions")}>•••</summary>
+                        <div className="is-menu">
+                          <a href={studioUrl("editor", demo, { doc: doc.id, space: space.id })} data-route-transition="none">{t("编辑文档", "Edit document")}</a>
+                          <button onClick={e => { e.currentTarget.closest("details")!.open = false; task.clear(); setTrash(doc); }}>{t("移到回收站", "Move to trash")}</button>
+                        </div>
+                      </details>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+            {hiddenGridCount > 0 && (
+              <button
+                type="button"
+                className="wr-subspaces-more"
+                style={{ marginTop: 14 }}
+                onClick={() => setShowAllSubspaces(true)}
+              >
+                {t(`展开其余 ${hiddenGridCount} 张文档卡片（或切换为紧凑虚拟列表） ⌄`, `Show ${hiddenGridCount} more cards ⌄`)}
+              </button>
+            )}
+          </>
+        );
+      })()}
 
       {!demo && state.data?.length === 50 && (
         <p className="wr-desc" style={{ marginTop: 14 }}>{t("当前展示最近更新的 50 篇文档，更多内容可通过搜索定位。", "Showing the 50 most recently edited documents.")}</p>
       )}
+      </div>
     </section>
 
     {trash && <Modal t={t} title={t("移到回收站？", "Move to trash?")} close={() => setTrash(undefined)} busy={task.busy}>
@@ -608,7 +742,7 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
         </label>
       )}
 
-      <div className="wr-space-list" role="tree" aria-label={t("切换知识空间", "Switch space")}>
+      <OpticalScrollArea className="wr-space-list" role="tree" aria-label={t("切换知识空间", "Switch space")}>
         {slicedRows.map(row => {
           const { space, depth, shade, childCount, expanded } = row;
           const active = space.id === current.id;
@@ -664,7 +798,7 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
             {t(`显示更多空间（剩余 ${remainingCount}）`, `Show more (${remainingCount} left)`)}
           </button>
         )}
-      </div>
+      </OpticalScrollArea>
 
       <div className="wr-rail-foot">
         <a className="wr-rail-link" href={studioUrl("templates", demo)} data-route-transition="none">

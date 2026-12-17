@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, type SymbolName } from "./icons";
 
 export type SelectOption = {
@@ -78,6 +79,7 @@ export function SelectMenu({
   const listboxId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [internalValue, setInternalValue] = useState(() => defaultValue ?? options[0]?.value ?? "");
@@ -100,6 +102,13 @@ export function SelectMenu({
     : options;
 
   const isOpen = menu !== null && !disabled;
+  const useVirtual = isOpen && visible.length > 32;
+  const rowVirtualizer = useVirtualizer({
+    count: useVirtual ? visible.length : 0,
+    getScrollElement: () => listScrollRef.current,
+    estimateSize: idx => (visible[idx]?.description ? 48 : 36),
+    overscan: 6,
+  });
 
   function closeMenu(restoreFocus = false) {
     setMenu(null);
@@ -172,8 +181,12 @@ export function SelectMenu({
       if (!visible[next]?.disabled) {
         setActiveIdx(next);
         requestAnimationFrame(() => {
-          const el = menuRef.current?.querySelector<HTMLElement>(`[data-opt-idx="${next}"]`);
-          el?.scrollIntoView({ block: "nearest" });
+          if (useVirtual) {
+            rowVirtualizer.scrollToIndex(next, { align: "auto" });
+          } else {
+            const el = menuRef.current?.querySelector<HTMLElement>(`[data-opt-idx="${next}"]`);
+            el?.scrollIntoView({ block: "nearest" });
+          }
         });
         return;
       }
@@ -233,7 +246,7 @@ export function SelectMenu({
     >
       {prefix && <span className="ui-select-prefix">{prefix}</span>}
       {selected?.icon && <span className="ui-select-icon"><Icon name={selected.icon} size={15} /></span>}
-      <span className="ui-select-label">{selected?.label ?? placeholder ?? "—"}</span>
+      <span className="ui-select-label" title={selected?.label}>{selected?.label ?? placeholder ?? "—"}</span>
       {selected?.badge && <span className="ui-select-pill">{selected.badge}</span>}
       <span className="ui-select-caret" aria-hidden="true"><Icon name="down" size={14} /></span>
     </button>
@@ -269,36 +282,82 @@ export function SelectMenu({
             />
           </div>
         )}
-        <div className="ui-select-list" style={{ maxHeight: menu.box.maxHeight - (searchable ? 46 : 0) }}>
+        <div ref={listScrollRef} className="ui-select-list" style={{ maxHeight: menu.box.maxHeight - (searchable ? 46 : 0) }}>
           {visible.length === 0 && <div className="ui-select-empty">无匹配项</div>}
-          {visible.map((opt, idx) => {
-            const checked = opt.value === resolvedValue;
-            const active = idx === activeIdx;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                data-opt-idx={idx}
-                aria-selected={checked}
-                disabled={opt.disabled}
-                data-active={active ? "true" : undefined}
-                className="ui-select-item"
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => commitOption(opt)}
-              >
-                {opt.icon && <span className="ui-select-item-icon"><Icon name={opt.icon} size={15} /></span>}
-                <span className="ui-select-item-body">
-                  <span className="ui-select-item-title">{opt.label}</span>
-                  {opt.description && <small className="ui-select-item-desc">{opt.description}</small>}
-                </span>
-                {opt.badge && <span className="ui-select-pill">{opt.badge}</span>}
-                <span className="ui-select-check" aria-hidden="true">
-                  {checked && <Icon name="check" size={14} />}
-                </span>
-              </button>
-            );
-          })}
+          {useVirtual ? (
+            <div style={{ height: rowVirtualizer.getTotalSize(), width: "100%", position: "relative" }}>
+              {rowVirtualizer.getVirtualItems().map(vRow => {
+                const idx = vRow.index;
+                const opt = visible[idx]!;
+                const checked = opt.value === resolvedValue;
+                const active = idx === activeIdx;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    data-opt-idx={idx}
+                    ref={rowVirtualizer.measureElement}
+                    data-index={idx}
+                    aria-selected={checked}
+                    disabled={opt.disabled}
+                    data-active={active ? "true" : undefined}
+                    className="ui-select-item"
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                    title={opt.label}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => commitOption(opt)}
+                  >
+                    {opt.icon && <span className="ui-select-item-icon"><Icon name={opt.icon} size={15} /></span>}
+                    <span className="ui-select-item-body">
+                      <span className="ui-select-item-title">{opt.label}</span>
+                      {opt.description && <small className="ui-select-item-desc">{opt.description}</small>}
+                    </span>
+                    {opt.badge && <span className="ui-select-pill">{opt.badge}</span>}
+                    <span className="ui-select-check" aria-hidden="true">
+                      {checked && <Icon name="check" size={14} />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            visible.map((opt, idx) => {
+              const checked = opt.value === resolvedValue;
+              const active = idx === activeIdx;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  data-opt-idx={idx}
+                  aria-selected={checked}
+                  disabled={opt.disabled}
+                  data-active={active ? "true" : undefined}
+                  className="ui-select-item"
+                  title={opt.label}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => commitOption(opt)}
+                >
+                  {opt.icon && <span className="ui-select-item-icon"><Icon name={opt.icon} size={15} /></span>}
+                  <span className="ui-select-item-body">
+                    <span className="ui-select-item-title">{opt.label}</span>
+                    {opt.description && <small className="ui-select-item-desc">{opt.description}</small>}
+                  </span>
+                  {opt.badge && <span className="ui-select-pill">{opt.badge}</span>}
+                  <span className="ui-select-check" aria-hidden="true">
+                    {checked && <Icon name="check" size={14} />}
+                  </span>
+                </button>
+              );
+            })
+          )}
         </div>
       </div>,
       menu.host,

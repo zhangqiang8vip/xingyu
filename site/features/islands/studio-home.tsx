@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
+import { WarmTooltip } from "./overflow-kit";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
 import { writingApi } from "./writing/api";
 import type { Space, Summary } from "./writing/demo";
@@ -60,10 +61,12 @@ export default function Home(props: StudioProps) {
   const editor = (doc: Summary) => studioUrl("editor", demo, { doc: doc.id, space: doc.space_id });
   return <div className="st-home">
     <section className="st-banner">
-      <p>{time ? (lang === "zh"
-        ? `${time.toLocaleDateString("zh-CN", { month: "long", day: "numeric" })} · ${time.toLocaleDateString("zh-CN", { weekday: "long" })}`
-        : time.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })) : ""}</p>
-      <h1>{greeting}{t("，", ", ")}{user.name}</h1>
+      <div className="st-banner-copy">
+        <p>{time ? (lang === "zh"
+          ? `${time.toLocaleDateString("zh-CN", { month: "long", day: "numeric" })} · ${time.toLocaleDateString("zh-CN", { weekday: "long" })}`
+          : time.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })) : ""}</p>
+        <h1>{greeting}{t("，", ", ")}{user.name}</h1>
+      </div>
       <div className="st-row" style={{ gap: 10 }}>
         <a className="st-btn st-primary" data-route-transition="none" href={first ? editor(first) : studioUrl("editor", demo)}>
           <Icon name="pen" size={16} />{first ? t("继续写作", "Resume writing") : t("开始写作", "Start writing")}<Icon name="arrow" size={16} />
@@ -80,58 +83,71 @@ export default function Home(props: StudioProps) {
         <div className="st-home-title"><h2 className="st-title">{t("最近编辑", "Recently edited")}</h2>
           <a href={studioUrl("library", demo)} data-route-transition="none">{t("全部文档", "All documents")}<Icon name="arrow" size={15} /></a>
         </div>
-        {failed && <button className="st-btn" onClick={() => location.reload()}>{t("加载失败，重新读取", "Unable to load. Retry")}</button>}
-        {!data && !failed && <p className="st-muted">{t("正在读取…", "Loading…")}</p>}
-        {data && (data.partial || data.spaces.length > 4) && <p className="st-muted">
-          {data.partial ? t("有些空间暂时无法读取。", "Some spaces are unavailable.") : t("显示前四个空间的最近文稿。", "Recent documents in your first four spaces.")}</p>}
-        {data && !data.recent.length && <p className="st-muted">{data.spaces.length ? t("写下第一篇文稿，它会出现在这里。", "Your first draft will appear here.")
-          : <a href={studioUrl("team", demo)} data-route-transition="none">{t("暂无可用空间，使用邀请码加入团队 →", "No spaces yet. Join your team with an invitation →")}</a>}</p>}
-        {data?.recent.map(doc => <div key={doc.id} className="st-doc-row">
-          <a href={editor(doc)} data-route-transition="none" className="st-doc-link">
-            <span className="st-doc-glyph" aria-hidden="true"><Icon name="page" size={18} /></span>
-            <div><strong>{doc.title}</strong><p>{data.spaces.find(s => s.id === doc.space_id)?.name} <span>·</span> v{doc.head_version}</p></div>
-            <time>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric" })}</time>
-          </a>
-          <button type="button" className="st-btn" style={{ minHeight: 32, padding: "4px 11px", fontSize: 12 }}
-            onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
-            title={t("在工作台直接阅读文章", "Read article in Studio")}>
-            <Icon name="eye" size={14} />{t("阅读", "Read")}
-          </button>
-        </div>)}
+        <div className="st-home-scroll">
+          {failed && <button className="st-btn" onClick={() => location.reload()}>{t("加载失败，重新读取", "Unable to load. Retry")}</button>}
+          {!data && !failed && <p className="st-muted">{t("正在读取…", "Loading…")}</p>}
+          {data && (data.partial || data.spaces.length > 4) && <p className="st-muted">
+            {data.partial ? t("有些空间暂时无法读取。", "Some spaces are unavailable.") : t("显示前四个空间的最近文稿。", "Recent documents in your first four spaces.")}</p>}
+          {data && !data.recent.length && <p className="st-muted">{data.spaces.length ? t("写下第一篇文稿，它会出现在这里。", "Your first draft will appear here.")
+            : <a href={studioUrl("team", demo)} data-route-transition="none">{t("暂无可用空间，使用邀请码加入团队 →", "No spaces yet. Join your team with an invitation →")}</a>}</p>}
+          {data?.recent.map(doc => <div key={doc.id} className="st-doc-row">
+            <a href={editor(doc)} data-route-transition="none" className="st-doc-link">
+              <span className="st-doc-glyph" aria-hidden="true"><Icon name="page" size={17} /></span>
+              <div style={{ minWidth: 0 }}>
+                <WarmTooltip label={doc.title} onlyWhenTruncated>
+                  <strong className="ok-line-1" style={{ display: "block" }}>{doc.title}</strong>
+                </WarmTooltip>
+                <p className="ok-line-1">{data.spaces.find(s => s.id === doc.space_id)?.name} <span>·</span> v{doc.head_version}</p>
+              </div>
+              <time className="ok-tabular">{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric" })}</time>
+            </a>
+            <button type="button" className="st-btn" style={{ minHeight: 30, padding: "3px 10px", fontSize: 12 }}
+              onClick={() => window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }))}
+              title={t("在工作台直接阅读文章", "Read article in Studio")}>
+              <Icon name="eye" size={13} />{t("阅读", "Read")}
+            </button>
+          </div>)}
+        </div>
       </section>
       <section className="st-panel">
         <div className="st-home-title"><h2 className="st-title">{t("我的空间", "My spaces")}</h2>
           <a href={studioUrl("library", demo)} data-route-transition="none">{t("管理", "Manage")}<Icon name="arrow" size={15} /></a>
         </div>
-        {data?.spaces.slice(0, 4).map((s, i) => <a key={s.id} className="st-folder-link" href={studioUrl("library", demo, { space: s.id })} data-route-transition="none">
-          <span data-shade={i}><Icon name="folder" size={19} /></span>{s.name}<Icon name="down" size={15} />
-        </a>)}
-        <a className="st-ask-link" href={studioUrl("ask", demo)} data-route-transition="none">
-          <Icon name="stars" size={20} />{t("向知识库提问", "Ask your library")}<Icon name="arrow" size={16} />
-        </a>
-        <a className="st-ask-link" style={{ marginTop: 10 }} href={studioUrl("rooms", demo)} data-route-transition="none">
-          <Icon name="compass" size={20} />{t("多端协作", "Collaboration")}<Icon name="arrow" size={16} />
-        </a>
+        <div className="st-home-scroll">
+          {data?.spaces.slice(0, 5).map((s, i) => <a key={s.id} className="st-folder-link" href={studioUrl("library", demo, { space: s.id })} data-route-transition="none" title={s.name}>
+            <span data-shade={i % 4}><Icon name="folder" size={17} /></span><span className="ok-line-1" style={{ flex: 1 }}>{s.name}</span><Icon name="down" size={14} />
+          </a>)}
+        </div>
+        <div className="st-home-quick">
+          <a className="st-ask-link" href={studioUrl("ask", demo)} data-route-transition="none">
+            <Icon name="stars" size={17} /><span>{t("向知识库提问", "Ask library")}</span><Icon name="arrow" size={14} />
+          </a>
+          <a className="st-ask-link" href={studioUrl("rooms", demo)} data-route-transition="none">
+            <Icon name="compass" size={17} /><span>{t("多端协作", "Collaborate")}</span><Icon name="arrow" size={14} />
+          </a>
+        </div>
       </section>
     </div>
-    <div className="st-home-title"><h2 className="st-title">{t("从模板开始", "Start with a template")}</h2>
-      <a href={studioUrl("templates", demo)} data-route-transition="none">{t("浏览模板", "View templates")}<Icon name="arrow" size={15} /></a>
-    </div>
-    {data && !data.templates.length ? <section className="st-panel">
-      <p className="st-muted">
-        {t("还没有创建写作模板。", "No templates created yet.")}{" "}
-        <a href={studioUrl("templates", demo)} data-route-transition="none" style={{ color: "var(--sea)", fontWeight: 560 }}>
-          {t("前往模板库创建第一个模板 →", "Create your first template →")}
-        </a>
-      </p>
-    </section> : <div className="st-starters">
-      {(data?.templates ?? []).map((tpl, i) => <a key={tpl.id} href={studioUrl("templates", demo, { pick: String(i) })} data-route-transition="none">
-        <img src={"/images/islands/" + ["notebook", "forest", "window"][i % 3] + ".webp"} alt="" />
-        <div className="st-tpl-card">
-          <strong>{tpl.name}<Icon name="arrow" size={16} /></strong>
-          {tpl.description && <p className="st-muted">{tpl.description}</p>}
-        </div>
-      </a>)}
-    </div>}
+    <section className="st-home-templates">
+      <div className="st-home-title"><h2 className="st-title">{t("从模板开始", "Start with a template")}</h2>
+        <a href={studioUrl("templates", demo)} data-route-transition="none">{t("浏览模板", "View templates")}<Icon name="arrow" size={15} /></a>
+      </div>
+      {data && !data.templates.length ? <div className="st-panel" style={{ padding: "12px 18px" }}>
+        <p className="st-muted">
+          {t("还没有创建写作模板。", "No templates created yet.")}{" "}
+          <a href={studioUrl("templates", demo)} data-route-transition="none" style={{ color: "var(--sea)", fontWeight: 560 }}>
+            {t("前往模板库创建第一个模板 →", "Create your first template →")}
+          </a>
+        </p>
+      </div> : <div className="st-starters">
+        {(data?.templates ?? []).map((tpl, i) => <a key={tpl.id} href={studioUrl("templates", demo, { pick: String(i) })} data-route-transition="none">
+          <img src={"/images/islands/" + ["notebook", "forest", "window"][i % 3] + ".webp"} alt="" />
+          <div className="st-tpl-card">
+            <strong><span className="ok-line-1">{tpl.name}</span><Icon name="arrow" size={15} /></strong>
+            {tpl.description && <p className="st-muted">{tpl.description}</p>}
+          </div>
+        </a>)}
+      </div>}
+    </section>
   </div>;
 }

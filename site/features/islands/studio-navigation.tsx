@@ -58,7 +58,10 @@ function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
   return <details data-dismiss-outside="" className="is-pop st-profile">
     <summary>
       <IslandAvatar seed={avatarSeed} size={36} />
-      <div><strong>{user.name}</strong><small>{user.email || (demo ? "linyu@xingyu.space" : user.id.slice(0,8))}</small></div>
+      <div style={{ minWidth: 0 }}>
+        <strong className="ok-line-1" style={{ display: "block" }} title={user.name}>{user.name}</strong>
+        <small className="ok-line-1" style={{ display: "block" }}>{user.email || (demo ? "linyu@xingyu.space" : user.id.slice(0,8))}</small>
+      </div>
       <Icon name="down" size={16} />
     </summary>
     <div className="is-menu">

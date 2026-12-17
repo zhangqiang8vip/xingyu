@@ -84,4 +84,55 @@ test.describe("XINGYU Flagship Editor & Custom UI Components", () => {
 
     expect(errors).toEqual([]);
   });
+
+  test("landing page scroll choreography and 100dvh single-screen Studio views have zero outer scrollbars on 1440x900", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // 1. Landing page Screen 1 -> Screen 2 parallax curtain & chapter rail
+    await page.goto("/", { waitUntil: "networkidle" });
+    const rail = page.locator(".is-chapter-rail");
+    await expect(rail).toBeVisible();
+    await expect(page.locator(".is-scroll-cue")).toBeVisible();
+    await expect(rail.locator('button[aria-current="location"]')).toContainText("首屏");
+
+    await page.evaluate(() => document.getElementById("blogs")?.scrollIntoView({ behavior: "instant" as ScrollBehavior }));
+    await expect
+      .poll(async () =>
+        page.evaluate(() => Number.parseFloat(document.querySelector<HTMLElement>(".is-shell")?.style.getPropertyValue("--hero-p") || "0")),
+      )
+      .toBeGreaterThan(0.5);
+    await expect(rail.locator('button[aria-current="location"]')).toContainText("公开博客");
+
+    // 2. All 12 Studio views fit cleanly into 100dvh single screen with zero outer or sidebar scrollbars
+    await page.goto("/studio?view=home&demo=1", { waitUntil: "networkidle" });
+    for (const view of ["home", "library", "templates", "assets", "publish", "reviews", "team", "ask", "health", "connections", "settings", "editor"]) {
+      if (view === "editor") {
+        await page.goto("/studio?view=editor&doc=sea&space=journal&demo=1", { waitUntil: "domcontentloaded" });
+        await expect(page.locator(".vditor-ir pre.vditor-reset")).toBeVisible({ timeout: 15000 });
+      } else if (view !== "home") {
+        await page.locator(`.st-sidebar nav a[href*="view=${view}"]`).click();
+      }
+      await expect(page.locator(`.st-page[data-view="${view}"]`)).toBeVisible();
+      await page.waitForTimeout(120);
+
+      const metrics = await page.evaluate(() => {
+        const docEl = document.documentElement;
+        const nav = document.querySelector<HTMLElement>(".st-sidebar nav");
+        const stPage = document.querySelector<HTMLElement>(".st-page");
+        return {
+          outerOverflow: docEl.scrollHeight - window.innerHeight,
+          navOverflow: nav ? nav.scrollHeight - nav.clientHeight : 0,
+          pageOverflow: stPage ? stPage.scrollHeight - stPage.clientHeight : 0,
+        };
+      });
+
+      expect(metrics.outerOverflow, `outer overflow on ${view}`).toBeLessThanOrEqual(1);
+      expect(metrics.navOverflow, `sidebar nav overflow on ${view}`).toBeLessThanOrEqual(1);
+      expect(metrics.pageOverflow, `.st-page overflow on ${view}`).toBeLessThanOrEqual(2);
+    }
+
+    expect(errors).toEqual([]);
+  });
 });

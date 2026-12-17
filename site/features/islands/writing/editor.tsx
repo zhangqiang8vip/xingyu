@@ -2,8 +2,11 @@ import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEven
 import { createPortal } from "react-dom";
 import { estimateReadingMinutes } from "@/app/content-utils";
 import { Icon } from "../icons";
+import { MinimapOutline } from "../overflow-kit";
 import { request, studioUrl } from "../studio-kit";
 import { Kbd, SelectMenu, TagPillsInput } from "../ui-kit";
+import { useRegisterAskContext } from "../global-ask/context-bus";
+import { useRegisterEditorBridge } from "../global-ask/editor-bridge";
 import type { Writer } from "./api";
 import { EDITOR_BLOCKS, extractOutline, type EditorBlockCategory, type EditorBlockItem } from "./blocks-catalog";
 import { Pending, useRead, useTask } from "./common";
@@ -205,6 +208,60 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     () => (text.trim() ? text.trim().split(/\n\s*\n/).filter(Boolean).length : 0),
     [text],
   );
+  const activeSpaceName = useMemo(
+    () => spaces.find(s => s.id === selected)?.name ?? "",
+    [selected, spaces],
+  );
+
+  useRegisterAskContext(20, {
+    surface: "studio",
+    kind: "editor_draft",
+    lang: api.lang,
+    demo,
+    documentId: saved?.id,
+    spaceId: selected,
+    spaceName: activeSpaceName,
+    title: title.trim() || t("未命名草稿", "Untitled draft"),
+    content: summary.trim() ? `${summary.trim()}\n\n${text}` : text,
+    bottomOffset: 52,
+  });
+
+  const liveEditorStateRef = useRef({ saved, selected, title, summary, tagList, text, dirty });
+  liveEditorStateRef.current = { saved, selected, title, summary, tagList, text, dirty };
+
+  const editorBridgeCtrl = useMemo(
+    () => ({
+      getSnapshot: () => {
+        const cur = liveEditorStateRef.current;
+        return {
+          documentId: cur.saved?.id,
+          spaceId: cur.selected,
+          title: cur.title,
+          summary: cur.summary,
+          tags: [...cur.tagList],
+          markdown: cur.text,
+          dirty: cur.dirty,
+        };
+      },
+      setDocumentFields: (patch: { title?: string; summary?: string; tags?: string[]; markdown?: string }) => {
+        if (patch.title !== undefined) setTitle(patch.title);
+        if (patch.summary !== undefined) setSummary(patch.summary);
+        if (patch.tags !== undefined) setTagList(patch.tags);
+        if (patch.markdown !== undefined) {
+          setText(patch.markdown);
+          surfaceRef.current?.setMarkdown(patch.markdown);
+        }
+        setNotice(t("已应用 AI 编辑", "Applied AI edit"));
+      },
+      insertBlockAtCursor: (snippet: string) => {
+        surfaceRef.current?.insertBlock(snippet);
+      },
+      saveNow: () => save(),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [t],
+  );
+  useRegisterEditorBridge(editorBridgeCtrl);
 
   async function toggleRealtime() {
     if (!saved) return;
@@ -555,12 +612,12 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         </div>
 
         {outlineOpen && (
-          <aside className="wr-outline" aria-label={t("章节大纲", "Document outline")}>
-            <div className="wr-outline-head">
-              <strong>{t("章节大纲", "Outline")}</strong>
-              <span>{headings.length ? `${headings.length} ${t("节", "sec")}` : "H1–H3"}</span>
-            </div>
-            {headings.length === 0 ? (
+          headings.length === 0 ? (
+            <aside className="wr-outline" aria-label={t("章节大纲", "Document outline")}>
+              <div className="wr-outline-head">
+                <strong>{t("章节大纲", "Outline")}</strong>
+                <span>H1–H3</span>
+              </div>
               <div className="wr-outline-empty">
                 <p>{t("使用 # 标题语法或插入块菜单建立文章结构，大纲将在此实时同步。", "Add # headings or use /h2 to structure your article and navigate sections.")}</p>
                 {mode !== "preview" && (
@@ -573,23 +630,17 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                   </button>
                 )}
               </div>
-            ) : (
-              <nav className="wr-outline-list">
-                {headings.map((h, idx) => (
-                  <button
-                    key={`${h.line}-${h.text}`}
-                    type="button"
-                    data-level={h.level}
-                    className="wr-outline-item"
-                    onClick={() => jumpToOutline(h.text, idx)}
-                  >
-                    <span className="wr-outline-tag">H{h.level}</span>
-                    <span className="wr-outline-text">{h.text}</span>
-                  </button>
-                ))}
-              </nav>
-            )}
-          </aside>
+            </aside>
+          ) : (
+            <MinimapOutline
+              headings={headings}
+              articleRef={previewPaneRef}
+              onJump={jumpToOutline}
+              defaultPinned={headings.length <= 24}
+              lang={api.lang}
+              ariaLabel={t("章节大纲", "Document outline")}
+            />
+          )
         )}
       </div>
 
