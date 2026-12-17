@@ -384,6 +384,7 @@ export function buildAgentFleet(
 ): AgentProfile[] {
   const agentNames = new Set<string>();
   const presenceMap = new Map<string, AgentDevicePresence[]>();
+  const activeMessages = data.messages.filter(m => !m.retracted && !m.rewind_event);
 
   for (const relay of data.online_relays) {
     if (activeRoom && !relay.rooms.includes(activeRoom)) continue;
@@ -412,9 +413,13 @@ export function buildAgentFleet(
     }
   }
 
-  for (const msg of data.messages) {
+  for (const msg of activeMessages) {
     if (msg.from_agent && msg.from_agent !== "human") agentNames.add(msg.from_agent.toLowerCase());
     if (msg.to_agent && msg.to_agent !== "human") agentNames.add(msg.to_agent.toLowerCase());
+  }
+  for (const q of data.pending_decisions) {
+    if (q.from_agent && q.from_agent !== "human") agentNames.add(q.from_agent.toLowerCase());
+    if (q.to_agent && q.to_agent !== "human") agentNames.add(q.to_agent.toLowerCase());
   }
   for (const lease of data.active_leases) {
     if (lease.holder_agent && lease.holder_agent !== "human") agentNames.add(lease.holder_agent.toLowerCase());
@@ -428,10 +433,10 @@ export function buildAgentFleet(
     const heldLeases = data.active_leases.filter(l => l.holder_agent.toLowerCase() === agent);
     const openQuestion = data.pending_decisions.find(q => q.from_agent.toLowerCase() === agent);
 
-    const relatedMsgs = data.messages.filter(
+    const relatedMsgs = activeMessages.filter(
       m => m.from_agent?.toLowerCase() === agent || m.to_agent?.toLowerCase() === agent,
     );
-    const authoredMsgs = data.messages.filter(m => m.from_agent?.toLowerCase() === agent);
+    const authoredMsgs = activeMessages.filter(m => m.from_agent?.toLowerCase() === agent);
     const latestMsg = relatedMsgs[0];
     const latestAuthored = authoredMsgs[0];
     const latestParsed = latestAuthored ? parseRelayTelemetry(latestAuthored.body) : undefined;

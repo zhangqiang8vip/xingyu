@@ -38,6 +38,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		AutoAttach           bool           `json:"auto_attach"`
 		Model                string         `json:"model"`
 		Effort               string         `json:"effort"`
+		SnapshotSHA          string         `json:"snapshot_sha"`
+		TurnWatermark        int            `json:"turn_watermark"`
+		SupersedesID         string         `json:"supersedes_id"`
+		RewindAckID          string         `json:"rewind_ack_id"`
 		GitCommit            string         `json:"git_commit"`
 		RejectedAlternatives []string       `json:"rejected_alternatives"`
 		FromAgent            string         `json:"from_agent"`
@@ -107,6 +111,15 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if eff := strings.TrimSpace(in.Effort); eff != "" {
 		meta["effort"] = eff
+	}
+	if ssha := strings.TrimSpace(in.SnapshotSHA); ssha != "" {
+		meta["snapshot_sha"] = ssha
+	}
+	if in.TurnWatermark > 0 {
+		meta["turn_watermark"] = in.TurnWatermark
+	}
+	if sid := strings.TrimSpace(in.SupersedesID); sid != "" {
+		meta["supersedes_id"] = sid
 	}
 	if gc := strings.TrimSpace(in.GitCommit); gc != "" {
 		meta["git_commit"] = gc
@@ -246,11 +259,33 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND kind = 'question' AND status = 'open'`, rid)
 			}
 		}
-		return tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id)
 			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10)
 			RETURNING id, created_at
 		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID).Scan(&msgID, &createdAt)
+		if err != nil {
+			return err
+		}
+		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
+			_, _ = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'done',
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('retracted', true, 'superseded_by', $2::text),
+				    updated_at = NOW()
+				WHERE id = $1 AND room = $3
+			`, supID, msgID.String(), room)
+		}
+		if ackID, perr := uuid.Parse(strings.TrimSpace(in.RewindAckID)); perr == nil {
+			_, _ = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'done',
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('local_executed_by', $2::text, 'local_ack_id', $3::text),
+				    updated_at = NOW()
+				WHERE id = $1 AND room = $4 AND kind = 'checkpoint'
+			`, ackID, fromAgent, msgID.String(), room)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -357,6 +392,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	messages := make([]map[string]any, 0)
 	leases := make([]map[string]any, 0)
 	onlineRelays := make([]map[string]any, 0)
+	pendingRewinds := make([]map[string]any, 0)
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if claimFor != "" {
@@ -371,6 +407,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					  AND status = 'open'
 					  AND (target_node = '' OR LOWER(target_node) = LOWER($4))
 					  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+					  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 					ORDER BY created_at ASC
 					FOR UPDATE SKIP LOCKED
 					LIMIT $5
@@ -439,6 +476,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			  AND ($3 = '' OR kind = $3)
 			  AND ($4 = FALSE OR status = 'open')
 			  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
+			  AND ($5 = TRUE OR COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE)
 			  AND ($6 = '' OR COALESCE(metadata->>'session', '') = $6)
 			ORDER BY created_at DESC
 			LIMIT $7
@@ -500,6 +538,18 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				if eff, ok := metaMap["effort"].(string); ok && eff != "" {
 					item["effort"] = eff
 				}
+				if ssha, ok := metaMap["snapshot_sha"].(string); ok && ssha != "" {
+					item["snapshot_sha"] = ssha
+				}
+				if wm, ok := metaMap["turn_watermark"].(float64); ok && int(wm) > 0 {
+					item["turn_watermark"] = int(wm)
+				}
+				if rtr, ok := metaMap["retracted"].(bool); ok && rtr {
+					item["retracted"] = true
+				}
+				if rbid, ok := metaMap["retract_batch_id"].(string); ok && rbid != "" {
+					item["retract_batch_id"] = rbid
+				}
 				if docID != nil {
 					item["document_id"] = docID
 				}
@@ -507,6 +557,39 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 		rows.Close()
+
+		// 待本地 Relay 执行的代码与 CLI 会话检查点回退控制单
+		if rwRows, rwErr := tx.Query(ctx, `
+			SELECT id, room, metadata, created_at
+			FROM agent_room_messages
+			WHERE room = $1
+			  AND kind = 'checkpoint'
+			  AND status = 'open'
+			  AND COALESCE((metadata->>'rewind_event')::boolean, FALSE) = TRUE
+			ORDER BY created_at ASC LIMIT 10
+		`, room); rwErr == nil {
+			defer rwRows.Close()
+			for rwRows.Next() {
+				var rwid uuid.UUID
+				var rwm string
+				var rwMetaBytes []byte
+				var rwAt time.Time
+				if rwRows.Scan(&rwid, &rwm, &rwMetaBytes, &rwAt) == nil {
+					var rwMeta map[string]any
+					_ = json.Unmarshal(rwMetaBytes, &rwMeta)
+					rwItem := map[string]any{
+						"checkpoint_id": rwid,
+						"room":          rwm,
+						"at":            rwAt.Format(time.RFC3339),
+					}
+					for k, v := range rwMeta {
+						rwItem[k] = v
+					}
+					pendingRewinds = append(pendingRewinds, rwItem)
+				}
+			}
+			rwRows.Close()
+		}
 
 		// Fetch active (non-expired) resource leases in this room
 		lrows, lerr := tx.Query(ctx, `
@@ -593,6 +676,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		"messages":        messages,
 		"active_leases":   leases,
 		"online_relays":   onlineRelays,
+		"pending_rewinds": pendingRewinds,
 	}, nil
 }
 
@@ -871,6 +955,7 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			SELECT DISTINCT room
 			FROM agent_room_messages
 			WHERE COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			  AND ($1 = '' OR room = $1)
 			ORDER BY room LIMIT 50
 		`, roomFilter); qerr == nil {
@@ -911,6 +996,8 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			SELECT id, room, from_agent, to_agent, body, created_at
 			FROM agent_room_messages
 			WHERE kind = 'question' AND status = 'open'
+			  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			  AND ($1 = '' OR room = $1)
 			ORDER BY created_at DESC LIMIT 20
 		`, roomFilter); qerr == nil {
@@ -949,7 +1036,10 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		if rows, qerr := tx.Query(ctx, `
 			SELECT id, room, from_agent, body, metadata, created_at
 			FROM agent_room_messages
-			WHERE kind = 'decision' AND ($1 = '' OR room = $1)
+			WHERE kind = 'decision'
+			  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND ($1 = '' OR room = $1)
 			ORDER BY created_at DESC LIMIT 10
 		`, roomFilter); qerr == nil {
 			defer rows.Close()

@@ -6,10 +6,12 @@ import { AgentIcon } from "./agent-icons";
 import {
   distillDecisionToMemory,
   leaseResource,
+  rewindRoom,
   useRoom,
   type Lease,
   type Message,
   type Post,
+  type RewindMode,
   type Snapshot,
 } from "./api";
 import ChoiceCard from "./choice-card";
@@ -23,6 +25,7 @@ import {
   parseRelayTelemetry,
   type DiffFileStat,
 } from "./protocol";
+import RewindDialog, { type RewindDialogTarget } from "./rewind-dialog";
 import Topology from "./topology";
 import "./rooms.css";
 
@@ -82,6 +85,8 @@ export default function Rooms(props: StudioProps) {
   const [leaseAgent, setLeaseAgent] = useState("human");
   const [leaseNote, setLeaseNote] = useState("");
   const [leaseBusy, setLeaseBusy] = useState(false);
+  const [rewindTarget, setRewindTarget] = useState<RewindDialogTarget>();
+  const [rewindBusy, setRewindBusy] = useState(false);
 
   const [demoState, setDemoState] = useState<Snapshot>(() => demoRoomSnapshot(lang, ""));
   const [liveState, setLiveState] = useState<{
@@ -149,8 +154,10 @@ export default function Rooms(props: StudioProps) {
     if (!data || !activeAgentName) return [];
     const list = data.messages.filter(
       m =>
-        m.from_agent?.toLowerCase() === activeAgentName ||
-        m.to_agent?.toLowerCase() === activeAgentName,
+        !m.retracted &&
+        !m.rewind_event &&
+        (m.from_agent?.toLowerCase() === activeAgentName ||
+          m.to_agent?.toLowerCase() === activeAgentName),
     );
     return [...list].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }, [activeAgentName, data]);
@@ -179,7 +186,7 @@ export default function Rooms(props: StudioProps) {
       );
     }
     const recentDecisions = (data?.messages ?? [])
-      .filter(m => m.kind === "decision" || (m.kind === "question" && m.status === "open"))
+      .filter(m => !m.retracted && !m.rewind_event && (m.kind === "decision" || (m.kind === "question" && m.status === "open")))
       .slice(0, 4);
     if (recentDecisions.length) {
       lines.push(
@@ -268,7 +275,7 @@ export default function Rooms(props: StudioProps) {
         latestCommit?: string;
       }
     >();
-    for (const msg of data?.messages ?? []) {
+    for (const msg of (data?.messages ?? []).filter(m => !m.rewind_event)) {
       const parsed = parseRelayTelemetry(msg.body);
       const sess = msg.session || parsed.session || "default";
       const key = `${msg.room}/${sess}`;
@@ -300,18 +307,19 @@ export default function Rooms(props: StudioProps) {
   // Aggregate changed files across messages for Right Inspector Tab 1 ("变更")
   const aggregatedDiffFiles = useMemo(() => {
     const fileMap = new Map<string, DiffFileStat & { agent: string }>();
+    const liveMsgs = (data?.messages ?? []).filter(m => !m.retracted && !m.rewind_event);
     const sourceMsgs =
       stage === "desk" && activeAgentName
-        ? (data?.messages ?? []).filter(
+        ? liveMsgs.filter(
             m =>
               m.from_agent?.toLowerCase() === activeAgentName ||
               m.to_agent?.toLowerCase() === activeAgentName,
           )
-        : data?.messages ?? [];
+        : liveMsgs;
 
     const pool = sourceMsgs.some(m => Boolean(parseRelayTelemetry(m.body).diff))
       ? sourceMsgs
-      : data?.messages ?? [];
+      : liveMsgs;
 
     for (const m of pool) {
       const tele = parseRelayTelemetry(m.body);
@@ -513,6 +521,121 @@ export default function Rooms(props: StudioProps) {
       setNotice(t("已沉淀到长期记忆", "Saved to long-term memory"));
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function requestRewind(msg: Message, action: "rewind_to" | "retract_one") {
+    if (!data?.can_post) return;
+    const anchorMs = Date.parse(msg.at);
+    const laterCount = (data.messages ?? []).filter(
+      m =>
+        !m.retracted &&
+        !m.rewind_event &&
+        m.room === msg.room &&
+        (!msg.session || (m.session || "") === msg.session) &&
+        Date.parse(m.at) > anchorMs,
+    ).length;
+    setRewindTarget({
+      message: msg,
+      action: laterCount > 0 ? action : "retract_one",
+      retractCount: laterCount,
+    });
+  }
+
+  async function confirmRewind(mode: RewindMode) {
+    if (!rewindTarget || rewindBusy) return;
+    setRewindBusy(true);
+    const { message, action } = rewindTarget;
+    try {
+      if (demo) {
+        const batchId = `demo-rw-${Date.now().toString(36)}`;
+        const anchorMs = Date.parse(message.at);
+        const isVictim = (m: Message) =>
+          action === "retract_one"
+            ? m.id === message.id || m.reply_to_id === message.id
+            : m.room === message.room &&
+              (!message.session || (m.session || "") === message.session) &&
+              Date.parse(m.at) > anchorMs;
+        setDemoState(prev => {
+          const victimIds = new Set(prev.messages.filter(isVictim).map(m => m.id));
+          return {
+            ...prev,
+            messages: prev.messages.map(m =>
+              victimIds.has(m.id)
+                ? { ...m, retracted: true, retract_batch_id: batchId, retract_mode: mode, status: "done" }
+                : m,
+            ),
+            pending_decisions: prev.pending_decisions.filter(q => !victimIds.has(q.id)),
+            recent_decisions: prev.recent_decisions.filter(d => !victimIds.has(d.id)),
+            updated: new Date(),
+          };
+        });
+        setStepCursor(-1);
+        setNotice(
+          zh
+            ? `已模拟执行检查点撤回（模式：${mode}，可点灰条「撤销回退」）`
+            : `Simulated checkpoint rewind (${mode}, undoable)`,
+        );
+      } else {
+        const res = await rewindRoom({
+          room: message.room,
+          session: message.session,
+          action,
+          ...(action === "retract_one"
+            ? { retract_id: message.id }
+            : { to_message_id: message.id }),
+          mode,
+          reason: "studio_ui_rewind",
+        });
+        setStepCursor(-1);
+        refresh();
+        const docCount = res.doc_rollbacks?.length ?? 0;
+        setNotice(
+          zh
+            ? `已回退 ${res.retracted_count ?? 0} 条记录${docCount ? `、回滚 ${docCount} 篇文档` : ""}${res.local_pending ? "，正在通知在线终端还原工作区与会话" : ""}（批次 ${res.batch_id}）`
+            : `Rewound ${res.retracted_count ?? 0} step(s)${docCount ? ` & ${docCount} doc(s)` : ""} (batch ${res.batch_id})`,
+        );
+      }
+      setRewindTarget(undefined);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRewindBusy(false);
+    }
+  }
+
+  async function restoreRewindBatch(batchId: string, targetRoom: string) {
+    if (!batchId || rewindBusy) return;
+    setRewindBusy(true);
+    try {
+      if (demo) {
+        setDemoState(prev => ({
+          ...prev,
+          messages: prev.messages.map(m =>
+            m.retract_batch_id === batchId
+              ? { ...m, retracted: false, retract_batch_id: undefined, retract_mode: undefined }
+              : m,
+          ),
+          updated: new Date(),
+        }));
+        setNotice(t("已恢复该批次撤回记录", "Restored retracted batch"));
+      } else {
+        const res = await rewindRoom({
+          room: targetRoom || room || "default",
+          action: "restore",
+          batch_id: batchId,
+        });
+        refresh();
+        setNotice(
+          zh
+            ? `已恢复 ${res.restored_messages ?? 0} 条消息与 ${res.restored_docs ?? 0} 篇文档版本`
+            : `Restored ${res.restored_messages ?? 0} msg(s) & ${res.restored_docs ?? 0} doc(s)`,
+        );
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRewindBusy(false);
     }
   }
 
@@ -732,11 +855,14 @@ export default function Rooms(props: StudioProps) {
                     key={`${currentStepMsg.id}:${effectiveStepIdx}`}
                     message={currentStepMsg}
                     variant="desk"
+                    hasLaterSteps={effectiveStepIdx < agentSteps.length - 1}
                     lang={lang}
                     t={t}
                     canPost={data.can_post}
                     onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
                     onSaveMemory={saveDecisionToMemory}
+                    onRequestRewind={requestRewind}
+                    onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
                     onReplySession={m => {
                       const tele = parseRelayTelemetry(m.body);
                       focusConsole({
@@ -764,35 +890,89 @@ export default function Rooms(props: StudioProps) {
               )}
 
               {/* Mode 2: Compact Foldable Timeline */}
-              {data && stage === "timeline" && (
-                <div className="rm-feed">
-                  {data.messages.map((msg, idx) => (
-                    <ExecutionCard
-                      key={`${msg.id}:${feedAllFolded}`}
-                      message={msg}
-                      variant="feed"
-                      defaultFolded={feedAllFolded || idx >= 2}
-                      lang={lang}
-                      t={t}
-                      canPost={data.can_post}
-                      onFocusAgent={ag => {
-                        setSelectedAgent(ag.toLowerCase());
-                        setStage("desk");
-                      }}
-                      onSaveMemory={saveDecisionToMemory}
-                      onReplySession={m => {
-                        const tele = parseRelayTelemetry(m.body);
-                        focusConsole({
-                          kind: "dispatch",
-                          room: m.room,
-                          session: m.session || tele.session || "",
-                          to_agent: m.from_agent !== "human" ? m.from_agent : m.to_agent || "",
-                        });
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
+              {data && stage === "timeline" && (() => {
+                // 把连续同一 retract_batch_id 的已撤回消息合并为一行“已回退 N 步 · 撤销回退”印章
+                const timelineNodes: Array<
+                  | { type: "msg"; msg: Message; idx: number }
+                  | { type: "batch"; batchId: string; room: string; mode?: string; count: number; items: Message[] }
+                > = [];
+                data.messages.forEach((msg, idx) => {
+                  if (msg.rewind_event) return;
+                  if (msg.retracted && msg.retract_batch_id) {
+                    const last = timelineNodes[timelineNodes.length - 1];
+                    if (last && last.type === "batch" && last.batchId === msg.retract_batch_id) {
+                      last.count += 1;
+                      last.items.push(msg);
+                    } else {
+                      timelineNodes.push({
+                        type: "batch",
+                        batchId: msg.retract_batch_id,
+                        room: msg.room,
+                        mode: msg.retract_mode,
+                        count: 1,
+                        items: [msg],
+                      });
+                    }
+                  } else {
+                    timelineNodes.push({ type: "msg", msg, idx });
+                  }
+                });
+                return (
+                  <div className="rm-feed">
+                    {timelineNodes.map(node =>
+                      node.type === "batch" ? (
+                        <div className="rm-stamp is-retracted" key={`batch:${node.batchId}`}>
+                          <div className="rm-stamp-toggle">
+                            <span className="rm-chevron">⏪</span>
+                            <strong>{t(`已回退 ${node.count} 步记录`, `Rewound ${node.count} step(s)`)}</strong>
+                            <span className="rm-stamp-summary">
+                              {node.mode ? `${node.mode} · ` : ""}
+                              {node.items.map(x => `@${x.from_agent}`).join(", ")}
+                            </span>
+                            {data.can_post && (
+                              <button
+                                type="button"
+                                className="rm-text-btn"
+                                disabled={rewindBusy}
+                                onClick={() => void restoreRewindBatch(node.batchId, node.room)}
+                              >
+                                {t("撤销回退", "Undo rewind")}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <ExecutionCard
+                          key={`${node.msg.id}:${feedAllFolded}:${node.msg.retracted ? "r" : "a"}`}
+                          message={node.msg}
+                          variant="feed"
+                          defaultFolded={feedAllFolded || node.idx >= 2}
+                          hasLaterSteps={node.idx > 0}
+                          lang={lang}
+                          t={t}
+                          canPost={data.can_post}
+                          onFocusAgent={ag => {
+                            setSelectedAgent(ag.toLowerCase());
+                            setStage("desk");
+                          }}
+                          onSaveMemory={saveDecisionToMemory}
+                          onRequestRewind={requestRewind}
+                          onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
+                          onReplySession={m => {
+                            const tele = parseRelayTelemetry(m.body);
+                            focusConsole({
+                              kind: "dispatch",
+                              room: m.room,
+                              session: m.session || tele.session || "",
+                              to_agent: m.from_agent !== "human" ? m.from_agent : m.to_agent || "",
+                            });
+                          }}
+                        />
+                      ),
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Mode 3: Collapsible Session Swimlanes */}
               {data && stage === "lanes" && (
@@ -835,10 +1015,11 @@ export default function Rooms(props: StudioProps) {
                           <div className="rm-lane-body">
                             {lane.messages.map((m, i) => (
                               <ExecutionCard
-                                key={m.id}
+                                key={`${m.id}:${m.retracted ? "r" : "a"}`}
                                 message={m}
                                 variant="feed"
                                 defaultFolded={i >= 1}
+                                hasLaterSteps={i > 0}
                                 lang={lang}
                                 t={t}
                                 canPost={data.can_post}
@@ -847,6 +1028,8 @@ export default function Rooms(props: StudioProps) {
                                   setStage("desk");
                                 }}
                                 onSaveMemory={saveDecisionToMemory}
+                                onRequestRewind={requestRewind}
+                                onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
                                 onReplySession={msg =>
                                   focusConsole({
                                     kind: "dispatch",
@@ -894,6 +1077,8 @@ export default function Rooms(props: StudioProps) {
                         setStage("desk");
                       }}
                       onSaveMemory={saveDecisionToMemory}
+                      onRequestRewind={requestRewind}
+                      onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
                       onReplySession={m =>
                         focusConsole({ kind: "decision", room: m.room, session: m.session || "" })
                       }
@@ -938,6 +1123,15 @@ export default function Rooms(props: StudioProps) {
                     );
                   })}
                 </div>
+                {data.can_post && currentStepMsg && effectiveStepIdx < agentSteps.length - 1 && (
+                  <button
+                    type="button"
+                    className="rm-text-btn is-rewind"
+                    onClick={() => requestRewind(currentStepMsg, "rewind_to")}
+                  >
+                    {t(`⏪ 回退到第 ${effectiveStepIdx + 1} 步`, `⏪ Rewind to #${effectiveStepIdx + 1}`)}
+                  </button>
+                )}
                 <span className="rm-kbd-hint">←/→</span>
               </nav>
             )}
@@ -1187,6 +1381,16 @@ export default function Rooms(props: StudioProps) {
           )}
         </div>
       </div>
+
+      {rewindTarget && (
+        <RewindDialog
+          target={rewindTarget}
+          busy={rewindBusy}
+          t={t}
+          onCancel={() => !rewindBusy && setRewindTarget(undefined)}
+          onConfirm={mode => void confirmRewind(mode)}
+        />
+      )}
     </div>
   );
 }

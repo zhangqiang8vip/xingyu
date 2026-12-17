@@ -147,6 +147,7 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 				FROM agent_room_messages
 				WHERE kind = 'decision'
 				  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 				ORDER BY created_at DESC
 				LIMIT 5
 			`)

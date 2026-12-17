@@ -46,6 +46,7 @@ var mcpCoreToolSet = map[string]bool{
 	"memory_remember":  true,
 	"room_read":        true,
 	"room_post":        true,
+	"room_rewind":      true,
 	"room_lease":       true,
 	"knowledge_health": true,
 }
@@ -53,6 +54,7 @@ var mcpCoreToolSet = map[string]bool{
 var mcpWarRoomToolSet = map[string]bool{
 	"room_read":      true,
 	"room_post":      true,
+	"room_rewind":    true,
 	"room_lease":     true,
 	"context_pack":   true,
 	"document_get":   true,
@@ -235,7 +237,8 @@ func registerCoreTools() []ToolDef {
 		{Name: "proposal_review", Profile: "writer", Description: "Approve or reject an open proposal", InputSchema: obj(map[string]any{"proposal_id": str, "decision": str, "note": str}, "proposal_id", "decision")},
 		{Name: "conflict_resolve", Profile: "writer", Description: "Resolve a 3-way merge conflict with converged Markdown", InputSchema: obj(map[string]any{"conflict_id": str, "resolved_markdown": str}, "conflict_id", "resolved_markdown")},
 		{Name: "document_ingest_url", Profile: "writer", Description: "Fetch web URL safely as Markdown into a space", InputSchema: obj(map[string]any{"space_id": str, "url": str}, "space_id", "url")},
-		{Name: "room_post", Profile: "writer", Description: "Post War Room message (handoff/decision/question/status/review/dispatch/result). Supports session, session_title, native_session_id, auto_attach, model (or model@effort), effort, target_node, confirm_stale, git_commit, rejected_alternatives.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": map[string]any{"type": "boolean"}, "model": str, "effort": str, "git_commit": str, "rejected_alternatives": map[string]any{"type": "array", "items": str}, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": map[string]any{"type": "boolean"}, "kind": str, "document_id": str, "reply_to_id": str, "body": str}, "body")},
+		{Name: "room_post", Profile: "writer", Description: "Post War Room message (handoff/decision/question/status/review/dispatch/result). Supports session, session_title, native_session_id, auto_attach, model (or model@effort), effort, snapshot_sha, turn_watermark, supersedes_id, rewind_ack_id, target_node, confirm_stale, git_commit, rejected_alternatives.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": map[string]any{"type": "boolean"}, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": map[string]any{"type": "array", "items": str}, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": map[string]any{"type": "boolean"}, "kind": str, "document_id": str, "reply_to_id": str, "body": str}, "body")},
+		{Name: "room_rewind", Profile: "writer", Description: "Checkpoint rewind / retract in War Room (action: rewind_to|retract_one|restore; mode: full|messages_and_docs|messages). Retracts messages & bad decisions cleanly, rolls back knowledge docs, and signals Relay to restore git worktree & fork/rewind CLI session.", InputSchema: obj(map[string]any{"room": str, "session": str, "action": str, "to_message_id": str, "retract_id": str, "batch_id": str, "mode": str, "reason": str})},
 		{Name: "room_lease", Profile: "writer", Description: "Acquire/renew/release advisory file or resource lease in a room", InputSchema: obj(map[string]any{"room": str, "resource_key": str, "agent_name": str, "action": str, "ttl_minutes": num, "note": str}, "resource_key", "agent_name")},
 		{Name: "document_archive", Profile: "writer", Description: "Transition doc lifecycle (archive/trash/withdraw/restore)", InputSchema: obj(map[string]any{"document_id": str, "action": str, "idempotency_key": str}, "document_id", "action")},
 		{Name: "relation_create", Profile: "writer", Description: "Create citation relation (reference/embed/snapshot/republish/derived)", InputSchema: obj(map[string]any{"source_document_id": str, "target_uri": str, "target_document_id": str, "relation_type": str, "idempotency_key": str}, "source_document_id", "target_uri", "relation_type")},
@@ -905,6 +908,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)
+
+	case "room_rewind":
+		return s.HandleRoomRewind(ctx, pc, raw)
 
 	case "room_read":
 		return s.handleRoomRead(ctx, pc, raw)

@@ -154,6 +154,7 @@ const productManualMarkdown = `# XINGYU Playbook (Compact)
 - Reuse existing local CLI sessions via ` + "`native_session_id`" + ` or ` + "`auto_attach=true`" + `; pass ` + "`session_title`" + ` for unified ` + "`[XY:<room>/<session>] <title>`" + ` naming.
 - When a CLI posts ` + "`kind=\"question\"`" + ` (` + "`[NEED_DECISION]`" + `), show options to the user and reply with ` + "`room_post(kind=\"dispatch\", reply_to_id=<id>, session=<same>, to_agent=<same>)`" + `.
 - Pass ` + "`compact=true`" + ` to ` + "`room_read`" + ` to fold old chatter.
+- **Checkpoint Rewind**: Call ` + "`room_rewind(room, to_message_id|retract_id, mode='full'|'messages_and_docs'|'messages')`" + ` (or ` + "`action='restore', batch_id`" + `) to retract wrong steps/decisions, roll back docs, and signal Relay to restore Git worktrees & CLI sessions; or pass ` + "`supersedes_id`" + ` in ` + "`room_post`" + ` to replace an outdated card.
 
 ## 4. Knowledge Flywheel & Two-Tier Isolation
 - Record major choices with ` + "`room_post(kind=\"decision\", git_commit, rejected_alternatives)`" + `.

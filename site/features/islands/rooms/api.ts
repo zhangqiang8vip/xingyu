@@ -54,8 +54,13 @@ export type Message = Question & {
   claimed_by_node?: string;
   reply_to_id?: string;
   git_commit?: string;
+  snapshot_sha?: string;
   native_session_id?: string;
   rejected_alternatives?: string[];
+  retracted?: boolean;
+  retract_batch_id?: string;
+  retract_mode?: string;
+  rewind_event?: boolean;
 };
 
 export type Lease = {
@@ -243,8 +248,13 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
             effort: meta.effort ? String(meta.effort) : (m.effort ? String(m.effort) : undefined),
             reply_to_id: meta.reply_to_id ? String(meta.reply_to_id) : undefined,
             git_commit: meta.git_commit ? String(meta.git_commit) : undefined,
+            snapshot_sha: meta.snapshot_sha ? String(meta.snapshot_sha) : undefined,
             native_session_id: meta.native_session_id ? String(meta.native_session_id) : undefined,
             rejected_alternatives: normalizeStringArray(meta.rejected_alternatives),
+            retracted: Boolean(meta.retracted || m.retracted),
+            retract_batch_id: meta.retract_batch_id ? String(meta.retract_batch_id) : undefined,
+            retract_mode: meta.retract_mode ? String(meta.retract_mode) : undefined,
+            rewind_event: Boolean(meta.rewind_event || m.rewind_event),
           };
         });
       } catch {
@@ -384,6 +394,39 @@ export async function distillDecisionToMemory(room: string, body: string) {
       content: body,
       confidence: 0.95,
     }),
+  });
+}
+
+export type RewindMode = "full" | "messages_and_docs" | "messages";
+
+export type RewindInput = {
+  room: string;
+  session?: string;
+  action?: "rewind_to" | "retract_one" | "restore";
+  to_message_id?: string;
+  retract_id?: string;
+  batch_id?: string;
+  mode?: RewindMode;
+  reason?: string;
+};
+
+export type RewindResponse = {
+  ok: boolean;
+  batch_id: string;
+  room: string;
+  session?: string;
+  retracted_count?: number;
+  restored_messages?: number;
+  restored_docs?: number;
+  doc_rollbacks?: Array<{ document_id: string; title?: string; action: string }>;
+  local_pending?: boolean;
+};
+
+/** 触发四层检查点撤回 / 回退或按 batch_id 一键撤销回退。 */
+export async function rewindRoom(input: RewindInput): Promise<RewindResponse> {
+  return request<RewindResponse>("/api/v1/war-room/rewind", {
+    method: "POST",
+    body: JSON.stringify(input),
   });
 }
 

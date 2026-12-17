@@ -1441,6 +1441,83 @@ html[data-theme="dark"] .rm-rec-tag {
   color: var(--sea);
 }
 
+/* Checkpoint Rewind Modal & Retracted Stamp */
+.rm-text-btn.is-rewind:hover {
+  color: #d9534f;
+  background: color-mix(in srgb, #d9534f 10%, transparent);
+}
+.rm-stamp.is-retracted {
+  opacity: 0.66;
+  border-style: dashed;
+}
+.rm-stamp.is-retracted .rm-stamp-summary {
+  text-decoration: line-through;
+  color: var(--faint);
+}
+.rm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(12, 18, 28, 0.42);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.rm-rewind-dialog {
+  width: min(560px, 100%);
+  border-radius: 14px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  box-shadow: 0 22px 54px rgba(10, 18, 30, 0.24);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rm-rewind-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rm-rewind-head h3 {
+  margin: 0 0 4px;
+  font-size: 14.5px;
+  color: var(--tone);
+}
+.rm-rewind-opt {
+  padding: 9px 11px;
+  align-items: flex-start;
+}
+.rm-rewind-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.rm-rewind-copy strong {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--tone);
+}
+.rm-rewind-copy span {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--body);
+}
+.rm-rewind-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 4px;
+}
+
 /* Multi-Screen Responsive Adaptation (Desktop / Laptop / Tablet / Phone) */
 @media (max-width: 1180px) {
   .rm-panes {
