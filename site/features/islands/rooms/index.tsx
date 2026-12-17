@@ -9,6 +9,7 @@ import {
   rewindRoom,
   useRoom,
   type Lease,
+  type LiveAgentStream,
   type Message,
   type Post,
   type RewindMode,
@@ -17,7 +18,7 @@ import {
 import ChoiceCard from "./choice-card";
 import Composer, { type ConsoleTarget } from "./composer";
 import { demoRoomSnapshot } from "./demo";
-import ExecutionCard from "./execution-card";
+import ExecutionCard, { LiveStreamPanel } from "./execution-card";
 import FlowGraph from "./flow-graph";
 import {
   buildAgentFleet,
@@ -661,6 +662,24 @@ export default function Rooms(props: StudioProps) {
     return data.pending_decisions[0];
   }, [activeOpenQuestion, data?.pending_decisions]);
 
+  function matchLiveStream(msg: Message): LiveAgentStream | undefined {
+    const streams = data?.live_streams;
+    if (!streams?.length || msg.retracted) return undefined;
+    if (msg.kind !== "handoff" && msg.kind !== "dispatch" && msg.kind !== "status") return undefined;
+    if (msg.status === "done") return undefined;
+    const msgRoom = msg.room.toLowerCase();
+    const msgTo = (msg.to_agent || "").toLowerCase();
+    const msgFrom = (msg.from_agent || "").toLowerCase();
+    const msgSess = (msg.session || "").toLowerCase();
+    return streams.find(st => {
+      if (st.room.toLowerCase() !== msgRoom) return false;
+      if (st.reply_to_id && st.reply_to_id === msg.id) return true;
+      const ag = st.agent.toLowerCase();
+      if (msgTo !== ag && msgFrom !== ag) return false;
+      return !msgSess || msgSess === (st.session || "default").toLowerCase();
+    });
+  }
+
   const gridClass = [
     "rm-panes",
     leftCollapsed ? "is-left-mini" : "",
@@ -849,31 +868,45 @@ export default function Rooms(props: StudioProps) {
               )}
 
               {/* Mode 1 (Default): Single-Step Agent Desk */}
-              {data && stage === "desk" && (
-                currentStepMsg ? (
-                  <ExecutionCard
-                    key={`${currentStepMsg.id}:${effectiveStepIdx}`}
-                    message={currentStepMsg}
-                    variant="desk"
-                    hasLaterSteps={effectiveStepIdx < agentSteps.length - 1}
-                    lang={lang}
-                    t={t}
-                    canPost={data.can_post}
-                    onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
-                    onSaveMemory={saveDecisionToMemory}
-                    onRequestRewind={requestRewind}
-                    onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
-                    onReplySession={m => {
-                      const tele = parseRelayTelemetry(m.body);
-                      focusConsole({
-                        kind: "dispatch",
-                        room: m.room,
-                        session: m.session || tele.session || "",
-                        to_agent: activeAgentName,
-                      });
-                    }}
-                  />
-                ) : (
+              {data && stage === "desk" && (() => {
+                const deskLive = activeProfile?.liveStream;
+                const matchedOnStep = currentStepMsg ? matchLiveStream(currentStepMsg) : undefined;
+                if (currentStepMsg) {
+                  return (
+                    <>
+                      {deskLive && !matchedOnStep && (
+                        <LiveStreamPanel stream={deskLive} t={t} standalone />
+                      )}
+                      <ExecutionCard
+                        key={`${currentStepMsg.id}:${effectiveStepIdx}`}
+                        message={currentStepMsg}
+                        liveStream={matchedOnStep}
+                        variant="desk"
+                        hasLaterSteps={effectiveStepIdx < agentSteps.length - 1}
+                        lang={lang}
+                        t={t}
+                        canPost={data.can_post}
+                        onFocusAgent={ag => setSelectedAgent(ag.toLowerCase())}
+                        onSaveMemory={saveDecisionToMemory}
+                        onRequestRewind={requestRewind}
+                        onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
+                        onReplySession={m => {
+                          const tele = parseRelayTelemetry(m.body);
+                          focusConsole({
+                            kind: "dispatch",
+                            room: m.room,
+                            session: m.session || tele.session || "",
+                            to_agent: activeAgentName,
+                          });
+                        }}
+                      />
+                    </>
+                  );
+                }
+                if (deskLive) {
+                  return <LiveStreamPanel stream={deskLive} t={t} standalone />;
+                }
+                return (
                   <div className="rm-standby-desk">
                     <AgentIcon name={activeAgentName || "codex"} size={24} />
                     <strong>
@@ -886,8 +919,8 @@ export default function Rooms(props: StudioProps) {
                       )}
                     </p>
                   </div>
-                )
-              )}
+                );
+              })()}
 
               {/* Mode 2: Compact Foldable Timeline */}
               {data && stage === "timeline" && (() => {
@@ -945,8 +978,9 @@ export default function Rooms(props: StudioProps) {
                         <ExecutionCard
                           key={`${node.msg.id}:${feedAllFolded}:${node.msg.retracted ? "r" : "a"}`}
                           message={node.msg}
+                          liveStream={matchLiveStream(node.msg)}
                           variant="feed"
-                          defaultFolded={feedAllFolded || node.idx >= 2}
+                          defaultFolded={matchLiveStream(node.msg) ? false : (feedAllFolded || node.idx >= 2)}
                           hasLaterSteps={node.idx > 0}
                           lang={lang}
                           t={t}
@@ -1017,8 +1051,9 @@ export default function Rooms(props: StudioProps) {
                               <ExecutionCard
                                 key={`${m.id}:${m.retracted ? "r" : "a"}`}
                                 message={m}
+                                liveStream={matchLiveStream(m)}
                                 variant="feed"
-                                defaultFolded={i >= 1}
+                                defaultFolded={matchLiveStream(m) ? false : i >= 1}
                                 hasLaterSteps={i > 0}
                                 lang={lang}
                                 t={t}

@@ -346,6 +346,25 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
+	r.mux.HandleFunc("GET /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		w.Header().Set("Cache-Control", "no-store")
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"live_streams": r.svc.MCP.ActiveWarRoomStreams(pc, req.URL.Query().Get("room")),
+		})
+	}))
+	r.mux.HandleFunc("POST /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var raw json.RawMessage
+		if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&raw); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		res, err := r.svc.MCP.HandleWarRoomStreamPost(req.Context(), pc, raw)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
 	r.mux.HandleFunc("GET /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
 		if err != nil {

@@ -476,9 +476,26 @@ def run_parallel_workstreams(
         if invoke_stream_fn is not None:
             res = invoke_stream_fn({**st, "prompt": full_prompt, "agent": agent, "session": session, "model": model}, work_dir, branch)
         else:
+            handoff_id = ""
+            if url and pat:
+                try:
+                    hres = post_fn(url, pat, "room_post", {
+                        "room": room,
+                        "session": session,
+                        "from_agent": "orchestrator",
+                        "to_agent": agent,
+                        "kind": "handoff",
+                        "model": model,
+                        "target_node": node_id,
+                        "body": f"[Parallel Stream | {run_id}] @{agent} 正在隔离工作区实施：{', '.join(files) or session}",
+                    })
+                    handoff_id = str((hres or {}).get("message_id") or "")
+                except Exception:
+                    handoff_id = ""
             res = xy_relay.invoke_native_agent(
                 url, pat, agent, room, session, model, full_prompt,
                 work_dir, repo_dir, timeout_sec, safe=False, enforce_lease_hook=True,
+                stream_target_id=handoff_id, node_id=node_id,
             )
         return {
             "name": str(st.get("name") or session),
@@ -704,6 +721,7 @@ def run_roundtable_discussion(
     record_raw: bool = True,
     project_space_id: str = "",
     log_space_id: str = "",
+    node_id: str = "",
     invoke_fn: Callable[[dict[str, Any], str, Path], dict[str, Any]] | None = None,
     post_fn: Callable[[str, str, str, dict[str, Any]], dict[str, Any]] = xy_relay.mcp_call,
     kb_ensure_fn: Callable[..., dict[str, Any]] = xy_kb.ensure_project_knowledge,
@@ -842,6 +860,9 @@ def run_roundtable_discussion(
                 enforce_lease_hook=False,
                 session_title=resolved_title,
                 effort=p["effort"],
+                stream_target_id=p.get("handoff_message_id", ""),
+                display_sender=p["sender"],
+                node_id=node_id,
             )
         elapsed_s = raw_res.get("elapsed_s")
         if elapsed_s is None:

@@ -1,13 +1,101 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Icon } from "../icons";
 import { AgentIcon } from "./agent-icons";
-import { time, type Message, type Translate } from "./api";
+import { time, type LiveAgentStream, type Message, type Translate } from "./api";
 import { buildXingyuOpenCommand, parseRelayTelemetry } from "./protocol";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 
+const PHASE_LABELS: Record<string, [string, string]> = {
+  starting: ["启动中", "Starting"],
+  thinking: ["思考中", "Thinking"],
+  command: ["执行命令", "Command"],
+  editing: ["修改文件", "Editing"],
+  tool: ["调用工具", "Tool"],
+  responding: ["实时输出", "Streaming"],
+  error: ["异常", "Error"],
+};
+
+export function LiveStreamPanel({
+  stream,
+  t,
+  standalone = false,
+}: {
+  stream: LiveAgentStream;
+  t: Translate;
+  standalone?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const pair = PHASE_LABELS[stream.phase] ?? ["执行中", "Working"];
+  const phaseLabel = t(pair[0], pair[1]);
+  const hasDetail = Boolean(
+    stream.thought_tail || stream.output_tail || stream.recent_steps?.length || stream.files_touched?.length,
+  );
+
+  return (
+    <section
+      className={standalone ? "rm-live-panel is-standalone" : "rm-live-panel"}
+      aria-label={t("实时执行流", "Live execution stream")}
+    >
+      <div className="rm-live-head">
+        <span className="rm-dot is-work" aria-hidden="true" />
+        <strong className="rm-live-phase">{phaseLabel}</strong>
+        <code className="rm-live-action" title={stream.current_action}>
+          {stream.current_action}
+        </code>
+        <span className="rm-live-stats">
+          {stream.elapsed_s.toFixed(1)}s
+          {stream.files_touched?.length ? ` · ${stream.files_touched.length}${t(" 文件", " files")}` : ""}
+          {stream.commands_run ? ` · ${stream.commands_run}${t(" 命令", " cmds")}` : ""}
+        </span>
+        {hasDetail && (
+          <button
+            type="button"
+            className="rm-text-btn"
+            onClick={() => setExpanded(v => !v)}
+          >
+            {expanded ? t("收起", "Fold") : t("详情", "Details")}
+          </button>
+        )}
+      </div>
+
+      {expanded && hasDetail && (
+        <div className="rm-live-body">
+          {stream.recent_steps && stream.recent_steps.length > 0 && (
+            <div className="rm-live-steps">
+              {stream.recent_steps.slice(-5).map((step, i) => (
+                <code key={`${i}:${step}`} className="rm-live-step">
+                  {step}
+                </code>
+              ))}
+            </div>
+          )}
+
+          {stream.files_touched && stream.files_touched.length > 0 && (
+            <div className="rm-live-files">
+              <span>{t("涉及文件：", "Files:")}</span>
+              {stream.files_touched.slice(-6).map(fp => (
+                <code key={fp}>{fp}</code>
+              ))}
+            </div>
+          )}
+
+          {stream.thought_tail && (
+            <blockquote className="rm-live-thought">{stream.thought_tail}</blockquote>
+          )}
+
+          {stream.output_tail && (
+            <pre className="rm-live-output">{stream.output_tail}</pre>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 type Props = {
   message: Message;
+  liveStream?: LiveAgentStream;
   variant?: "desk" | "feed";
   defaultFolded?: boolean;
   hasLaterSteps?: boolean;
@@ -28,6 +116,7 @@ type Props = {
  */
 export default function ExecutionCard({
   message,
+  liveStream,
   variant = "desk",
   defaultFolded = false,
   hasLaterSteps = false,
@@ -214,6 +303,9 @@ export default function ExecutionCard({
           <Markdown>{telemetry.cleanMarkdown}</Markdown>
         </Suspense>
       </div>
+
+      {/* Real-Time Stream Pulse & Thought/Command/Output Tail for In-Flight Steps */}
+      {liveStream && <LiveStreamPanel stream={liveStream} t={t} />}
 
       {/* Compact Zed-style Minimal Diff Footprint */}
       {telemetry.diff && (
