@@ -69,9 +69,10 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
   const isCacheablePublicGet =
     env.APP_ENV !== "development" &&
     method === "GET" &&
-    targetPath.startsWith("/public/v1/") &&
+    (targetPath.startsWith("/public/v1/") || /^\/api\/v1\/blobs\/[0-9a-f-]{36}$/i.test(targetPath)) &&
     !request.headers.has("authorization") &&
-    !hasSessionCookie(request);
+    !hasSessionCookie(request) &&
+    !url.searchParams.has("access_token");
 
   const apiCacheKey = isCacheablePublicGet
     ? new Request(new URL(`/__xy_api_cache${targetPath}${url.search}`, url.origin), { method: "GET" })

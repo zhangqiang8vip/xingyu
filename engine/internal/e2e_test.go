@@ -508,7 +508,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		t.Fatalf("submit public comment: %v", err)
 	}
 
-	// Blob Magic Bytes guard
+	// Blob Magic Bytes guard + Public Publication Blob Whitelist Isolation
 	sess, err := blobSvc.CreateUploadSession(ctx, adminPC, "malicious.html")
 	if err != nil {
 		t.Fatalf("blob session: %v", err)
@@ -516,6 +516,72 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	if _, err := blobSvc.WriteAndFinalize(ctx, adminPC, sess.ID, strings.NewReader("<html><script>alert(1)</script></html>"), false); err == nil {
 		t.Fatalf("expected Magic Bytes guard to reject HTML upload")
 	}
+	png1x1 := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+		0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+		0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	privBlobSess, err := blobSvc.CreateUploadSession(ctx, adminPC, "private-draft.png")
+	if err != nil {
+		t.Fatalf("private blob session: %v", err)
+	}
+	privBlob, err := blobSvc.WriteAndFinalize(ctx, adminPC, privBlobSess.ID, bytes.NewReader(png1x1), false)
+	if err != nil {
+		t.Fatalf("finalize private blob: %v", err)
+	}
+	pubBlobSess, err := blobSvc.CreateUploadSession(ctx, adminPC, "public-cover.png")
+	if err != nil {
+		t.Fatalf("public blob session: %v", err)
+	}
+	pubBlob, err := blobSvc.WriteAndFinalize(ctx, adminPC, pubBlobSess.ID, bytes.NewReader(png1x1), false)
+	if err != nil {
+		t.Fatalf("finalize public blob: %v", err)
+	}
+	imgDoc, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
+		SpaceID:         boot.SpaceID,
+		Slug:            "post-with-embedded-blob",
+		Title:           "图文公开发布附件鉴权验证",
+		Summary:         "验证仅已发布文章引用的 Blob 允许匿名只读访问。",
+		ContentMarkdown: fmt.Sprintf("# 图文测试\n\n![cover](/api/engine/api/v1/blobs/%s)\n", pubBlob.ID.String()),
+		OwnershipType:   "personal",
+	})
+	if err != nil {
+		t.Fatalf("create image doc: %v", err)
+	}
+	imgPub, err := pubSvc.Publish(ctx, adminPC, pub.PublishInput{
+		SiteID:            boot.SiteID,
+		DocumentID:        imgDoc.ID,
+		DocumentVersionID: *imgDoc.HeadVersionID,
+		Slug:              "post-with-embedded-blob",
+		Visibility:        "public",
+	})
+	if err != nil {
+		t.Fatalf("publish image doc: %v", err)
+	}
+	// Private unreferenced blob MUST reject anonymous GET with 401
+	privResp, err := http.Get(ts.URL + "/api/v1/blobs/" + privBlob.ID.String())
+	if err != nil || privResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on anonymous private blob read, got %v %v", privResp, err)
+	}
+	_ = privResp.Body.Close()
+	// Published embedded blob MUST allow anonymous GET with 200 image/png
+	pubBlobResp, err := http.Get(ts.URL + "/api/v1/blobs/" + pubBlob.ID.String())
+	if err != nil || pubBlobResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on anonymous published blob read, got %v %v", pubBlobResp, err)
+	}
+	_ = pubBlobResp.Body.Close()
+	// Retracting the post MUST immediately revoke anonymous blob access
+	if err := pubSvc.Retract(ctx, adminPC, imgPub.LogicalPublicationID); err != nil {
+		t.Fatalf("retract image post: %v", err)
+	}
+	revokedResp, err := http.Get(ts.URL + "/api/v1/blobs/" + pubBlob.ID.String())
+	if err != nil || revokedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after retracting post, got %v %v", revokedResp, err)
+	}
+	_ = revokedResp.Body.Close()
 
 	// 13. Reproducible Concurrency Benchmark (50 goroutines × 4 requests = 200 ops each)
 	benchSearch := runConcurrentBench(50, 4, func() error {

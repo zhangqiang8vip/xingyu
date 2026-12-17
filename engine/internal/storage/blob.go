@@ -273,7 +273,7 @@ func (s *Service) OpenBlob(ctx context.Context, tenantID, blobID uuid.UUID) (*Bl
 	err := s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			SELECT id, tenant_id, content_sha256, object_key, storage_provider, mime_type, size_bytes, original_filename, lifecycle_state, uploaded_by, created_at, finalized_at
-			FROM blobs WHERE id = $1 AND lifecycle_state = 'finalized'
+			FROM blobs WHERE id = $1 AND lifecycle_state = 'finalized' AND deleted_at IS NULL
 		`, blobID).Scan(&rec.ID, &rec.TenantID, &rec.ContentSHA256, &rec.ObjectKey, &rec.StorageProvider, &rec.MIMEType, &rec.SizeBytes, &rec.OriginalFilename, &rec.LifecycleState, &rec.UploadedBy, &rec.CreatedAt, &rec.FinalizedAt)
 	})
 	if err != nil {

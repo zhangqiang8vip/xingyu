@@ -436,6 +436,34 @@ func StripMarkdownForList(posts []Publication) []Publication {
 	return out
 }
 
+// ResolvePublicBlobTenant checks whether blobID is explicitly referenced as a /blobs/<uuid> asset URL
+// inside at least one active, non-withdrawn public or unlisted publication snapshot.
+// Private workspace blobs not embedded in an active published snapshot return (uuid.Nil, false).
+func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID) (uuid.UUID, bool) {
+	if blobID == uuid.Nil {
+		return uuid.Nil, false
+	}
+	needle := "/blobs/" + strings.ToLower(blobID.String())
+	var tenantID uuid.UUID
+	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT p.tenant_id
+			FROM publications p
+			JOIN publication_sites s ON s.id = p.site_id
+			WHERE s.status = 'active'
+			  AND p.is_current = TRUE
+			  AND p.withdrawn_at IS NULL
+			  AND p.visibility IN ('public', 'unlisted')
+			  AND strpos(lower(p.snapshot_markdown), $1) > 0
+			LIMIT 1
+		`, needle).Scan(&tenantID)
+	})
+	if err != nil || tenantID == uuid.Nil {
+		return uuid.Nil, false
+	}
+	return tenantID, true
+}
+
 // GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx.
 func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) (*Site, *Publication, error) {
 	var site Site

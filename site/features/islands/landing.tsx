@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Footer, Header, Portrait, useLanguage, type Locale } from "./chrome";
 import { Icon } from "./icons";
-import { blogUrl, type Language, type Publication } from "./publication";
+import { blogUrl, postUrl, type Language, type Publication } from "./publication";
 import { useRegisterAskContext } from "./global-ask/context-bus";
 import "./landing.css";
 
@@ -60,7 +60,7 @@ function Explore({ publication, locale }: { publication: Publication | null; loc
             ? new Date(post.date).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric" })
             : "";
           const primaryTag = post.tags?.[0];
-          const href = blogUrl(publication) + "#read/" + encodeURIComponent(post.slug);
+          const href = postUrl(publication, post.slug);
           const staggerStyle = { "--stagger": idx + 1 } as CSSProperties;
 
           if (post.image) {

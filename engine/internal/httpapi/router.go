@@ -471,24 +471,47 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, rec)
 	}))
-	r.mux.HandleFunc("GET /api/v1/blobs/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.mux.HandleFunc("GET /api/v1/blobs/{id}", func(w http.ResponseWriter, req *http.Request) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
 			return
 		}
-		rec, rc, err := r.svc.Blob.OpenBlob(req.Context(), pc.TenantID, id)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
+		pc, authErr := r.authenticate(req)
+		var authOpenErr error
+		if authErr == nil {
+			rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), pc.TenantID, id)
+			if openErr == nil {
+				defer rc.Close()
+				r.writeBlobResponse(w, rec, rc, false)
+				return
+			}
+			authOpenErr = openErr
+		}
+		if r.svc.Pub != nil {
+			if !r.pubLimiter.Allow(req.RemoteAddr) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			if tenantID, ok := r.svc.Pub.ResolvePublicBlobTenant(req.Context(), id); ok {
+				rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), tenantID, id)
+				if openErr != nil {
+					domain.WriteError(w, "", openErr)
+					return
+				}
+				defer rc.Close()
+				if _, safe := storage.AllowedMIMEType(rec.MIMEType, rec.OriginalFilename); safe {
+					r.writeBlobResponse(w, rec, rc, authErr != nil)
+					return
+				}
+			}
+		}
+		if authErr == nil && authOpenErr != nil {
+			domain.WriteError(w, pc.RequestID, authOpenErr)
 			return
 		}
-		defer rc.Close()
-		w.Header().Set("Content-Type", rec.MIMEType)
-		if rec.MIMEType == "image/svg+xml" {
-			w.Header().Set("Content-Disposition", `attachment; filename="`+rec.OriginalFilename+`"`)
-		}
-		_, _ = io.Copy(w, rc)
-	}))
+		domain.WriteError(w, "", authErr)
+	})
 	r.mux.HandleFunc("POST /api/v1/publications/publish", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in pub.PublishInput
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
@@ -535,6 +558,37 @@ func (r *Router) registerRoutes() {
 	// ============================================================
 	// Public Read-Only SaaS Publication Endpoints (/public/v1/*)
 	// ============================================================
+	r.mux.HandleFunc("GET /public/v1/blobs/{id}", func(w http.ResponseWriter, req *http.Request) {
+		if !r.pubLimiter.Allow(req.RemoteAddr) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		id, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
+			return
+		}
+		if r.svc.Pub == nil {
+			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "blob not found", nil))
+			return
+		}
+		tenantID, ok := r.svc.Pub.ResolvePublicBlobTenant(req.Context(), id)
+		if !ok {
+			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "public blob not found", nil))
+			return
+		}
+		rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), tenantID, id)
+		if openErr != nil {
+			domain.WriteError(w, "", openErr)
+			return
+		}
+		defer rc.Close()
+		if _, safe := storage.AllowedMIMEType(rec.MIMEType, rec.OriginalFilename); !safe {
+			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "public blob not found", nil))
+			return
+		}
+		r.writeBlobResponse(w, rec, rc, true)
+	})
 	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts", func(w http.ResponseWriter, req *http.Request) {
 		if !r.pubLimiter.Allow(req.RemoteAddr) {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -617,4 +671,17 @@ func (r *Router) registerRoutes() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(r.svc.Pub.RenderLLMsTxt(site, posts)))
 	})
+}
+
+func (r *Router) writeBlobResponse(w http.ResponseWriter, rec *storage.BlobRecord, rc io.ReadCloser, publicCache bool) {
+	w.Header().Set("Content-Type", rec.MIMEType)
+	if publicCache {
+		w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}
+	if rec.MIMEType == "image/svg+xml" {
+		w.Header().Set("Content-Disposition", `attachment; filename="`+rec.OriginalFilename+`"`)
+	}
+	_, _ = io.Copy(w, rc)
 }

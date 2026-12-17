@@ -380,7 +380,7 @@ function answerFromLandingLocal(
         snippet: h.sec.text,
         tier: "blog",
         tierLabel: zh ? "站点公开文章" : "Public post",
-        href: `/blog/${encodeURIComponent(blogHandle)}#read/${encodeURIComponent(h.post.slug)}`,
+        href: `/blog/${encodeURIComponent(blogHandle)}/${encodeURIComponent(h.post.slug)}`,
       });
     }
   }

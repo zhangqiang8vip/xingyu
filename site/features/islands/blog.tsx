@@ -6,7 +6,7 @@ import { Header, Footer, Portrait, useLanguage, type Locale } from "./chrome";
 import { IslandAvatar } from "./avatar";
 import { Icon } from "./icons";
 import { OverflowTags, WarmTooltip } from "./overflow-kit";
-import { blogUrl, publicPath, type BlogResult, type Language, type Entry, type Publication } from "./publication";
+import { blogUrl, publicPath, type BlogResult, type Language, type Entry, type Publication, type ResolvedBlogPost } from "./publication";
 import { ArticleReader, CopyLink } from "./reader";
 import { useRegisterAskContext } from "./global-ask/context-bus";
 import "./blog.css";
@@ -183,7 +183,7 @@ function PublicPageView({ slug, sample, locale: { t } }: { slug: "about" | "conn
   </article>;
 }
 
-function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
+function Entries({ blog, locale, initialPost }: { blog: Publication; locale: Locale; initialPost?: ResolvedBlogPost | null }) {
   const { t } = locale;
   const [tab, setTab] = useState<"latest" | "archive" | "saved" | "about" | "connect">("latest");
   const [view, setView] = useState<"list" | "grid">("list");
@@ -258,12 +258,12 @@ function Entries({ blog, locale }: { blog: Publication; locale: Locale }) {
       {(term || tab === "saved") && <button onClick={() => { setQuery(""); setTab("latest"); }}>{t("查看最新文章", "View latest posts")}</button>}
     </div>}
     </>}
-    <ArticleReader blog={blog} locale={locale} />
+    <ArticleReader blog={blog} locale={locale} initialPost={initialPost} />
   </section>;
 }
 
-export default function Blog({ initialLanguage, result, primaryHandle }: {
-  initialLanguage: Language; result: BlogResult; primaryHandle: string;
+export default function Blog({ initialLanguage, result, primaryHandle, initialPost }: {
+  initialLanguage: Language; result: BlogResult; primaryHandle: string; initialPost?: ResolvedBlogPost | null;
 }) {
   const locale = useLanguage(initialLanguage);
   const { t, lang } = locale;
@@ -300,9 +300,9 @@ export default function Blog({ initialLanguage, result, primaryHandle }: {
     <main className="is-wrap">
       {blog ? <>
         <Identity blog={blog} locale={locale} />
-        <Entries blog={blog} locale={locale} key={blogUrl(blog)} />
+        <Entries blog={blog} locale={locale} initialPost={initialPost} key={blogUrl(blog)} />
       </> : <div className="is-empty" role="status">
-        <h1>{result === "missing" ? t("没有找到这个博客", "Blog not found") : t("暂时无法连接博客", "Blog unavailable")}</h1>
+        <h1>{result === "missing" ? t("没有找到这个博客或文章", "Blog or post not found") : t("暂时无法连接博客", "Blog unavailable")}</h1>
         {result === "unavailable" && <button type="button" onClick={() => location.reload()}>{t("重新加载", "Try again")}</button>}
         <a href="/#blogs" data-route-transition="none">{t("探索其他博客", "Explore other blogs")}</a>
       </div>}
