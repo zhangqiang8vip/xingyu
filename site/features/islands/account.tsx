@@ -51,7 +51,13 @@ export default function Account({ language, initial, unavailable }: { language: 
         show("login", t("密码已更新，请重新登录。", "Password changed. Please sign in."));
       } else {
         const target = new URL(location.href);
+        const returnTo = target.searchParams.get("return_to") || "";
+        if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/login")) {
+          location.replace(returnTo);
+          return;
+        }
         target.searchParams.delete("mode");
+        target.searchParams.delete("return_to");
         location.replace(target.pathname + target.search);
       }
     } catch {

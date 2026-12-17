@@ -1,8 +1,9 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import "@/features/islands/islands.css";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import AxisMark from "@/features/navigation/AxisMark";
+import { Wordmark } from "@/features/islands/icons";
 
 function AuthorizeContent() {
   const router = useRouter();
@@ -26,7 +27,7 @@ function AuthorizeContent() {
       .then((d) => {
         if (!d.user) {
           const ret = encodeURIComponent(window.location.pathname + window.location.search);
-          router.replace(`/login?return_to=${ret}`);
+          router.replace(`/studio?mode=login&return_to=${ret}`);
           return;
         }
         setUserEmail(d.user.email || d.user.displayName || "星屿创作者");
@@ -34,7 +35,7 @@ function AuthorizeContent() {
       })
       .catch(() => {
         const ret = encodeURIComponent(window.location.pathname + window.location.search);
-        router.replace(`/login?return_to=${ret}`);
+        router.replace(`/studio?mode=login&return_to=${ret}`);
       });
   }, [router]);
 
@@ -91,88 +92,134 @@ function AuthorizeContent() {
     }
   };
 
-  if (checking) {
-    return (
-      <div className="signin">
-        <div>
-          <AxisMark className="w-10 h-10" />
-          <h1>正在验证登录态…</h1>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="signin">
-      <div style={{ maxWidth: 440, textAlign: "left", alignItems: "stretch" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
-          <AxisMark className="w-7 h-7" />
-          <strong style={{ fontSize: 16 }}>星屿 OAuth 2.1 授权</strong>
-        </div>
-
-        <h1 style={{ fontSize: 22, margin: "0 0 8px", textAlign: "left" }}>
-          允许客户端访问你的知识库？
-        </h1>
-        <p style={{ margin: "0 0 18px", fontSize: 13.5, lineHeight: 1.6 }}>
-          当前账号：<strong>{userEmail}</strong>
-        </p>
-
-        <div
+    <div
+      className="is-shell"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        minHeight: "100svh",
+        background:
+          "radial-gradient(880px 440px at 14% -4%, rgba(17,104,220,.085), transparent 62%), var(--paper)",
+      }}
+    >
+      <header className="is-header is-wrap">
+        <Wordmark />
+      </header>
+      <main
+        style={{
+          flex: 1,
+          display: "grid",
+          placeItems: "center",
+          padding: "24px 20px 64px",
+        }}
+      >
+        <section
           style={{
-            padding: 14,
-            borderRadius: 14,
-            background: "var(--soft, #f5f5f7)",
-            border: "1px solid var(--line, rgba(0,0,0,.08))",
-            fontSize: 12.5,
-            display: "grid",
-            gap: 6,
-            marginBottom: 20,
+            width: "min(460px, 100%)",
+            padding: "32px 28px",
+            borderRadius: 26,
+            border: "1px solid var(--rule)",
+            background: "var(--paper)",
+            boxShadow: "var(--panel-shadow)",
           }}
         >
-          <div>
-            <span style={{ color: "var(--muted)" }}>客户端 ID：</span>
-            <code style={{ wordBreak: "break-all" }}>{clientId || "(未指定)"}</code>
-          </div>
-          <div>
-            <span style={{ color: "var(--muted)" }}>申请权限：</span>
-            <code>{scope}</code>
-          </div>
-          {redirectUri && (
-            <div>
-              <span style={{ color: "var(--muted)" }}>回调地址：</span>
-              <code style={{ wordBreak: "break-all" }}>{redirectUri}</code>
+          {checking ? (
+            <div style={{ display: "grid", gap: 10, padding: "12px 0" }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--sea)", letterSpacing: "0.05em" }}>
+                OAUTH 2.1 · MCP
+              </span>
+              <h1 style={{ fontSize: 22, margin: 0, color: "var(--tone)" }}>正在验证登录状态…</h1>
+              <p style={{ margin: 0, fontSize: 14, color: "var(--faint)" }}>
+                如未登录，将自动前往星屿登录页并在登录后返回授权。
+              </p>
             </div>
+          ) : (
+            <>
+              <span style={{ display: "inline-block", fontSize: 12, fontWeight: 650, color: "var(--sea)", letterSpacing: "0.05em", marginBottom: 8 }}>
+                OAUTH 2.1 · MCP AUTHORIZATION
+              </span>
+              <h1 style={{ fontSize: 23, lineHeight: 1.3, margin: "0 0 8px", color: "var(--tone)" }}>
+                允许客户端访问你的知识库？
+              </h1>
+              <p style={{ margin: "0 0 20px", fontSize: 14, lineHeight: 1.6, color: "var(--body)" }}>
+                当前已登录账号：<strong style={{ color: "var(--tone)" }}>{userEmail}</strong>
+              </p>
+
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 14,
+                  background: "var(--wash)",
+                  border: "1px solid var(--rule)",
+                  fontSize: 12.5,
+                  display: "grid",
+                  gap: 8,
+                  marginBottom: 22,
+                  color: "var(--body)",
+                }}
+              >
+                <div>
+                  <span style={{ color: "var(--faint)" }}>客户端 ID：</span>
+                  <code style={{ wordBreak: "break-all" }}>{clientId || "(未指定)"}</code>
+                </div>
+                <div>
+                  <span style={{ color: "var(--faint)" }}>申请权限：</span>
+                  <code>{scope}</code>
+                </div>
+                {redirectUri && (
+                  <div>
+                    <span style={{ color: "var(--faint)" }}>回调地址：</span>
+                    <code style={{ wordBreak: "break-all" }}>{redirectUri}</code>
+                  </div>
+                )}
+              </div>
+
+              {error && (
+                <p
+                  role="alert"
+                  style={{
+                    margin: "0 0 14px",
+                    padding: "10px 12px",
+                    borderRadius: 12,
+                    fontSize: 13,
+                    color: "#c62828",
+                    background: "rgba(213, 50, 50, 0.08)",
+                    border: "1px solid rgba(213, 50, 50, 0.18)",
+                  }}
+                >
+                  {error}
+                </p>
+              )}
+
+              <div style={{ display: "flex", gap: 10 }}>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleDecision(true)}
+                  className="is-btn is-primary"
+                  style={{
+                    flex: 1,
+                    background: "var(--tone)",
+                    color: "var(--paper)",
+                    borderColor: "transparent",
+                  }}
+                >
+                  {submitting ? "授权中…" : "允许访问"}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleDecision(false)}
+                  className="is-btn"
+                >
+                  拒绝
+                </button>
+              </div>
+            </>
           )}
-        </div>
-
-        {error && (
-          <p style={{ color: "var(--danger, #d53232)", fontSize: 13, margin: "0 0 14px" }}>
-            {error}
-          </p>
-        )}
-
-        <div style={{ display: "flex", gap: 10 }}>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(true)}
-            className="ui-button"
-            data-variant="primary"
-            style={{ flex: 1 }}
-          >
-            {submitting ? "授权中…" : "允许访问"}
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(false)}
-            className="ui-button"
-            data-variant="secondary"
-          >
-            拒绝
-          </button>
-        </div>
-      </div>
+        </section>
+      </main>
     </div>
   );
 }
@@ -181,10 +228,8 @@ export default function OAuthAuthorizePage() {
   return (
     <Suspense
       fallback={
-        <div className="signin">
-          <div>
-            <h1>加载授权页…</h1>
-          </div>
+        <div className="is-shell" style={{ minHeight: "100svh", display: "grid", placeItems: "center" }}>
+          <p style={{ color: "var(--faint)", fontSize: 14 }}>加载授权页…</p>
         </div>
       }
     >
