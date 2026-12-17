@@ -765,6 +765,66 @@ def _watch_claude_us_sse(
     return t
 
 
+class StreamTimeoutError(subprocess.TimeoutExpired):
+    """事件驱动流式超时异常，保留超时类型（空闲假死 vs 硬上限）与已收集的实时输出/现场快照。"""
+
+    def __init__(
+        self,
+        cmd: Any,
+        timeout: float,
+        *,
+        reason: str = "idle_timeout",
+        partial_stdout: str = "",
+        partial_stderr: str = "",
+        snapshot: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(cmd, timeout, output=partial_stdout, stderr=partial_stderr)
+        self.reason = reason
+        self.partial_stdout = partial_stdout
+        self.partial_stderr = partial_stderr
+        self.snapshot = snapshot or {}
+
+
+def _is_terminal_cli_event(raw_line: str) -> tuple[bool, bool]:
+    """
+    识别 CLI 流式协议中的终结结果事件。
+    返回 `(is_terminal, is_clean_success)`，以便在收到完整终包后进入短宽限即时收口（避免孤儿进程阻塞）。
+    """
+    line = (raw_line or "").strip()
+    if not (line.startswith("{") and line.endswith("}")):
+        return False, False
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return False, False
+    if not isinstance(obj, dict):
+        return False, False
+    ev = str(obj.get("event") or "").strip().lower()
+    tp = str(obj.get("type") or "").strip().lower()
+    if ev == "result":
+        res = obj.get("result")
+        st = str((res.get("status") if isinstance(res, dict) else None) or obj.get("status") or "").strip().upper()
+        ok = (st in ("", "SUCCESS")) and (obj.get("is_error") is not True)
+        return True, ok
+    if tp == "result":
+        ok = (obj.get("is_error") is not True) and (str(obj.get("subtype") or "").strip().lower() != "error")
+        return True, ok
+    if tp == "turn.completed":
+        return True, True
+    if tp == "turn.failed":
+        return True, False
+    return False, False
+
+
+def has_clean_terminal_result(stdout: str) -> bool:
+    """判断累计流式 stdout 中是否已包含无报错的终结结果包（用于终包后温和终止挂起句柄时判定成功）。"""
+    for raw_line in (stdout or "").splitlines():
+        is_term, is_clean = _is_terminal_cli_event(raw_line)
+        if is_term and is_clean:
+            return True
+    return False
+
+
 def run_streaming_subprocess(
     proc: Any,
     *,
@@ -781,6 +841,9 @@ def run_streaming_subprocess(
     repo_root: Path | None = None,
     stdin_text: str | None = None,
     timeout_sec: float = 180.0,
+    idle_timeout_sec: float | None = None,
+    hard_timeout_sec: float | None = None,
+    post_result_grace_sec: float = 15.0,
     mcp_url: str = "",
     pat: str = "",
     claude_us_url: str = "http://127.0.0.1:18765",
@@ -789,15 +852,30 @@ def run_streaming_subprocess(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[str, str]:
     """
-    以非阻塞逐行流式方式消费已启动的 CLI 子进程 stdout/stderr：
+    以非阻塞事件驱动方式消费已启动的 CLI 子进程 stdout/stderr：
       - 若传入的是单元测试中的 `FakeProc`（无 `.stdout` 管道对象），平滑退化为 `.communicate()` 兼容旧测试；
-      - 真实子进程运行期间同步更新终端脉搏、本地实时快照文件与云端 SSE 直播流；
-      - 超时抛出 `subprocess.TimeoutExpired`，返回值与 `proc.communicate()` 保持完全一致 `(stdout_txt, stderr_txt)`。
+      - 活跃续期：只要子进程持续产出新流式行或 SSE 事件就刷新空闲计时，绝不提前误杀正常干活的任务；
+      - 终包即时收口：检测到完整终结 `result` / `turn.completed` 事件后等待短宽限，若子进程仅因残留句柄挂起则直接收口返回；
+      - 仅当连续静默超时（`idle_timeout`）或触及硬上限（`hard_timeout`）才抛出保留现场快照的 `StreamTimeoutError`。
     """
     if getattr(proc, "stdout", None) is None:
         if stdin_text is not None:
             return proc.communicate(input=stdin_text, timeout=timeout_sec)
         return proc.communicate(timeout=timeout_sec)
+
+    base_timeout = max(0.05, float(timeout_sec or 180.0))
+    if idle_timeout_sec is not None:
+        idle_budget = max(0.05, float(idle_timeout_sec))
+    elif base_timeout < 60.0:
+        idle_budget = base_timeout
+    else:
+        idle_budget = max(240.0, base_timeout)
+    if hard_timeout_sec is not None:
+        hard_budget = max(idle_budget, float(hard_timeout_sec))
+    elif base_timeout < 60.0:
+        hard_budget = max(base_timeout * 2.0, idle_budget + 1.0)
+    else:
+        hard_budget = max(base_timeout * 2.0, base_timeout + 300.0, 900.0)
 
     actor = (display_sender or agent or "agent").strip()
     state = LiveStreamState(
@@ -812,6 +890,10 @@ def run_streaming_subprocess(
     )
     pub = CloudStreamPublisher(mcp_url, pat, room=room, node_id=node_id)
     state_lock = threading.Lock()
+    io_lock = threading.Lock()
+    wake_event = threading.Event()
+    proc_exited = threading.Event()
+    activity: dict[str, Any] = {"last_ts": time.monotonic(), "result_ts": None}
     last_print_ts = 0.0
     last_printed_action = ""
 
@@ -859,6 +941,8 @@ def run_streaming_subprocess(
     x99_stop = threading.Event()
     if (agent or "").strip().lower() == "claude-us":
         def _on_x99(s_code: str, s_detail: str) -> None:
+            activity["last_ts"] = time.monotonic()
+            wake_event.set()
             phase_map = {
                 "translating": "thinking",
                 "typing": "tool",
@@ -879,7 +963,14 @@ def run_streaming_subprocess(
     def _read_stdout() -> None:
         try:
             for raw_line in iter(proc.stdout.readline, ""):
-                stdout_lines.append(raw_line)
+                with io_lock:
+                    stdout_lines.append(raw_line)
+                activity["last_ts"] = time.monotonic()
+                if activity["result_ts"] is None:
+                    is_term, _ = _is_terminal_cli_event(raw_line)
+                    if is_term:
+                        activity["result_ts"] = time.monotonic()
+                wake_event.set()
                 with state_lock:
                     changed = ingest_cli_stream_line(agent, raw_line, state, work_dir, repo_root)
                 if changed:
@@ -896,7 +987,10 @@ def run_streaming_subprocess(
         try:
             if getattr(proc, "stderr", None) is not None:
                 for raw_line in iter(proc.stderr.readline, ""):
-                    stderr_chunks.append(raw_line)
+                    with io_lock:
+                        stderr_chunks.append(raw_line)
+                    activity["last_ts"] = time.monotonic()
+                    wake_event.set()
         except Exception:
             pass
         finally:
@@ -906,22 +1000,93 @@ def run_streaming_subprocess(
             except Exception:
                 pass
 
+    def _wait_proc() -> None:
+        try:
+            proc.wait()
+        except Exception:
+            pass
+        finally:
+            proc_exited.set()
+            wake_event.set()
+
     t_out = threading.Thread(target=_read_stdout, name="xingyu-stdout-stream", daemon=True)
     t_err = threading.Thread(target=_read_stderr, name="xingyu-stderr-stream", daemon=True)
+    t_wait = threading.Thread(target=_wait_proc, name="xingyu-proc-wait", daemon=True)
     t_out.start()
     t_err.start()
+    t_wait.start()
 
-    try:
-        proc.wait(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
+    start_mono = time.monotonic()
+    hard_deadline = start_mono + hard_budget
+    grace_sec = max(0.05, float(post_result_grace_sec))
+    timed_out_reason = ""
+    timed_out_sec = idle_budget
+
+    while not proc_exited.is_set():
+        wake_event.clear()
+        if proc_exited.is_set():
+            break
+
+        now = time.monotonic()
+        res_ts = activity["result_ts"]
+        if res_ts is not None and now - res_ts >= grace_sec:
+            # 终结结果已收齐但进程仍未退出，温和终止残余句柄后直接收口返回
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            break
+
+        if now >= hard_deadline:
+            timed_out_reason = "hard_timeout"
+            timed_out_sec = hard_budget
+            break
+
+        last_ts = activity["last_ts"]
+        idle_deadline = last_ts + idle_budget
+        if now >= idle_deadline:
+            timed_out_reason = "idle_timeout"
+            timed_out_sec = idle_budget
+            break
+
+        next_deadline = min(idle_deadline, hard_deadline)
+        if res_ts is not None:
+            next_deadline = min(next_deadline, res_ts + grace_sec)
+        wait_for = max(0.01, next_deadline - now)
+        wake_event.wait(timeout=wait_for)
+
+    if timed_out_reason:
         x99_stop.set()
-        err_snap = _emit_snapshot(done=True, error=f"timeout after {int(timeout_sec)}s")
+        with state_lock:
+            pre_err_action = state.current_action
+        with io_lock:
+            p_out = "".join(stdout_lines)
+            p_err = "".join(stderr_chunks)
+        label = "hard timeout" if timed_out_reason == "hard_timeout" else "idle timeout (no stream output)"
+        dur_label = f"{timed_out_sec:.1f}s" if timed_out_sec < 10 else f"{int(round(timed_out_sec))}s"
+        err_msg = f"{label} after {dur_label}"
+        err_snap = _emit_snapshot(done=True, error=err_msg)
+        if pre_err_action:
+            err_snap["last_action"] = pre_err_action
         pub.close(err_snap)
-        raise
+        raise StreamTimeoutError(
+            getattr(proc, "args", agent),
+            timed_out_sec,
+            reason=timed_out_reason,
+            partial_stdout=p_out,
+            partial_stderr=p_err,
+            snapshot=err_snap,
+        )
 
     x99_stop.set()
     t_out.join(timeout=2.0)
     t_err.join(timeout=2.0)
+    t_wait.join(timeout=1.0)
     final_snap = _emit_snapshot(done=True)
     pub.close(final_snap)
-    return "".join(stdout_lines), "".join(stderr_chunks)
+    with io_lock:
+        return "".join(stdout_lines), "".join(stderr_chunks)

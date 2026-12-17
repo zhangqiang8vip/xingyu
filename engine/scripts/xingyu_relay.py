@@ -34,10 +34,17 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_MCP_URL = "https://zhangwansen.click/mcp"
+CONFIG_PATH = Path.home() / ".xingyu" / "config.json"
 NODE_CONFIG_PATH = Path.home() / ".xingyu" / "relay-node.json"
 SESSIONS_PATH = Path.home() / ".xingyu" / "relay-sessions.json"
 NODE_INSTALL_ROOT = Path(r"D:\dev\mise\data\installs\node")
 UA = "XingyuRelay/2.6"
+
+# 永久仅限纯英文通道的 Agent（提示词、日志、代码、Diff、注释、审计上下文与标题均严禁中文）
+ENGLISH_ONLY_AGENTS = frozenset({"claude", "claude-us"})
+# 低 Token 保护期内默认仅限只读问答/思路咨询（safe=True）的 Agent；可通过环境变量或 config.json 解除
+DEFAULT_QA_ONLY_AGENTS = frozenset({"claude", "claude-us"})
+_CHINESE_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff5e]")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xingyu_sessions as xy_sess  # noqa: E402
@@ -277,6 +284,75 @@ def is_human_only_agent(agent: str) -> bool:
     return (agent or "").strip().lower() == "claude-us"
 
 
+def is_english_only_agent(agent: str) -> bool:
+    """判断目标 Agent 是否受永久纯英文边界约束（任何出站内容严禁含中文）。"""
+    return (agent or "").strip().lower() in ENGLISH_ONLY_AGENTS
+
+
+def contains_chinese_text(text: str) -> bool:
+    """检测文本中是否包含汉字、CJK 扩展汉字或全角中文标点。"""
+    return bool(_CHINESE_CHAR_RE.search(text or ""))
+
+
+def find_chinese_snippet(text: str, max_len: int = 32) -> str:
+    """提取首个命中中文的片段，便于阻断报错定位（不包含敏感环境变量，仅短片段）。"""
+    m = _CHINESE_CHAR_RE.search(text or "")
+    if not m:
+        return ""
+    start = max(0, m.start() - 6)
+    end = min(len(text or ""), start + max_len)
+    return (text or "")[start:end].replace("\n", " ").strip()
+
+
+def validate_english_only_outbound(agent: str, *texts: str) -> tuple[bool, str]:
+    """对永久纯英文通道执行出站零中文硬拦截，发现中文即拒绝调度。"""
+    a = (agent or "").strip().lower()
+    if a not in ENGLISH_ONLY_AGENTS:
+        return True, ""
+    for chunk in texts:
+        if chunk and contains_chinese_text(chunk):
+            snippet = find_chinese_snippet(chunk)
+            return False, (
+                f"BLOCKED ({a}): strict English-only policy forbids any Chinese in prompts, "
+                f"logs, code, comments, diffs, titles, or audit context (detected: {snippet!r}). "
+                f"Translate all content to pure English before retrying."
+            )
+    return True, ""
+
+
+def get_qa_only_agents() -> set[str]:
+    """读取当前仅限问答（禁止写代码/重度执行）的 Agent 列表，默认锁定 claude 与 claude-us。"""
+    env_val = os.environ.get("XINGYU_QA_ONLY_AGENTS")
+    if env_val is not None:
+        raw = env_val.strip().lower()
+        if raw in ("", "none", "off", "false", "0"):
+            return set()
+        return {item.strip().lower() for item in raw.split(",") if item.strip()}
+    try:
+        if CONFIG_PATH.is_file():
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict) and "qa_only_agents" in cfg and isinstance(cfg["qa_only_agents"], list):
+                return {str(item).strip().lower() for item in cfg["qa_only_agents"] if str(item).strip()}
+    except Exception:
+        pass
+    return set(DEFAULT_QA_ONLY_AGENTS)
+
+
+def is_qa_only_agent(agent: str) -> bool:
+    """判断目标 Agent 当前是否处于低 Token 仅限问答保护状态。"""
+    return (agent or "").strip().lower() in get_qa_only_agents()
+
+
+def sanitize_english_session_title(title: str, room: str = "", session_name: str = "") -> str:
+    """确保传给纯英文通道的会话标题不含中文；含中文时降级为纯 ASCII slug 或空串。"""
+    clean = (title or "").strip()
+    if clean and not contains_chinese_text(clean):
+        return clean
+    if room or session_name:
+        return f"{sanitize_slug(room or 'default')}-{sanitize_slug(session_name or 'default')}"
+    return ""
+
+
 def sanitize_human_prompt_for_claude_us(prompt: str) -> str:
     """作为 claude-us 出站最终防火墙，剥离任何星屿编排前缀、席位标签与输出契约，仅保留真人自然提问正文。"""
     raw = (prompt or "").strip()
@@ -319,10 +395,8 @@ def uses_stdin_prompt(agent: str, prompt: str) -> bool:
 
 
 def should_claude_us_return_zh(prompt: str, model: str = "") -> bool:
-    """默认原样拿回 Claude 原始 Markdown（零回译失真，供 Agent 直接消费）；仅显式指定 zh 或设置 CLAUDE_US_ZH=1 时开启 `--zh`。"""
-    if str(os.environ.get("CLAUDE_US_ZH") or "").strip().lower() in ("1", "true", "yes"):
-        return True
-    return (model or "").strip().lower() in {"zh", "claude-zh", "us-zh"}
+    """全链路零中文红线下永久禁用 `--zh` 中文回译。"""
+    return False
 
 
 def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[str, str]:
@@ -392,8 +466,9 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if eff:
             cmd += ["--effort", eff]
-        if unified_title:
-            cmd += ["--name", unified_title]
+        safe_title = sanitize_english_session_title(unified_title)
+        if safe_title:
+            cmd += ["--name", safe_title]
         if native_session:
             cmd += ["--resume", native_session]
             if fork_session:
@@ -409,8 +484,6 @@ def build_official_cli_cmd(
         cmd = [*base, "--json", "--timeout", str(clamped_timeout)]
         if not native_session or fork_session:
             cmd.append("-n")
-        if should_claude_us_return_zh(clean_prompt, m):
-            cmd.append("--zh")
         if not uses_stdin_prompt("claude-us", clean_prompt):
             cmd.append(clean_prompt)
         return cmd
@@ -439,7 +512,7 @@ def build_official_cli_cmd(
             if fork_session:
                 cmd += ["--fork-session"]
         if safe:
-            cmd += ["--permission-mode", "plan", "--always-approve"]
+            cmd += ["--permission-mode", "plan", "--always-approve", "--disallowed-tools", "use_tool,ask_user_question"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions", "--always-approve"]
         cmd += ["--single", prompt, "--output-format", "streaming-messages-json" if stream else "json"]
@@ -596,7 +669,18 @@ def extract_cli_json_error(stdout: str) -> str:
         return ""
     for obj in objects:
         if obj.get("is_error") is True:
-            err_msg = obj.get("result") if isinstance(obj.get("result"), str) else obj.get("error")
+            err_msg = (
+                obj.get("result")
+                if isinstance(obj.get("result"), str) and obj.get("result").strip()
+                else obj.get("error")
+            )
+            if not err_msg and isinstance(obj.get("errors"), list):
+                err_msg = "; ".join(str(x).strip() for x in obj["errors"] if str(x).strip())
+            if not err_msg:
+                sub = str(obj.get("subtype") or "").strip()
+                stop_r = str(obj.get("stop_reason") or "").strip()
+                if sub or stop_r:
+                    err_msg = f"{sub} (stop_reason={stop_r})" if (sub and stop_r) else (sub or f"stop_reason={stop_r}")
             return str(err_msg or "cli returned is_error=true").strip()
         nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
         candidates = [obj, nested_res] if nested_res else [obj]
@@ -806,6 +890,27 @@ def invoke_native_agent(
     clean_model, clean_effort = parse_model_and_effort(model, effort)
     display_model = format_model_with_effort(clean_model, clean_effort)
     skey = f"{room}:{session_name}:{agent}"
+
+    # 守卫 A：低 Token 保护期内，qa_only Agent 仅允许 safe=True 的只读问答/思路咨询
+    if is_qa_only_agent(agent) and not safe:
+        return {
+            "ok": False,
+            "blocked": True,
+            "blocked_reason": "qa_only_low_token",
+            "agent": agent,
+            "model": display_model,
+            "effort": clean_effort,
+            "session": session_name,
+            "session_id": None,
+            "unified_title": "",
+            "session_resolution": "blocked",
+            "error": (
+                f"BLOCKED ({agent}): currently restricted to Q&A / architecture guidance only "
+                f"(low token protection; safe=True required, coding/write dispatches are disabled)."
+            ),
+            "elapsed_s": 0.0,
+        }
+
     rewind_note = xy_rewind.consume_rewind_context_note(room, session_name, agent)
     resolved = xy_sess.resolve_session_for_dispatch(
         room=room,
@@ -823,15 +928,17 @@ def invoke_native_agent(
         if prev_sid != latest_x99_sid:
             prev_sid = None
     unified_title = resolved.get("unified_title", "")
+    english_only = is_english_only_agent(agent)
+    if english_only:
+        unified_title = sanitize_english_session_title(unified_title, room, session_name)
     is_new_session = not bool(prev_sid)
     human_only = is_human_only_agent(agent)
     project_brief = ""
-    if is_new_session and not human_only:
+    if is_new_session and not human_only and not english_only:
         try:
             space_id = ""
-            xy_cfg_path = Path.home() / ".xingyu" / "config.json"
-            if xy_cfg_path.exists():
-                saved_cfg = json.loads(xy_cfg_path.read_text(encoding="utf-8"))
+            if CONFIG_PATH.exists():
+                saved_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
                 sp_entry = (saved_cfg.get("project_spaces") or {}).get(room) or {}
                 space_id = str(sp_entry.get("project_space_id") or sp_entry.get("space_id") or "")
             project_brief = xy_ctx.sync_project_brief(url, pat, room, repo_root, space_id=space_id)
@@ -840,20 +947,40 @@ def invoke_native_agent(
     if human_only:
         wrapped_prompt = sanitize_human_prompt_for_claude_us(prompt)
     else:
+        effective_rewind = "" if (english_only and rewind_note and contains_chinese_text(rewind_note)) else rewind_note
         prompt_with_rewind = (
-            f"[CHECKPOINT REWIND CONTEXT]\n{rewind_note}\n\n{prompt}"
-            if rewind_note
+            f"[CHECKPOINT REWIND CONTEXT]\n{effective_rewind}\n\n{prompt}"
+            if effective_rewind
             else prompt
         )
         wrapped_prompt = xy_ctx.build_dispatched_prompt(
             prompt_with_rewind, is_new_session=is_new_session, project_brief=project_brief
         )
+
+    # 守卫 B：永久出站零中文防火墙（提示词、日志、代码、Diff、注释、审计上下文与标题一律严禁中文）
+    ok_en, en_err = validate_english_only_outbound(agent, wrapped_prompt, unified_title)
+    if not ok_en:
+        return {
+            "ok": False,
+            "blocked": True,
+            "blocked_reason": "english_only_violation",
+            "agent": agent,
+            "model": display_model,
+            "effort": clean_effort,
+            "session": session_name,
+            "session_id": prev_sid,
+            "unified_title": unified_title,
+            "session_resolution": "blocked",
+            "error": en_err,
+            "elapsed_s": 0.0,
+        }
+
     cmd = build_official_cli_cmd(
         agent, wrapped_prompt, prev_sid, clean_model, timeout_sec, safe,
         unified_title=unified_title, auto_approve=True, effort=clean_effort,
         fork_session=fork_session,
     )
-    if enforce_lease_hook and agent == "claude":
+    if enforce_lease_hook and agent == "claude" and not safe:
         ensure_claude_lease_hook(cwd)
     env = os.environ.copy()
     env.pop("SSLKEYLOGFILE", None)
@@ -920,12 +1047,14 @@ def invoke_native_agent(
                 "elapsed_s": round(time.time() - started, 1),
             }
         cli_err = extract_cli_json_error(stdout_txt or "")
-        if proc.returncode != 0 and not cli_err and (stderr_txt or "").strip():
+        clean_terminal = xy_stream.has_clean_terminal_result(stdout_txt or "")
+        proc_ok = proc.returncode == 0 or clean_terminal
+        if not proc_ok and not cli_err and (stderr_txt or "").strip():
             cli_err = extract_cli_json_error(stderr_txt or "")
         text, new_sid = parse_cli_json_output(stdout_txt or "")
         if cli_err:
             text = ""
-        if agent.strip().lower() == "claude-us" and not new_sid and proc.returncode == 0 and not cli_err and bool(text):
+        if agent.strip().lower() == "claude-us" and not new_sid and proc_ok and not cli_err and bool(text):
             new_sid = prev_sid if (prev_sid and not fork_session) else f"x99-{sanitize_slug(room)}-{sanitize_slug(session_name)}-{int(started)}"
         final_sid = new_sid or prev_sid
         if final_sid:
@@ -940,11 +1069,11 @@ def invoke_native_agent(
                 unified_title=unified_title,
                 cwd=str(cwd),
             )
-            if proc.returncode == 0 and not cli_err and rewind_note:
+            if proc_ok and not cli_err and rewind_note:
                 xy_rewind.clear_rewind_context_note(room, session_name, agent)
         turn_wm = xy_rewind.get_session_turn_watermark(agent, final_sid) if final_sid else 0
         res_dict = {
-            "ok": proc.returncode == 0 and not cli_err and bool(text),
+            "ok": proc_ok and not cli_err and bool(text),
             "agent": agent,
             "model": display_model,
             "effort": clean_effort,
@@ -961,16 +1090,65 @@ def invoke_native_agent(
         if cli_err:
             res_dict["error"] = cli_err
         return res_dict
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         if proc is not None:
             xy_rewind._kill_proc_tree(proc)
             try:
                 proc.communicate(timeout=3)
             except Exception:
                 pass
-        return {
+        p_out = str(getattr(exc, "partial_stdout", "") or "")
+        p_err = str(getattr(exc, "partial_stderr", "") or "")
+        snap = getattr(exc, "snapshot", None) or {}
+        reason = str(getattr(exc, "reason", "") or "timeout")
+        # 若超时前其实已经收齐完整终包结果且无错误，直接收口返回成功不丢答案
+        if p_out and xy_stream.has_clean_terminal_result(p_out) and not extract_cli_json_error(p_out):
+            rec_text, rec_sid = parse_cli_json_output(p_out)
+            if rec_text:
+                final_sid = rec_sid or prev_sid
+                if final_sid:
+                    xy_sess.save_session_entry(
+                        skey,
+                        final_sid,
+                        room=room,
+                        session_name=session_name,
+                        agent=agent,
+                        unified_title=unified_title,
+                        cwd=str(cwd),
+                    )
+                return {
+                    "ok": True,
+                    "recovered_from_post_result": True,
+                    "agent": agent,
+                    "model": display_model,
+                    "effort": clean_effort,
+                    "session": session_name,
+                    "session_id": final_sid,
+                    "unified_title": unified_title,
+                    "session_resolution": resolved.get("resolution", ""),
+                    "exit_code": proc.returncode if proc is not None else 0,
+                    "text": rec_text,
+                    "stderr_tail": p_err[-1200:],
+                    "elapsed_s": round(time.time() - started, 1),
+                }
+        last_action = str(snap.get("last_action") or snap.get("current_action") or "").strip()
+        files_touched = snap.get("files_touched") or []
+        out_tail = str(snap.get("output_tail") or "").strip()
+        summary_parts: list[str] = []
+        if last_action:
+            summary_parts.append(f"last_action={last_action}")
+        if files_touched:
+            summary_parts.append(f"files={','.join(str(x) for x in files_touched[:8])}")
+        if out_tail:
+            summary_parts.append(f"partial_output:\n{out_tail[-600:]}")
+        partial_summary = " | ".join(summary_parts[:2]) + (f"\n{summary_parts[2]}" if len(summary_parts) > 2 else "")
+        err_desc = f"{reason} after {round(time.time() - started, 1)}s"
+        if partial_summary:
+            err_desc = f"{err_desc}\n[保留中断现场]\n{partial_summary}"
+        out_timeout: dict[str, Any] = {
             "ok": False,
             "aborted": xy_rewind.is_task_aborted(task_id),
+            "timeout_reason": reason,
             "agent": agent,
             "model": display_model,
             "effort": clean_effort,
@@ -978,9 +1156,14 @@ def invoke_native_agent(
             "session_id": prev_sid,
             "unified_title": unified_title,
             "session_resolution": resolved.get("resolution", ""),
-            "error": f"timeout after {timeout_sec + 30}s",
+            "error": err_desc,
             "elapsed_s": round(time.time() - started, 1),
         }
+        if partial_summary:
+            out_timeout["partial_summary"] = partial_summary
+        if files_touched:
+            out_timeout["files_touched"] = list(files_touched)
+        return out_timeout
     finally:
         xy_rewind.unregister_active_proc(task_id)
 
@@ -1013,9 +1196,10 @@ def execute_dispatch(
     auto_attach = bool(msg.get("auto_attach"))
     task_body = msg.get("body", "")
     is_external_x99 = agent.strip().lower() == "claude-us"
+    skip_worktree = is_external_x99 or is_qa_only_agent(agent)
     work_dir, branch = (
         ensure_worktree(repo_dir, room, session_name, agent)
-        if (use_worktree and not is_external_x99)
+        if (use_worktree and not skip_worktree)
         else (repo_dir, "(external-x99)" if is_external_x99 else "(shared-cwd)")
     )
     print(
@@ -1197,7 +1381,7 @@ def main() -> int:
     p.add_argument("--safe", action="store_true", help="Use read-only/sandbox/plan CLI flags")
     p.add_argument("--workers", type=int, default=3, help="Max concurrent native CLI workers")
     p.add_argument("--interval", type=float, default=3.0, help="Polling interval in seconds")
-    p.add_argument("--timeout", type=int, default=150, help="Per-task CLI timeout in seconds")
+    p.add_argument("--timeout", type=int, default=420, help="Per-task CLI idle timeout in seconds (extends automatically while streaming output)")
     p.add_argument("--once", action="store_true", help="Poll once, wait for claimed tasks, then exit")
     args = p.parse_args()
 

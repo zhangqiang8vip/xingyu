@@ -442,6 +442,8 @@ def rename_native_session(agent: str, native_session_id: str, unified_title: str
         return False, "missing session_id or title"
 
     if a == "claude":
+        if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff5e]", unified_title):
+            return False, "skipped Chinese custom-title for claude (english-only policy)"
         root = Path.home() / ".claude" / "projects"
         matches = glob.glob(str(root / "*" / f"{sid}.jsonl")) if root.is_dir() else []
         if not matches:

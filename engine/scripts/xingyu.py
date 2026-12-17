@@ -772,7 +772,7 @@ def cmd_discuss(args: argparse.Namespace) -> int:
                     break
             except ValueError:
                 pass
-        timeout_sec = 240 if high_effort else 180
+        timeout_sec = 360 if high_effort else 240
 
     existing_sp = (cfg.get("project_spaces") or {}).get(room) or {}
     ensure_spaces = bool(cfg.get("auto_knowledge", True)) and not args.no_knowledge
@@ -1118,7 +1118,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dc.add_argument("--round", dest="round_label", default="Round 1", help="Round label (e.g. 'Round 1', 'Round 2 Cross-Check')")
     p_dc.add_argument("--context-file", default="", help="Optional UTF-8 file with prior round conclusions or shared context")
     p_dc.add_argument("--dir", default="", help="Optional existing working directory (omit for pre-repo discussions)")
-    p_dc.add_argument("--timeout", type=int, default=0, help="Per-agent CLI timeout in seconds (0 = auto: 240s for high/xhigh/max effort, else 180s)")
+    p_dc.add_argument("--timeout", type=int, default=0, help="Per-agent CLI timeout in seconds (0 = auto: 360s for high/xhigh/max effort, else 240s)")
     p_dc.add_argument("--no-knowledge", action="store_true", help="Skip auto-creating Tier-1/Tier-2 project knowledge spaces")
     p_dc.add_argument("--no-raw", action="store_true", help="Skip recording per-agent Tier-2 raw discussion notes")
     p_dc.add_argument("--url", default="")

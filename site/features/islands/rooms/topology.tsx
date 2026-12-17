@@ -280,7 +280,7 @@ export default function Topology({
           aria-pressed={stage === "desk"}
           onClick={() => onSelectStage("desk")}
         >
-          <span>{t("工位主屏", "Agent Desk")}</span>
+          <span>{t("当前对话", "Conversation")}</span>
         </button>
         <button
           type="button"
@@ -288,7 +288,7 @@ export default function Topology({
           aria-pressed={stage === "timeline"}
           onClick={() => onSelectStage("timeline")}
         >
-          <span>{t("全部动态", "Activity")}</span>
+          <span>{t("全员对话", "All Turns")}</span>
           <small>{data.messages.length}</small>
         </button>
         <button

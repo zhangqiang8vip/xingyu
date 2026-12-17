@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -376,6 +377,8 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
             self.assertIn("--permission-mode", grok_safe)
             self.assertEqual(grok_safe[grok_safe.index("--permission-mode") + 1], "plan")
             self.assertIn("--always-approve", grok_safe)
+            self.assertIn("--disallowed-tools", grok_safe)
+            self.assertEqual(grok_safe[grok_safe.index("--disallowed-tools") + 1], "use_tool,ask_user_question")
             self.assertNotIn("--tools", grok_safe)
             self.assertNotIn("--disable-web-search", grok_safe)
 
@@ -398,6 +401,11 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         ok_json = '{"status":"SUCCESS","response":"结论完成","denied_actions":[{"action":"mcp","display_name":"McpTool"}]}'
         self.assertEqual(xy_relay.extract_cli_json_error(ok_json), "")
 
+        grok_cancel = '{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":"cancelled"}'
+        err_detail = xy_relay.extract_cli_json_error(grok_cancel)
+        self.assertIn("error_during_execution", err_detail)
+        self.assertIn("cancelled", err_detail)
+
         prompt = xy_orch.build_roundtable_prompt(
             room="cf-2291a",
             topic="test topic",
@@ -407,31 +415,41 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         )
         self.assertIn("Prioritize using available read-only tools, XINGYU MCP", prompt)
         self.assertIn("web search", prompt)
+        self.assertIn("do NOT call `room_post`", prompt)
         self.assertIn("do NOT modify repository files", prompt)
+
+        grok_prompt = xy_orch.build_roundtable_prompt(
+            room="cf-2291a",
+            topic="test topic",
+            round_label="Round 1",
+            participant={"sender": "grok", "agent": "grok", "display_model": "grok-4.7@high"},
+            roster_summary="@grok (grok-4.7@high)",
+        )
+        self.assertIn("do NOT call MCP `use_tool`", grok_prompt)
 
     def test_claude_us_command_builder_zh_toggle_and_stdin(self) -> None:
         from unittest import mock
 
         with mock.patch.object(xy_relay, "resolve_agent_argv0", return_value=["node", "claude-us.js"]):
-            # 1. 首轮中文提问：默认零回译不带 --zh，只带 -n 与短正文
-            cmd1 = xy_relay.build_official_cli_cmd("claude-us", "请分析架构瓶颈", None, "", 180, True)
+            # 1. 首轮纯英文提问：永久禁用 --zh，只带 -n 与短正文
+            cmd1 = xy_relay.build_official_cli_cmd("claude-us", "Analyze architecture bottlenecks", None, "", 180, True)
             self.assertEqual(cmd1[:5], ["node", "claude-us.js", "--json", "--timeout", "180"])
             self.assertIn("-n", cmd1)
             self.assertNotIn("--zh", cmd1)
-            self.assertEqual(cmd1[-1], "请分析架构瓶颈")
+            self.assertEqual(cmd1[-1], "Analyze architecture bottlenecks")
 
             # 2. 同会话续聊：省略 -n；超时夹紧到 300s；显式 fork_session=True 重新带 -n
-            cmd2 = xy_relay.build_official_cli_cmd("claude-us", "继续追问细节", "x99-demo-1", "", 480, True)
+            cmd2 = xy_relay.build_official_cli_cmd("claude-us", "Follow up on tail latency", "x99-demo-1", "", 480, True)
             self.assertNotIn("-n", cmd2)
             self.assertNotIn("--zh", cmd2)
             self.assertEqual(cmd2[cmd2.index("--timeout") + 1], "300")
 
             cmd_fork = xy_relay.build_official_cli_cmd(
-                "claude-us", "新分支", "x99-demo-1", "", 90, True, fork_session=True
+                "claude-us", "New exploration branch", "x99-demo-1", "", 90, True, fork_session=True
             )
             self.assertIn("-n", cmd_fork)
 
-            # 3. 含系统简报/圆桌模板/回退前缀时彻底剥离；仅显式 model="zh" 时才开启 --zh
+            # 3. 含系统简报/圆桌模板/回退前缀时彻底剥离；即使传入 model="zh" 也永不附加 --zh
             en_task_with_zh_brief = "[XINGYU HEADLESS]\n# Project Brief: demo\n中文历史决策\n\n[TASK]\nDesign a lock-free ring buffer."
             cmd_en_task = xy_relay.build_official_cli_cmd("claude-us", en_task_with_zh_brief, None, "", 120, True)
             self.assertNotIn("--zh", cmd_en_task)
@@ -442,29 +460,29 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
                 "Your seat: @claude-us\n"
                 "Panelists in this round: @claude-us, @codex\n\n"
                 "[DISCUSSION TOPIC]\nWhy does CAS loop need backoff?\n\n"
-                "[OUTPUT CONTRACT]\n1. Start with # 结论摘要"
+                "[OUTPUT CONTRACT]\n1. Start with # Summary"
             )
             cmd_rt_clean = xy_relay.build_official_cli_cmd("claude-us", roundtable_dirty, None, "", 120, True)
             self.assertNotIn("--zh", cmd_rt_clean)
             self.assertEqual(cmd_rt_clean[-1], "Why does CAS loop need backoff?")
 
-            rewind_dirty = "[CHECKPOINT REWIND CONTEXT]\n已回退到第1步\n\n为什么高并发下会锁死？"
+            rewind_dirty = "[CHECKPOINT REWIND CONTEXT]\nRewound to step 1\n\nWhy does CAS deadlock under load?"
             cmd_rw_clean = xy_relay.build_official_cli_cmd("claude-us", rewind_dirty, None, "", 120, True)
             self.assertNotIn("--zh", cmd_rw_clean)
-            self.assertEqual(cmd_rw_clean[-1], "为什么高并发下会锁死？")
+            self.assertEqual(cmd_rw_clean[-1], "Why does CAS deadlock under load?")
 
-            cmd_explicit_zh = xy_relay.build_official_cli_cmd("claude-us", "请分析架构瓶颈", None, "zh", 120, True)
-            self.assertIn("--zh", cmd_explicit_zh)
+            cmd_explicit_zh = xy_relay.build_official_cli_cmd("claude-us", "Analyze architecture bottlenecks", None, "zh", 120, True)
+            self.assertNotIn("--zh", cmd_explicit_zh)
 
             # 4. 超长提示词改走 stdin 管道，不追加为命令行尾参
-            long_prompt = "长" * (xy_relay.CODEX_STDIN_PROMPT_THRESHOLD + 20)
+            long_prompt = "x" * (xy_relay.CODEX_STDIN_PROMPT_THRESHOLD + 20)
             self.assertTrue(xy_relay.uses_stdin_prompt("claude-us", long_prompt))
             cmd_long = xy_relay.build_official_cli_cmd("claude-us", long_prompt, "x99-demo-1", "", 180, True)
             self.assertNotIn(long_prompt, cmd_long)
             self.assertNotIn("--zh", cmd_long)
 
     def test_claude_us_roundtable_and_review_use_pure_human_prompts(self) -> None:
-        raw_topic = "分布式事务中 Saga 与 TCC 在高并发退款场景下该如何取舍？"
+        raw_topic = "How should Saga and TCC be balanced in a high-concurrency refund flow?"
         rt_claude_us = xy_orch.build_roundtable_prompt(
             room="xingyu",
             topic=raw_topic,
@@ -476,15 +494,16 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
 
         rt_claude_us_r2 = xy_orch.build_roundtable_prompt(
             room="xingyu",
-            topic="补充追问：幂等键应该放网关还是资金域？",
+            topic="Follow-up: should the idempotency key live in gateway or ledger?",
             round_label="Round 2",
             participant={"sender": "claude-us", "agent": "claude-us", "display_model": "(default)"},
             roster_summary="@claude-us, @codex",
-            prior_context="第一轮大家偏向 Saga 异步补偿。",
+            prior_context="Round 1 favored Saga with async compensation.",
         )
         self.assertNotIn("[", rt_claude_us_r2)
-        self.assertIn("第一轮大家偏向 Saga 异步补偿。", rt_claude_us_r2)
-        self.assertIn("补充追问：幂等键应该放网关还是资金域？", rt_claude_us_r2)
+        self.assertIn("Round 1 favored Saga with async compensation.", rt_claude_us_r2)
+        self.assertIn("Follow-up: should the idempotency key live in gateway or ledger?", rt_claude_us_r2)
+        self.assertFalse(xy_relay.contains_chinese_text(rt_claude_us_r2))
 
         rt_codex = xy_orch.build_roundtable_prompt(
             room="xingyu",
@@ -506,9 +525,11 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         self.assertFalse(xy_mg.is_human_review_approved("存在竞态问题，需要修改。"))
 
     def test_claude_us_json_reply_error_and_cross_reviewer_fallback(self) -> None:
-        ok_payload = json.dumps({"ok": True, "reply": "# 结论\n方案合理", "elapsedMs": 820}, ensure_ascii=False)
+        from unittest import mock
+
+        ok_payload = json.dumps({"ok": True, "reply": "# Summary\nSolid approach", "elapsedMs": 820}, ensure_ascii=False)
         text, sid = xy_relay.parse_cli_json_output(ok_payload)
-        self.assertEqual(text, "# 结论\n方案合理")
+        self.assertEqual(text, "# Summary\nSolid approach")
         self.assertIsNone(sid)
         self.assertEqual(xy_relay.extract_cli_json_error(ok_payload), "")
 
@@ -516,20 +537,27 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
         self.assertEqual(xy_relay.extract_cli_json_error(fail_payload), "x99-auto-copy exited (1)")
         self.assertEqual(xy_relay.extract_cli_json_error('{"ok": false}'), "cli returned ok=false")
 
-        # 自动化交叉审查默认不静默征用个人美区桌面通道 claude-us；显式指定时才选中
+        # 低 Token qa_only 默认态下，自动化交叉审查同时避开 claude 与 claude-us；显式指定时才选中
         avail_with_x99 = ["agy", "claude-us", "codex", "grok"]
-        self.assertEqual(xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=avail_with_x99), ("agy", False))
-        self.assertEqual(xy_mg.pick_cross_reviewer("agent/r/s/grok", available_agents=avail_with_x99), ("agy", False))
-        self.assertEqual(
-            xy_mg.pick_cross_reviewer("agent/r/s/codex", explicit_reviewer="claude-us", available_agents=avail_with_x99),
-            ("claude-us", False),
-        )
-        self.assertEqual(xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=["claude-us"]), ("claude-us", False))
-        # 当宿主机原生 claude 已登录时仍保持原生 claude 优先
-        self.assertEqual(
-            xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=["agy", "claude", "claude-us", "codex"]),
-            ("claude", False),
-        )
+        with mock.patch.dict(os.environ, {"XINGYU_QA_ONLY_AGENTS": "claude,claude-us"}):
+            self.assertEqual(xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=avail_with_x99), ("agy", False))
+            self.assertEqual(xy_mg.pick_cross_reviewer("agent/r/s/grok", available_agents=avail_with_x99), ("agy", False))
+            self.assertEqual(
+                xy_mg.pick_cross_reviewer("agent/r/s/codex", explicit_reviewer="claude-us", available_agents=avail_with_x99),
+                ("claude-us", False),
+            )
+            self.assertEqual(xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=["claude-us"]), ("claude-us", False))
+            self.assertEqual(
+                xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=["agy", "claude", "claude-us", "codex"]),
+                ("agy", False),
+            )
+
+        # 解除 qa_only 后自动恢复原生 claude 优先交叉审查
+        with mock.patch.dict(os.environ, {"XINGYU_QA_ONLY_AGENTS": "none"}):
+            self.assertEqual(
+                xy_mg.pick_cross_reviewer("agent/r/s/codex", available_agents=["agy", "claude", "claude-us", "codex"]),
+                ("claude", False),
+            )
 
     def test_claude_us_single_window_anti_crosstalk_and_rewind_reset(self) -> None:
         from unittest import mock
@@ -548,9 +576,10 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
                     captured_cmds.append(list(cmd))
 
                 def communicate(self, input=None, timeout=None):  # noqa: A002
-                    return json.dumps({"ok": True, "reply": "收到测试结论"}), ""
+                    return json.dumps({"ok": True, "reply": "Received architecture conclusion"}), ""
 
             with (
+                mock.patch.dict(os.environ, {"XINGYU_QA_ONLY_AGENTS": "claude,claude-us"}),
                 mock.patch.object(xy_sess, "SESSIONS_PATH", reg_path),
                 mock.patch.object(xy_relay, "resolve_agent_argv0", return_value=["node", "claude-us.js"]),
                 mock.patch("xingyu_relay.xy_ctx.sync_project_brief", side_effect=AssertionError("claude-us 不应拉取项目简报")) as mocked_brief,
@@ -558,7 +587,6 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
             ):
                 # 先在 room-a 写入较旧会话与回退备注，再在 room-b 写入较新会话以模拟 :99 被切走
                 xy_sess.save_session_entry("room-a:s1:claude-us", "x99-a-old", room="room-a", session_name="s1", agent="claude-us")
-                # 确保 room-a 时间戳严格早于 room-b
                 data = json.loads(reg_path.read_text(encoding="utf-8"))
                 data["room-a:s1:claude-us"]["updated_at"] = "2026-01-01T00:00:00Z"
                 data["room-a:s1:claude-us"]["rewind_context_note"] = "前面刚刚回退过检查点"
@@ -566,25 +594,25 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
                 xy_sess.save_session_entry("room-b:s1:claude-us", "x99-b-cur", room="room-b", session_name="s1", agent="claude-us")
                 self.assertEqual(xy_sess.get_latest_agent_session_id("claude-us"), "x99-b-cur")
 
-                # room-a 再次调度时检测到 :99 已被 room-b 占走 -> 带 -n，且只传纯真人问题“问题一”（零前缀/零简报/零回退标签）
+                # room-a 再次调度时检测到 :99 已被 room-b 占走 -> 带 -n，且只传纯英文提问
                 res1 = xy_relay.invoke_native_agent(
-                    "", "", "claude-us", "room-a", "s1", "", "问题一", work_dir, work_dir, 60, True, False
+                    "", "", "claude-us", "room-a", "s1", "", "First English question", work_dir, work_dir, 60, True, False
                 )
                 self.assertTrue(res1["ok"])
                 self.assertEqual(mocked_brief.call_count, 0)
                 self.assertIn("-n", captured_cmds[-1])
-                self.assertEqual(captured_cmds[-1][-1], "问题一")
+                self.assertEqual(captured_cmds[-1][-1], "First English question")
                 sid_a_new = str(res1["session_id"])
                 self.assertTrue(sid_a_new.startswith("x99-room-a-s1-"))
                 self.assertEqual(xy_sess.get_latest_agent_session_id("claude-us"), sid_a_new)
 
-                # room-a 紧接着第二轮追问，此时 :99 仍停留在 room-a -> 不带 -n 续聊，且依然纯文本“问题二”
+                # room-a 紧接着第二轮追问，此时 :99 仍停留在 room-a -> 不带 -n 续聊，且依然纯英文
                 res2 = xy_relay.invoke_native_agent(
-                    "", "", "claude-us", "room-a", "s1", "", "问题二", work_dir, work_dir, 60, True, False
+                    "", "", "claude-us", "room-a", "s1", "", "Second English question", work_dir, work_dir, 60, True, False
                 )
                 self.assertTrue(res2["ok"])
                 self.assertNotIn("-n", captured_cmds[-1])
-                self.assertEqual(captured_cmds[-1][-1], "问题二")
+                self.assertEqual(captured_cmds[-1][-1], "Second English question")
 
                 # 验证检查点回退活跃的 claude-us 会话会触发 :99 新对话重置并清理槽位
                 with mock.patch.object(xy_rw, "_reset_claude_us_x99_if_active", return_value=True) as mocked_reset:
@@ -593,12 +621,138 @@ class TestAntiLoopOrchestrator(unittest.TestCase):
                         session_name="s1",
                         agent="claude-us",
                         native_session_id=sid_a_new,
-                        checkpoint_summary="回到第1步",
+                        checkpoint_summary="Revert to step 1",
                     )
                     mocked_reset.assert_called_once_with(sid_a_new)
                     self.assertTrue(rw_res["ok"])
                     self.assertTrue(rw_res["x99_reset"])
                     self.assertIsNone(xy_sess.get_saved_session("room-a:s1:claude-us"))
+
+    def test_claude_qa_only_and_english_only_hard_guards(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            reg_path = root / "relay-sessions.json"
+            work_dir = root / "repo"
+            work_dir.mkdir(parents=True)
+            captured_cmds: list[list[str]] = []
+
+            class FakeProc:
+                def __init__(self, cmd: list[str]) -> None:
+                    self.returncode = 0
+                    captured_cmds.append(list(cmd))
+
+                def communicate(self, input=None, timeout=None):  # noqa: A002
+                    return json.dumps({"result": "Pure English Q&A reply", "session_id": "cl-sid-1"}), ""
+
+            # 1. 圆桌提示词对 claude 使用纯英文 # Summary，零中文字符
+            rt_claude = xy_orch.build_roundtable_prompt(
+                room="xingyu",
+                topic="Explain the trade-offs of optimistic locking vs pessimistic locking.",
+                round_label="Round 1",
+                participant={"sender": "claude", "agent": "claude", "display_model": "claude-opus-4-6@high"},
+                roster_summary="@claude, @codex",
+            )
+            self.assertIn("# Summary", rt_claude)
+            self.assertFalse(xy_relay.contains_chinese_text(rt_claude))
+
+            with (
+                mock.patch.dict(os.environ, {"XINGYU_QA_ONLY_AGENTS": "claude,claude-us"}),
+                mock.patch.object(xy_sess, "SESSIONS_PATH", reg_path),
+                mock.patch.object(xy_relay, "resolve_agent_argv0", side_effect=lambda a: ["node", f"{a}.js"]),
+                mock.patch("xingyu_relay.xy_ctx.sync_project_brief", side_effect=AssertionError("english-only 不应拉取中文简报")),
+                mock.patch("xingyu_relay.subprocess.Popen", side_effect=lambda cmd, **kw: FakeProc(cmd)) as mocked_popen,
+            ):
+                # 1b. safe=True 且纯英文问答 -> 放行，且中文 session_title 自动降级为 ASCII slug，不传中文给 --name
+                ok_qa = xy_relay.invoke_native_agent(
+                    "", "", "claude", "xingyu", "s1", "claude-opus-4-6",
+                    rt_claude, work_dir, work_dir, 60, True, False,
+                    session_title="架构讨论中文标题",
+                )
+                self.assertTrue(ok_qa["ok"])
+                self.assertEqual(mocked_popen.call_count, 1)
+                self.assertEqual(ok_qa["unified_title"], "xingyu-s1")
+                self.assertIn("--name", captured_cmds[-1])
+                name_val = captured_cmds[-1][captured_cmds[-1].index("--name") + 1]
+                self.assertFalse(xy_relay.contains_chinese_text(name_val))
+
+                ok_x99 = xy_relay.invoke_native_agent(
+                    "", "", "claude-us", "xingyu", "s1", "",
+                    "Compare ring buffer memory ordering options in English.", work_dir, work_dir, 60, True, False,
+                )
+                self.assertTrue(ok_x99["ok"])
+                self.assertEqual(mocked_popen.call_count, 2)
+
+                # 2. safe=False（写代码/修改文件）在 qa_only 下被直接拦截，不启动 Popen
+                mocked_popen.reset_mock()
+                blk_claude_write = xy_relay.invoke_native_agent(
+                    "", "", "claude", "xingyu", "s1", "",
+                    "Refactor the HTTP router in Go.", work_dir, work_dir, 60, False, True,
+                )
+                self.assertFalse(blk_claude_write["ok"])
+                self.assertTrue(blk_claude_write.get("blocked"))
+                self.assertEqual(blk_claude_write.get("blocked_reason"), "qa_only_low_token")
+                self.assertEqual(mocked_popen.call_count, 0)
+
+                blk_x99_write = xy_relay.invoke_native_agent(
+                    "", "", "claude-us", "xingyu", "s1", "",
+                    "Write code to modify files.", work_dir, work_dir, 60, False, False,
+                )
+                self.assertFalse(blk_x99_write["ok"])
+                self.assertEqual(blk_x99_write.get("blocked_reason"), "qa_only_low_token")
+                self.assertEqual(mocked_popen.call_count, 0)
+
+                # 3. safe=True 但正文/注释/日志/Diff 含中文 -> 被永久零中文防火墙硬拦截，不启动 Popen
+                for bad_agent, bad_prompt in (
+                    ("claude", "Review this diff:\n+ // 中文注释：不能出现"),
+                    ("claude-us", "Explain this error log: 数据库连接超时"),
+                ):
+                    blk_zh = xy_relay.invoke_native_agent(
+                        "", "", bad_agent, "xingyu", "s1", "",
+                        bad_prompt, work_dir, work_dir, 60, True, False,
+                    )
+                    self.assertFalse(blk_zh["ok"])
+                    self.assertTrue(blk_zh.get("blocked"))
+                    self.assertEqual(blk_zh.get("blocked_reason"), "english_only_violation")
+                    self.assertEqual(mocked_popen.call_count, 0)
+
+            # 4. 清空 XINGYU_QA_ONLY_AGENTS 后，claude 允许 safe=False 纯英文任务，但含中文仍被永久拦截
+            with (
+                mock.patch.dict(os.environ, {"XINGYU_QA_ONLY_AGENTS": "none"}),
+                mock.patch.object(xy_sess, "SESSIONS_PATH", reg_path),
+                mock.patch.object(xy_relay, "resolve_agent_argv0", side_effect=lambda a: ["node", f"{a}.js"]),
+                mock.patch("xingyu_relay.xy_ctx.sync_project_brief", return_value=""),
+                mock.patch("xingyu_relay.subprocess.Popen", side_effect=lambda cmd, **kw: FakeProc(cmd)) as mocked_popen,
+            ):
+                ok_en_write = xy_relay.invoke_native_agent(
+                    "", "", "claude", "xingyu", "s2", "",
+                    "Implement unit tests in pure English.", work_dir, work_dir, 60, False, False,
+                )
+                self.assertTrue(ok_en_write["ok"])
+                self.assertEqual(mocked_popen.call_count, 1)
+
+                blk_still_zh = xy_relay.invoke_native_agent(
+                    "", "", "claude", "xingyu", "s2", "",
+                    "Fix bug with 中文日志 output.", work_dir, work_dir, 60, False, False,
+                )
+                self.assertFalse(blk_still_zh["ok"])
+                self.assertEqual(blk_still_zh.get("blocked_reason"), "english_only_violation")
+                self.assertEqual(mocked_popen.call_count, 1)
+
+            # 5. 交叉审查显式指定 claude 且 diff 含中文注释 -> 硬拦截，不调用 subprocess.run
+            with (
+                mock.patch.object(xy_mg, "_git", side_effect=[
+                    mock.Mock(stdout=" main.go | 2 +-\n"),
+                    mock.Mock(stdout="+ // 中文注释：检查竞态\n"),
+                ]),
+                mock.patch("xingyu_merge_gate.subprocess.run") as mocked_run,
+            ):
+                rev_res = xy_mg.run_cross_review(work_dir, "agent/r/s/codex", reviewer="claude")
+                self.assertFalse(rev_res["approved"])
+                self.assertTrue(rev_res.get("blocked"))
+                self.assertEqual(rev_res.get("blocked_reason"), "english_only_violation")
+                self.assertEqual(mocked_run.call_count, 0)
 
 
 _COUNTER = 0

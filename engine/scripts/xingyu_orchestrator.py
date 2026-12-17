@@ -196,7 +196,7 @@ def run_bounded_pipeline(
     auto_curate: bool = False,
     curator_agent: str = "codex",
     node_id: str = "",
-    timeout_sec: int = 180,
+    timeout_sec: int = 300,
     # Injectable hooks for deterministic unit testing
     invoke_author_fn: Callable[..., dict[str, Any]] | None = None,
     review_fn: Callable[..., dict[str, Any]] | None = None,
@@ -419,7 +419,7 @@ def run_parallel_workstreams(
     curator_agent: str = "codex",
     node_id: str = "",
     default_models: dict[str, str] | None = None,
-    timeout_sec: int = 240,
+    timeout_sec: int = 480,
     # Injectable hooks for deterministic unit testing
     invoke_stream_fn: Callable[[dict[str, Any], Path, str], dict[str, Any]] | None = None,
     merge_fn: Callable[..., dict[str, Any]] = xy_mg.squash_merge_branch,
@@ -682,12 +682,23 @@ def build_roundtable_prompt(
     """构造只读圆桌讨论提示词；对 claude-us 仅返回真人自然提问原文，不注入任何系统前缀或契约。"""
     clean_topic = topic.strip()
     clean_prior = prior_context.strip()
-    if xy_relay.is_human_only_agent(str(participant.get("agent") or "")):
+    agent_name = str(participant.get("agent") or "")
+    if xy_relay.is_human_only_agent(agent_name):
         return f"{clean_prior}\n\n{clean_topic}" if clean_prior else clean_topic
+    summary_heading = "# Summary" if xy_relay.is_english_only_agent(agent_name) else "# 结论摘要"
     ctx_block = (
         f"\n[PRIOR ROUND / SHARED CONTEXT]\n{clean_prior}\n"
         if clean_prior
         else ""
+    )
+    tool_contract = (
+        f"3. Prioritize local read-only file/search tools and web search whenever verification or prior context helps; "
+        f"do NOT call MCP `use_tool` or `room_post` (the orchestrator already posts kickoff and your final answer), "
+        f"do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
+        if agent_name.strip().lower() == "grok"
+        else f"3. Prioritize using available read-only tools, XINGYU MCP (e.g. context_pack / knowledge_search / room_read), "
+        f"and web search whenever verification or prior context helps; do NOT call `room_post` (the orchestrator already "
+        f"posts kickoff and your final answer), do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
     )
     return (
         f"[XINGYU MULTI-AGENT ROUNDTABLE — READ-ONLY | Room: {room} | {round_label}]\n"
@@ -696,9 +707,9 @@ def build_roundtable_prompt(
         f"{ctx_block}\n"
         f"[DISCUSSION TOPIC]\n{clean_topic}\n\n"
         f"[OUTPUT CONTRACT]\n"
-        f"1. Start with a concise `# 结论摘要` (1-3 bullets stating your core position or algorithm/design choice).\n"
+        f"1. Start with a concise `{summary_heading}` (1-3 bullets stating your core position or algorithm/design choice).\n"
         f"2. Provide concrete reasoning, edge cases, complexity/trade-off proof, and counterexamples.\n"
-        f"3. Prioritize using available read-only tools, XINGYU MCP (e.g. context_pack / knowledge_search / room_read), and web search whenever verification or prior context helps; do NOT modify repository files or wait on interactive user input, and answer directly in Markdown."
+        f"{tool_contract}"
     )
 
 
@@ -714,7 +725,7 @@ def run_roundtable_discussion(
     session_title: str = "",
     round_label: str = "Round 1",
     prior_context: str = "",
-    timeout_sec: int = 180,
+    timeout_sec: int = 300,
     max_post_chars: int = 3600,
     default_models: dict[str, str] | None = None,
     ensure_spaces: bool = True,
