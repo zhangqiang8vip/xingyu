@@ -49,12 +49,18 @@ export type Message = Question & {
   kind: string;
   status: string;
   model?: string;
+  effort?: string;
   target_node?: string;
   claimed_by_node?: string;
   reply_to_id?: string;
   git_commit?: string;
+  snapshot_sha?: string;
   native_session_id?: string;
   rejected_alternatives?: string[];
+  retracted?: boolean;
+  retract_batch_id?: string;
+  retract_mode?: string;
+  rewind_event?: boolean;
 };
 
 export type Lease = {
@@ -66,6 +72,7 @@ export type Lease = {
 };
 
 export type Overview = {
+  active_rooms?: string[];
   online_relays: Relay[];
   pending_decisions: Question[];
   recent_decisions: DecisionSummary[];
@@ -164,7 +171,9 @@ export function seedRoomOverview(raw: unknown) {
   const pending = Array.isArray(ov.pending_decisions) ? ov.pending_decisions : [];
   const recent = Array.isArray(ov.recent_decisions) ? ov.recent_decisions : [];
   const leases = Array.isArray(ov.active_leases) ? ov.active_leases : [];
+  const activeRooms = Array.isArray(ov.active_rooms) ? ov.active_rooms : [];
   const rooms = [...new Set([
+    ...activeRooms,
     ...relays.flatMap(n => n.rooms ?? []),
     ...leases.map(l => l.room),
     ...pending.map(p => p.room),
@@ -180,6 +189,7 @@ export function seedRoomOverview(raw: unknown) {
     })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   ROOM_SNAPSHOT_CACHE.set("", {
+    active_rooms: activeRooms,
     online_relays: relays,
     pending_decisions: pending,
     recent_decisions: recent,
@@ -204,6 +214,7 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
 
   const [overview, directActivity] = await Promise.all([overviewPromise, activityPromise]);
   const discoveredRooms = new Set([
+    ...(overview.active_rooms ?? []),
     ...overview.online_relays.flatMap(node => node.rooms ?? []),
     ...overview.active_leases.map(item => item.room),
     ...overview.pending_decisions.map(item => item.room),
@@ -233,11 +244,17 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
             at: String(m.created_at ?? m.at ?? new Date().toISOString()),
             session: meta.session ? String(meta.session) : undefined,
             session_title: meta.session_title ? String(meta.session_title) : undefined,
-            model: meta.model ? String(meta.model) : undefined,
+            model: meta.model ? String(meta.model) : (m.model ? String(m.model) : undefined),
+            effort: meta.effort ? String(meta.effort) : (m.effort ? String(m.effort) : undefined),
             reply_to_id: meta.reply_to_id ? String(meta.reply_to_id) : undefined,
             git_commit: meta.git_commit ? String(meta.git_commit) : undefined,
+            snapshot_sha: meta.snapshot_sha ? String(meta.snapshot_sha) : undefined,
             native_session_id: meta.native_session_id ? String(meta.native_session_id) : undefined,
             rejected_alternatives: normalizeStringArray(meta.rejected_alternatives),
+            retracted: Boolean(meta.retracted || m.retracted),
+            retract_batch_id: meta.retract_batch_id ? String(meta.retract_batch_id) : undefined,
+            retract_mode: meta.retract_mode ? String(meta.retract_mode) : undefined,
+            rewind_event: Boolean(meta.rewind_event || m.rewind_event),
           };
         });
       } catch {
@@ -330,6 +347,7 @@ export type Post = {
   confirm_stale?: boolean;
   native_session_id?: string;
   model?: string;
+  effort?: string;
   auto_attach?: boolean;
   git_commit?: string;
   rejected_alternatives?: string[];
@@ -376,6 +394,39 @@ export async function distillDecisionToMemory(room: string, body: string) {
       content: body,
       confidence: 0.95,
     }),
+  });
+}
+
+export type RewindMode = "full" | "messages_and_docs" | "messages";
+
+export type RewindInput = {
+  room: string;
+  session?: string;
+  action?: "rewind_to" | "retract_one" | "restore";
+  to_message_id?: string;
+  retract_id?: string;
+  batch_id?: string;
+  mode?: RewindMode;
+  reason?: string;
+};
+
+export type RewindResponse = {
+  ok: boolean;
+  batch_id: string;
+  room: string;
+  session?: string;
+  retracted_count?: number;
+  restored_messages?: number;
+  restored_docs?: number;
+  doc_rollbacks?: Array<{ document_id: string; title?: string; action: string }>;
+  local_pending?: boolean;
+};
+
+/** 触发四层检查点撤回 / 回退或按 batch_id 一键撤销回退。 */
+export async function rewindRoom(input: RewindInput): Promise<RewindResponse> {
+  return request<RewindResponse>("/api/v1/war-room/rewind", {
+    method: "POST",
+    body: JSON.stringify(input),
   });
 }
 

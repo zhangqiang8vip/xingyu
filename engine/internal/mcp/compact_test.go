@@ -19,8 +19,8 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 
 	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 40 {
-		t.Fatalf("expected 40 pure v2 tools, got %d", len(tools))
+	if len(tools) != 41 {
+		t.Fatalf("expected 41 pure v2 tools, got %d", len(tools))
 	}
 	fakeKey := "sk-proj-" + "test1234567890abcdefghij123456"
 	redacted, findings := SanitizeMarkdown("key=" + fakeKey + " ip=192.168.1.42 dsn=postgres://u:secret@db:5432/x")
@@ -74,15 +74,15 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	coreCtx := context.WithValue(context.Background(), mcpToolSetKey, "core")
 	coreResp := srv.Dispatch(coreCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("4"), Method: "tools/list"})
 	coreTools := coreResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(coreTools) != 12 {
-		t.Fatalf("expected 12 core profile tools, got %d", len(coreTools))
+	if len(coreTools) != 13 {
+		t.Fatalf("expected 13 core profile tools, got %d", len(coreTools))
 	}
 
 	wrCtx := context.WithValue(context.Background(), mcpToolSetKey, "war-room")
 	wrResp := srv.Dispatch(wrCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("5"), Method: "tools/list"})
 	wrTools := wrResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(wrTools) != 6 {
-		t.Fatalf("expected 6 war-room profile tools, got %d", len(wrTools))
+	if len(wrTools) != 7 {
+		t.Fatalf("expected 7 war-room profile tools, got %d", len(wrTools))
 	}
 
 	// Verify compact Markdown context_pack formatter

@@ -401,6 +401,7 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 	commerceSvc := commerce.NewService(appPool, adminPool)
 	mcpSrv := mcp.NewServer(authSvc, spaceSvc, docSvc, ragSvc, memSvc, pubSvc, taskRuntime, catalog)
 	mcpSrv.SetDB(appPool)
+	mcpSrv.SetSSE(sseHub)
 	mcpSrv.SetIngest(ingestSvc)
 	mcpSrv.SetCollab(collabSvc)
 	mcpSrv.SetPublicBaseURL(cfg.PublicBaseURL)

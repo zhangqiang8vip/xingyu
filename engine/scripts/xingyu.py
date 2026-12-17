@@ -20,6 +20,8 @@ One single entrypoint unifying all XINGYU local War Room capabilities:
   - monthly   : Distill a completed month's (default: last month) Tier-2 daily logs into a clean monthly summary
   - pipeline  : Run a bounded multi-round impl -> review -> fix -> merge pipeline with 4 anti-loop hard guards
   - parallel  : Launch declarative multi-agent parallel streams from a JSON spec (with file-overlap check, merge & curate)
+  - discuss   : Run a repo-optional multi-agent roundtable with kickoff-first + per-agent streaming War Room reporting
+  - rewind    : Checkpoint rewind across War Room messages/decisions, knowledge docs, git worktrees, and CLI sessions
   - promote   : Promote a vetted Tier-2 entry (e.g. ADR-20261216-01) into Tier-1 canonical project docs
   - doctor    : Diagnose environment, cloud PAT, and multi-CLI MCP readiness (pass --fix to auto-configure)
 """
@@ -42,6 +44,7 @@ import xingyu_knowledge as xy_kb  # noqa: E402
 import xingyu_merge_gate as xy_mg  # noqa: E402
 import xingyu_orchestrator as xy_orch  # noqa: E402
 import xingyu_relay as xy_relay  # noqa: E402
+import xingyu_rewind as xy_rewind  # noqa: E402
 import xingyu_sessions as xy_sess  # noqa: E402
 
 CONFIG_PATH = Path.home() / ".xingyu" / "config.json"
@@ -707,6 +710,145 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_discuss(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    raw_dir = (args.dir or "").strip()
+    work_dir = Path(raw_dir).resolve() if raw_dir else None
+    room = (args.room or "").strip()
+    if not room:
+        if work_dir is not None:
+            room = infer_room_for_dir(cfg, work_dir)
+        else:
+            print("Error: --room is required when --dir is not specified.", file=sys.stderr)
+            return 2
+
+    topic = (args.topic or "").strip()
+    if args.prompt_file:
+        pf = Path(args.prompt_file).resolve()
+        if not pf.is_file():
+            print(f"Error: prompt file not found: {pf}", file=sys.stderr)
+            return 2
+        file_topic = pf.read_text(encoding="utf-8").strip()
+        topic = f"{topic}\n\n{file_topic}".strip() if topic else file_topic
+    if not topic:
+        print("Error: provide --topic or --prompt-file.", file=sys.stderr)
+        return 2
+
+    prior_ctx = ""
+    if args.context_file:
+        cf = Path(args.context_file).resolve()
+        if not cf.is_file():
+            print(f"Error: context file not found: {cf}", file=sys.stderr)
+            return 2
+        prior_ctx = cf.read_text(encoding="utf-8")
+
+    participants = list(args.participant or [])
+    if not participants:
+        avail, _ = xy_relay.probe_available_agents(None)
+        participants = avail
+    if not participants:
+        print("Error: no participants specified (-p) and no local CLIs detected.", file=sys.stderr)
+        return 2
+
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` or set XINGYU_PAT.", file=sys.stderr)
+        return 2
+
+    existing_sp = (cfg.get("project_spaces") or {}).get(room) or {}
+    ensure_spaces = bool(cfg.get("auto_knowledge", True)) and not args.no_knowledge
+    res = xy_orch.run_roundtable_discussion(
+        url=url,
+        pat=pat,
+        room=room,
+        topic=topic,
+        participants=participants,
+        work_dir=work_dir,
+        session_name=args.session,
+        session_title=args.title,
+        round_label=args.round_label,
+        prior_context=prior_ctx,
+        timeout_sec=args.timeout,
+        default_models=cfg.get("default_models") or {},
+        ensure_spaces=ensure_spaces,
+        record_raw=ensure_spaces and not args.no_raw,
+        project_space_id=str(existing_sp.get("project_space_id") or existing_sp.get("space_id") or ""),
+        log_space_id=str(existing_sp.get("log_space_id") or ""),
+    )
+    sp_info = res.get("spaces") or {}
+    if sp_info.get("ok") and sp_info.get("project_space_id") and sp_info.get("log_space_id"):
+        ps_map = dict(cfg.get("project_spaces") or {})
+        if ps_map.get(room) != {
+            "project_space_id": sp_info["project_space_id"],
+            "log_space_id": sp_info["log_space_id"],
+        }:
+            ps_map[room] = {
+                "project_space_id": sp_info["project_space_id"],
+                "log_space_id": sp_info["log_space_id"],
+            }
+            cfg["project_spaces"] = ps_map
+            save_config(cfg)
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if (res.get("ok") or res.get("partial_ok")) else 1
+
+
+def cmd_rewind(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    raw_dir = (args.dir or ".").strip()
+    repo_dir = Path(raw_dir).resolve()
+    room = (args.room or "").strip() or infer_room_for_dir(cfg, repo_dir)
+    url = args.url or cfg["url"]
+    pat = args.pat or cfg["pat"]
+    if not pat:
+        print("Error: PAT not configured. Run `xingyu.py init` or set XINGYU_PAT.", file=sys.stderr)
+        return 2
+
+    if args.restore:
+        res = xy_relay.mcp_call(url, pat, "room_rewind", {
+            "room": room,
+            "action": "restore",
+            "batch_id": args.restore.strip(),
+        })
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    action = "retract_one" if args.retract else "rewind_to"
+    anchor = (args.retract or args.to or "").strip()
+    if not anchor:
+        print("Error: provide --to <message_id>, --retract <message_id>, or --restore <batch_id>.", file=sys.stderr)
+        return 2
+
+    payload = {
+        "room": room,
+        "session": (args.session or "").strip(),
+        "action": action,
+        "mode": args.mode,
+        "reason": (args.reason or "").strip(),
+    }
+    if action == "retract_one":
+        payload["retract_id"] = anchor
+    else:
+        payload["to_message_id"] = anchor
+
+    res = xy_relay.mcp_call(url, pat, "room_rewind", payload)
+    local_res: dict = {}
+    if res.get("ok") and args.mode == "full":
+        local_res = xy_rewind.apply_pending_rewind_locally(
+            url=url,
+            pat=pat,
+            room=room,
+            repo_dir=repo_dir,
+            rewind_item=res,
+            use_worktree=bool(cfg.get("worktree", True)) and not args.no_worktree,
+            mcp_call_fn=xy_relay.mcp_call,
+            resolve_work_dir_fn=lambda rd, rm, ss, ag: xy_relay.ensure_worktree(rd, rm, ss, ag)[0],
+        )
+    print(json.dumps({"cloud": res, "local": local_res}, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_config()
     if args.url:
@@ -938,6 +1080,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_pa.add_argument("--url", default="")
     p_pa.add_argument("--pat", default="")
     p_pa.set_defaults(func=cmd_parallel)
+
+    p_dc = sub.add_parser("discuss", help="Run a repo-optional multi-agent roundtable with real-time per-agent War Room streaming")
+    p_dc.add_argument("-r", "--room", default="", help="War Room / project slug (e.g. cf-2291a)")
+    p_dc.add_argument("-t", "--topic", default="", help="Discussion prompt or question")
+    p_dc.add_argument("--prompt-file", default="", help="Read full discussion topic from a UTF-8 file")
+    p_dc.add_argument("-p", "--participant", action="append", default=[], help="Repeatable seat spec: <agent>[:<model>[@<effort>]] or <alias>=<agent>:<model>@<effort>")
+    p_dc.add_argument("-s", "--session", default="discuss", help="War Room session thread name (default: discuss)")
+    p_dc.add_argument("--title", default="", help="Human-readable session title shown in Studio Collaboration UI")
+    p_dc.add_argument("--round", dest="round_label", default="Round 1", help="Round label (e.g. 'Round 1', 'Round 2 Cross-Check')")
+    p_dc.add_argument("--context-file", default="", help="Optional UTF-8 file with prior round conclusions or shared context")
+    p_dc.add_argument("--dir", default="", help="Optional existing working directory (omit for pre-repo discussions)")
+    p_dc.add_argument("--timeout", type=int, default=180, help="Per-agent CLI timeout in seconds (default: 180)")
+    p_dc.add_argument("--no-knowledge", action="store_true", help="Skip auto-creating Tier-1/Tier-2 project knowledge spaces")
+    p_dc.add_argument("--no-raw", action="store_true", help="Skip recording per-agent Tier-2 raw discussion notes")
+    p_dc.add_argument("--url", default="")
+    p_dc.add_argument("--pat", default="")
+    p_dc.set_defaults(func=cmd_discuss)
+
+    p_rw = sub.add_parser("rewind", help="Checkpoint rewind across War Room messages/docs/worktree/CLI sessions")
+    p_rw.add_argument("-r", "--room", default="", help="War Room name (default: inferred from --dir)")
+    p_rw.add_argument("-s", "--session", default="", help="Optional session lane scope")
+    p_rw.add_argument("--to", default="", help="Keep this message_id and retract all later steps")
+    p_rw.add_argument("--retract", default="", help="Retract only this single message_id and its direct child replies")
+    p_rw.add_argument("--restore", default="", help="Undo a previous rewind by batch_id (e.g. rw-1a2b3c4d)")
+    p_rw.add_argument("--mode", choices=["full", "messages_and_docs", "messages"], default="full")
+    p_rw.add_argument("--reason", default="", help="Optional reason recorded on the checkpoint audit event")
+    p_rw.add_argument("--dir", default=".", help="Project working directory")
+    p_rw.add_argument("--no-worktree", action="store_true")
+    p_rw.add_argument("--url", default="")
+    p_rw.add_argument("--pat", default="")
+    p_rw.set_defaults(func=cmd_rewind)
 
     p_dr = sub.add_parser("doctor", help="Diagnose environment, cloud PAT, and multi-CLI MCP readiness")
     p_dr.add_argument("--fix", action="store_true", help="Safely auto-configure missing Codex/Grok XINGYU MCP entries (with .bak backup)")

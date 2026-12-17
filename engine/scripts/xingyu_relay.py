@@ -42,6 +42,7 @@ UA = "XingyuRelay/2.6"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xingyu_sessions as xy_sess  # noqa: E402
 import xingyu_context_sync as xy_ctx  # noqa: E402
+import xingyu_rewind as xy_rewind  # noqa: E402
 
 CUSTOM_AGENTS_PATH = Path.home() / ".xingyu" / "agents.json"
 
@@ -237,6 +238,39 @@ def save_session(session_key: str, native_session_id: str | None) -> None:
     xy_sess.save_session_entry(session_key, native_session_id)
 
 
+KNOWN_EFFORT_LEVELS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+
+
+def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[str, str]:
+    """
+    拆分模型名称与推理强度参数。
+    仅当 `@` 后缀命中已知推理强度档位（如 `gpt-6.3-astra@high`）时才剥离后缀，避免误伤 Vertex `@YYYYMMDD` 模型 ID；
+    显式传入的 `explicit_effort` 优先级高于模型简写后缀。
+    """
+    raw_model = (model_spec or "").strip()
+    inferred_effort = ""
+    if "@" in raw_model:
+        base_model, suffix = raw_model.rsplit("@", 1)
+        cand = suffix.strip().lower()
+        if cand in KNOWN_EFFORT_LEVELS:
+            raw_model = base_model.strip()
+            inferred_effort = cand
+    eff = (explicit_effort or "").strip().lower() or inferred_effort
+    return raw_model, eff
+
+
+def format_model_with_effort(model: str, effort: str = "") -> str:
+    """格式化模型与推理强度组合标识，用于协作房间消息头与会话审计展示。"""
+    m, eff = parse_model_and_effort(model, effort)
+    if m and eff:
+        return f"{m}@{eff}"
+    if m:
+        return m
+    if eff:
+        return f"(default)@{eff}"
+    return "(default)"
+
+
 def build_official_cli_cmd(
     agent: str,
     prompt: str,
@@ -246,15 +280,19 @@ def build_official_cli_cmd(
     safe: bool,
     unified_title: str = "",
     auto_approve: bool = True,
+    effort: str = "",
+    fork_session: bool = False,
 ) -> list[str]:
     base = resolve_agent_argv0(agent)
-    m = model.strip()
+    m, eff = parse_model_and_effort(model, effort)
     if agent == "agy":
         cmd = [*base]
         if native_session:
             cmd += ["--conversation", native_session]
         if m:
             cmd += ["--model", m]
+        if eff:
+            cmd += ["--effort", eff]
         cmd += ["--print", prompt, "--output-format", "json", "--print-timeout", f"{timeout}s"]
         if safe:
             cmd += ["--sandbox", "--mode", "plan"]
@@ -265,10 +303,14 @@ def build_official_cli_cmd(
         cmd = [*base, "-p", prompt, "--output-format", "json"]
         if m:
             cmd += ["--model", m]
+        if eff:
+            cmd += ["--effort", eff]
         if unified_title:
             cmd += ["--name", unified_title]
         if native_session:
             cmd += ["--resume", native_session]
+            if fork_session:
+                cmd += ["--fork-session"]
         if safe:
             cmd += ["--tools", "", "--permission-mode", "plan"]
         elif auto_approve:
@@ -278,6 +320,8 @@ def build_official_cli_cmd(
         tail = ["--json", "--skip-git-repo-check", "--color", "never", "--trust"]
         if m:
             tail += ["--model", m]
+        if eff:
+            tail += ["-c", f"model_reasoning_effort={eff}"]
         if safe:
             tail += ["--sandbox", "read-only"]
         elif auto_approve:
@@ -289,8 +333,12 @@ def build_official_cli_cmd(
         cmd = [*base]
         if m:
             cmd += ["--model", m]
+        if eff:
+            cmd += ["--reasoning-effort", eff]
         if native_session:
             cmd += ["--resume", native_session]
+            if fork_session:
+                cmd += ["--fork-session"]
         if safe:
             cmd += ["--permission-mode", "plan"]
         elif auto_approve:
@@ -303,6 +351,8 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if native_session:
             cmd += ["--resume", native_session]
+            if fork_session:
+                cmd += ["--fork-session"]
         return cmd
     if agent == "dsh":
         cmd = [*base, "--profile", "headless", "--json"]
@@ -326,6 +376,8 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if native_session:
             cmd += ["--resume", native_session]
+            if fork_session:
+                cmd += ["--fork-session"]
         return cmd
     if agent == "kimi":
         cmd = [*base, "--print", "-p", prompt, "--output-format", "stream-json"]
@@ -333,6 +385,8 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if native_session:
             cmd += ["--resume", native_session]
+            if fork_session:
+                cmd += ["--fork-session"]
         return cmd
     if agent == "hermes":
         if shutil.which("hermes"):
@@ -346,10 +400,12 @@ def build_official_cli_cmd(
     custom = load_custom_agents()
     if agent in custom:
         spec = custom[agent]
-        tpl_vars = {"prompt": prompt, "model": m, "session_id": native_session or "", "title": unified_title}
+        tpl_vars = {"prompt": prompt, "model": m, "effort": eff, "session_id": native_session or "", "title": unified_title}
         cmd = [str(tok).format(**tpl_vars) for tok in (spec.get("cmd") or [])]
         if m and spec.get("model_args"):
             cmd += [str(tok).format(**tpl_vars) for tok in spec["model_args"]]
+        if eff and spec.get("effort_args"):
+            cmd += [str(tok).format(**tpl_vars) for tok in spec["effort_args"]]
         if native_session and spec.get("resume_args"):
             cmd += [str(tok).format(**tpl_vars) for tok in spec["resume_args"]]
         if safe and spec.get("safe_args"):
@@ -566,8 +622,14 @@ def invoke_native_agent(
     explicit_native_id: str = "",
     session_title: str = "",
     auto_attach: bool = False,
+    effort: str = "",
+    task_id: str = "",
+    fork_session: bool = False,
 ) -> dict:
+    clean_model, clean_effort = parse_model_and_effort(model, effort)
+    display_model = format_model_with_effort(clean_model, clean_effort)
     skey = f"{room}:{session_name}:{agent}"
+    rewind_note = xy_rewind.consume_rewind_context_note(room, session_name, agent)
     resolved = xy_sess.resolve_session_for_dispatch(
         room=room,
         session_name=session_name,
@@ -593,12 +655,18 @@ def invoke_native_agent(
             project_brief = xy_ctx.sync_project_brief(url, pat, room, repo_root, space_id=space_id)
         except Exception:
             project_brief = ""
+    prompt_with_rewind = (
+        f"[CHECKPOINT REWIND CONTEXT]\n{rewind_note}\n\n{prompt}"
+        if rewind_note
+        else prompt
+    )
     wrapped_prompt = xy_ctx.build_dispatched_prompt(
-        prompt, is_new_session=is_new_session, project_brief=project_brief
+        prompt_with_rewind, is_new_session=is_new_session, project_brief=project_brief
     )
     cmd = build_official_cli_cmd(
-        agent, wrapped_prompt, prev_sid, model, timeout_sec, safe,
-        unified_title=unified_title, auto_approve=True,
+        agent, wrapped_prompt, prev_sid, clean_model, timeout_sec, safe,
+        unified_title=unified_title, auto_approve=True, effort=clean_effort,
+        fork_session=fork_session,
     )
     if enforce_lease_hook and agent == "claude":
         ensure_claude_lease_hook(cwd)
@@ -615,19 +683,38 @@ def invoke_native_agent(
     env["XINGYU_AGENT"] = agent
     env["XINGYU_REPO_ROOT"] = str(repo_root)
     started = time.time()
+    proc: subprocess.Popen[str] | None = None
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
             env=env,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_sec + 30,
         )
-        text, new_sid = parse_cli_json_output(proc.stdout or "")
+        xy_rewind.register_active_proc(
+            task_id, room=room, session=session_name, agent=agent, proc=proc
+        )
+        stdout_txt, stderr_txt = proc.communicate(timeout=timeout_sec + 30)
+        if xy_rewind.is_task_aborted(task_id):
+            return {
+                "ok": False,
+                "aborted": True,
+                "agent": agent,
+                "model": display_model,
+                "effort": clean_effort,
+                "session": session_name,
+                "session_id": prev_sid,
+                "unified_title": unified_title,
+                "session_resolution": resolved.get("resolution", ""),
+                "error": "aborted by checkpoint rewind",
+                "elapsed_s": round(time.time() - started, 1),
+            }
+        text, new_sid = parse_cli_json_output(stdout_txt or "")
         final_sid = new_sid or prev_sid
         if final_sid:
             if not prev_sid or final_sid != prev_sid:
@@ -641,24 +728,37 @@ def invoke_native_agent(
                 unified_title=unified_title,
                 cwd=str(cwd),
             )
+            if proc.returncode == 0 and rewind_note:
+                xy_rewind.clear_rewind_context_note(room, session_name, agent)
+        turn_wm = xy_rewind.get_session_turn_watermark(agent, final_sid) if final_sid else 0
         return {
             "ok": proc.returncode == 0 and bool(text),
             "agent": agent,
-            "model": model or "(default)",
+            "model": display_model,
+            "effort": clean_effort,
             "session": session_name,
             "session_id": final_sid,
+            "turn_watermark": turn_wm,
             "unified_title": unified_title,
             "session_resolution": resolved.get("resolution", ""),
             "exit_code": proc.returncode,
             "text": text,
-            "stderr_tail": (proc.stderr or "")[-1200:],
+            "stderr_tail": (stderr_txt or "")[-1200:],
             "elapsed_s": round(time.time() - started, 1),
         }
     except subprocess.TimeoutExpired:
+        if proc is not None:
+            xy_rewind._kill_proc_tree(proc)
+            try:
+                proc.communicate(timeout=3)
+            except Exception:
+                pass
         return {
             "ok": False,
+            "aborted": xy_rewind.is_task_aborted(task_id),
             "agent": agent,
-            "model": model or "(default)",
+            "model": display_model,
+            "effort": clean_effort,
             "session": session_name,
             "session_id": prev_sid,
             "unified_title": unified_title,
@@ -666,6 +766,8 @@ def invoke_native_agent(
             "error": f"timeout after {timeout_sec + 30}s",
             "elapsed_s": round(time.time() - started, 1),
         }
+    finally:
+        xy_rewind.unregister_active_proc(task_id)
 
 
 def execute_dispatch(
@@ -682,9 +784,14 @@ def execute_dispatch(
     timeout_sec: int,
 ) -> None:
     mid = msg["id"]
+    if xy_rewind.is_task_aborted(mid):
+        return
     sender = msg.get("from_agent", "unknown")
     session_name = (msg.get("session") or "default").strip() or "default"
-    model = (msg.get("model") or default_model or "").strip()
+    raw_model = (msg.get("model") or default_model or "").strip()
+    raw_effort = (msg.get("effort") or "").strip()
+    clean_model, clean_effort = parse_model_and_effort(raw_model, raw_effort)
+    model = format_model_with_effort(clean_model, clean_effort) if (clean_model or clean_effort) else ""
     explicit_native_id = (msg.get("native_session_id") or "").strip()
     session_title = (msg.get("session_title") or "").strip()
     auto_attach = bool(msg.get("auto_attach"))
@@ -697,12 +804,17 @@ def execute_dispatch(
     )
 
     result = invoke_native_agent(
-        url, pat, agent, room, session_name, model, task_body, work_dir, repo_dir,
+        url, pat, agent, room, session_name, clean_model, task_body, work_dir, repo_dir,
         timeout_sec, safe, enforce_lease_hook,
         explicit_native_id=explicit_native_id,
         session_title=session_title,
         auto_attach=auto_attach,
+        effort=clean_effort,
+        task_id=mid,
     )
+    if result.get("aborted") or xy_rewind.is_task_aborted(mid):
+        print(f"[xingyu-relay] ABORTED room={room} session={session_name} @{agent} id={mid}", flush=True)
+        return
 
     log_dir = repo_dir / ".xingyu-relay-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -718,6 +830,12 @@ def execute_dispatch(
         except Exception:
             pass
 
+    snapshot_sha = ""
+    try:
+        snapshot_sha = xy_rewind.capture_worktree_snapshot(work_dir, label=f"{room}/{session_name}/{agent}")
+    except Exception:
+        snapshot_sha = ""
+
     text = (result.get("text") or result.get("error") or "(empty)").strip()
     if len(text) > 1300:
         text = text[:1260] + f"\n...[truncated; full log: {log_file.name}]"
@@ -729,7 +847,7 @@ def execute_dispatch(
         f"title={result.get('unified_title') or '-'} | mode={result.get('session_resolution') or '-'} | "
         f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}{diff_summary}"
     )
-    mcp_call(url, pat, "room_post", {
+    post_payload: dict[str, object] = {
         "room": room,
         "session": session_name,
         "model": model,
@@ -738,7 +856,26 @@ def execute_dispatch(
         "kind": reply_kind,
         "reply_to_id": mid,
         "body": card,
-    })
+    }
+    if snapshot_sha:
+        post_payload["snapshot_sha"] = snapshot_sha
+    turn_wm = int(result.get("turn_watermark") or 0)
+    if turn_wm > 0:
+        post_payload["turn_watermark"] = turn_wm
+    if result.get("session_id"):
+        post_payload["native_session_id"] = result["session_id"]
+
+    posted = mcp_call(url, pat, "room_post", post_payload)
+    if result.get("session_id") and posted.get("message_id"):
+        xy_rewind.record_step_checkpoint_in_registry(
+            room=room,
+            session_name=session_name,
+            agent=agent,
+            native_session_id=str(result["session_id"]),
+            message_id=str(posted["message_id"]),
+            turn_watermark=turn_wm,
+            snapshot_sha=snapshot_sha,
+        )
     print(f"[xingyu-relay] DONE  room={room} session={session_name} @{agent} ok={result.get('ok')}", flush=True)
 
 
@@ -882,8 +1019,34 @@ def main() -> int:
                         last_hb = now
                     except Exception as exc:
                         print(f"[xingyu-relay] heartbeat warn: {exc}", file=sys.stderr, flush=True)
+                    try:
+                        synced = xy_rewind.detect_and_sync_local_cli_rewinds(
+                            args.url, args.pat, mcp_call_fn=mcp_call, rooms_filter=set(rooms)
+                        )
+                        for s_item in synced:
+                            print(f"[xingyu-relay] LOCAL_REWIND_SYNCED {s_item}", flush=True)
+                    except Exception as exc:
+                        print(f"[xingyu-relay] local rewind scan warn: {exc}", file=sys.stderr, flush=True)
 
                 for room, repo_dir in projects.items():
+                    # 先消费待执行的代码/CLI 会话回退指令，再领取新 dispatch，避免先跑了旧派单
+                    try:
+                        rw_res = mcp_call(args.url, args.pat, "room_read", {"room": room, "limit": 5})
+                        for rw_item in rw_res.get("pending_rewinds") or []:
+                            applied = xy_rewind.apply_pending_rewind_locally(
+                                url=args.url,
+                                pat=args.pat,
+                                room=room,
+                                repo_dir=repo_dir,
+                                rewind_item=rw_item,
+                                use_worktree=args.worktree,
+                                mcp_call_fn=mcp_call,
+                                resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
+                            )
+                            print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
+                    except Exception as exc:
+                        print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
+
                     for agent in agents:
                         try:
                             res = mcp_call(args.url, args.pat, "room_read", {

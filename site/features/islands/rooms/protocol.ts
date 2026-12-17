@@ -384,6 +384,7 @@ export function buildAgentFleet(
 ): AgentProfile[] {
   const agentNames = new Set<string>();
   const presenceMap = new Map<string, AgentDevicePresence[]>();
+  const activeMessages = data.messages.filter(m => !m.retracted && !m.rewind_event);
 
   for (const relay of data.online_relays) {
     if (activeRoom && !relay.rooms.includes(activeRoom)) continue;
@@ -412,9 +413,13 @@ export function buildAgentFleet(
     }
   }
 
-  for (const msg of data.messages) {
+  for (const msg of activeMessages) {
     if (msg.from_agent && msg.from_agent !== "human") agentNames.add(msg.from_agent.toLowerCase());
     if (msg.to_agent && msg.to_agent !== "human") agentNames.add(msg.to_agent.toLowerCase());
+  }
+  for (const q of data.pending_decisions) {
+    if (q.from_agent && q.from_agent !== "human") agentNames.add(q.from_agent.toLowerCase());
+    if (q.to_agent && q.to_agent !== "human") agentNames.add(q.to_agent.toLowerCase());
   }
   for (const lease of data.active_leases) {
     if (lease.holder_agent && lease.holder_agent !== "human") agentNames.add(lease.holder_agent.toLowerCase());
@@ -428,10 +433,10 @@ export function buildAgentFleet(
     const heldLeases = data.active_leases.filter(l => l.holder_agent.toLowerCase() === agent);
     const openQuestion = data.pending_decisions.find(q => q.from_agent.toLowerCase() === agent);
 
-    const relatedMsgs = data.messages.filter(
+    const relatedMsgs = activeMessages.filter(
       m => m.from_agent?.toLowerCase() === agent || m.to_agent?.toLowerCase() === agent,
     );
-    const authoredMsgs = data.messages.filter(m => m.from_agent?.toLowerCase() === agent);
+    const authoredMsgs = activeMessages.filter(m => m.from_agent?.toLowerCase() === agent);
     const latestMsg = relatedMsgs[0];
     const latestAuthored = authoredMsgs[0];
     const latestParsed = latestAuthored ? parseRelayTelemetry(latestAuthored.body) : undefined;
@@ -439,9 +444,19 @@ export function buildAgentFleet(
 
     // Determine operational state
     let state: AgentRunState = isOnline ? "standby" : "offline";
-    const hasActiveDispatch = relatedMsgs.some(
-      m => m.kind === "dispatch" && m.to_agent?.toLowerCase() === agent && (m.status === "open" || m.status === "claimed" || m.status === "queued"),
-    );
+    const latestAuthoredTs = latestAuthored ? Date.parse(latestAuthored.at) : NaN;
+    const activeAssignment = relatedMsgs.find(m => {
+      if (m.to_agent?.toLowerCase() !== agent) return false;
+      if (m.kind === "dispatch") {
+        return m.status === "open" || m.status === "claimed" || m.status === "queued";
+      }
+      if (m.kind === "handoff" && m.status === "open") {
+        const handoffTs = Date.parse(m.at);
+        return Number.isNaN(latestAuthoredTs) || Number.isNaN(handoffTs) || handoffTs >= latestAuthoredTs;
+      }
+      return false;
+    });
+    const hasActiveDispatch = Boolean(activeAssignment);
 
     if (openQuestion) {
       state = "awaiting_input";
@@ -479,8 +494,7 @@ export function buildAgentFleet(
       const qParsed = parseRelayTelemetry(openQuestion.body);
       currentHeadline = (zh ? "等待确认：" : "Awaiting choice: ") + (qParsed.headline || qParsed.plainPreview.slice(0, 48));
     } else if (hasActiveDispatch) {
-      const disp = relatedMsgs.find(m => m.kind === "dispatch" && m.to_agent?.toLowerCase() === agent);
-      const dParsed = disp ? parseRelayTelemetry(disp.body) : undefined;
+      const dParsed = activeAssignment ? parseRelayTelemetry(activeAssignment.body) : undefined;
       currentHeadline = activeTitle || dParsed?.headline || dParsed?.plainPreview.slice(0, 56) || (zh ? "正在隔离工作区执行任务" : "Executing task in worktree");
     } else if (heldLeases.length > 0) {
       currentHeadline = heldLeases[0].note || `${zh ? "正在编辑 " : "Editing "}${heldLeases[0].resource_key}`;
@@ -508,7 +522,7 @@ export function buildAgentFleet(
 
     const latestSid = latestParsed?.sid || liveSessionFromNode?.id;
     const latestBranch = latestParsed?.branch || devices[0]?.branch;
-    const latestModel = latestAuthored?.model || latestParsed?.model;
+    const latestModel = latestAuthored?.model || latestParsed?.model || activeAssignment?.model;
     const latestCommit = relatedMsgs.find(m => m.git_commit)?.git_commit || devices[0]?.headSha;
 
     profiles.push({

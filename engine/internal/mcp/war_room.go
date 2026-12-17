@@ -47,6 +47,11 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		NativeSessionID      string         `json:"native_session_id"`
 		AutoAttach           bool           `json:"auto_attach"`
 		Model                string         `json:"model"`
+		Effort               string         `json:"effort"`
+		SnapshotSHA          string         `json:"snapshot_sha"`
+		TurnWatermark        int            `json:"turn_watermark"`
+		SupersedesID         string         `json:"supersedes_id"`
+		RewindAckID          string         `json:"rewind_ack_id"`
 		GitCommit            string         `json:"git_commit"`
 		RejectedAlternatives []string       `json:"rejected_alternatives"`
 		FromAgent            string         `json:"from_agent"`
@@ -113,6 +118,18 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		meta["model"] = mdl
+	}
+	if eff := strings.TrimSpace(in.Effort); eff != "" {
+		meta["effort"] = eff
+	}
+	if ssha := strings.TrimSpace(in.SnapshotSHA); ssha != "" {
+		meta["snapshot_sha"] = ssha
+	}
+	if in.TurnWatermark > 0 {
+		meta["turn_watermark"] = in.TurnWatermark
+	}
+	if sid := strings.TrimSpace(in.SupersedesID); sid != "" {
+		meta["supersedes_id"] = sid
 	}
 	if gc := strings.TrimSpace(in.GitCommit); gc != "" {
 		meta["git_commit"] = gc
@@ -252,11 +269,33 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND kind = 'question' AND status = 'open'`, rid)
 			}
 		}
-		return tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id)
 			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10)
 			RETURNING id, created_at
 		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID).Scan(&msgID, &createdAt)
+		if err != nil {
+			return err
+		}
+		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
+			_, _ = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'done',
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('retracted', true, 'superseded_by', $2::text),
+				    updated_at = NOW()
+				WHERE id = $1 AND room = $3
+			`, supID, msgID.String(), room)
+		}
+		if ackID, perr := uuid.Parse(strings.TrimSpace(in.RewindAckID)); perr == nil {
+			_, _ = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'done',
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('local_executed_by', $2::text, 'local_ack_id', $3::text),
+				    updated_at = NOW()
+				WHERE id = $1 AND room = $4 AND kind = 'checkpoint'
+			`, ackID, fromAgent, msgID.String(), room)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -288,6 +327,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if mdl := strings.TrimSpace(in.Model); mdl != "" {
 		out["model"] = mdl
 	}
+	if eff := strings.TrimSpace(in.Effort); eff != "" {
+		out["effort"] = eff
+	}
 	if kind == "dispatch" {
 		if matchingNodes == nil {
 			matchingNodes = []string{}
@@ -301,6 +343,15 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				out["warning"] = fmt.Sprintf("no online relay node is currently listening on room %q for agent %q; task is queued until a relay connects", room, toAgent)
 			}
 		}
+	}
+	if s.sse != nil {
+		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+			"room":       room,
+			"message_id": msgID,
+			"kind":       kind,
+			"from_agent": fromAgent,
+			"to_agent":   toAgent,
+		})
 	}
 	return out, nil
 }
@@ -351,6 +402,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	messages := make([]map[string]any, 0)
 	leases := make([]map[string]any, 0)
 	onlineRelays := make([]map[string]any, 0)
+	pendingRewinds := make([]map[string]any, 0)
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if claimFor != "" {
@@ -365,6 +417,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					  AND status = 'open'
 					  AND (target_node = '' OR LOWER(target_node) = LOWER($4))
 					  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+					  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 					ORDER BY created_at ASC
 					FOR UPDATE SKIP LOCKED
 					LIMIT $5
@@ -413,6 +466,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
 						item["model"] = mdl
 					}
+					if eff, ok := metaMap["effort"].(string); ok && eff != "" {
+						item["effort"] = eff
+					}
 					if docID != nil {
 						item["document_id"] = docID
 					}
@@ -430,6 +486,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			  AND ($3 = '' OR kind = $3)
 			  AND ($4 = FALSE OR status = 'open')
 			  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
+			  AND ($5 = TRUE OR COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE)
 			  AND ($6 = '' OR COALESCE(metadata->>'session', '') = $6)
 			ORDER BY created_at DESC
 			LIMIT $7
@@ -488,6 +545,21 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				if mdl, ok := metaMap["model"].(string); ok && mdl != "" {
 					item["model"] = mdl
 				}
+				if eff, ok := metaMap["effort"].(string); ok && eff != "" {
+					item["effort"] = eff
+				}
+				if ssha, ok := metaMap["snapshot_sha"].(string); ok && ssha != "" {
+					item["snapshot_sha"] = ssha
+				}
+				if wm, ok := metaMap["turn_watermark"].(float64); ok && int(wm) > 0 {
+					item["turn_watermark"] = int(wm)
+				}
+				if rtr, ok := metaMap["retracted"].(bool); ok && rtr {
+					item["retracted"] = true
+				}
+				if rbid, ok := metaMap["retract_batch_id"].(string); ok && rbid != "" {
+					item["retract_batch_id"] = rbid
+				}
 				if docID != nil {
 					item["document_id"] = docID
 				}
@@ -495,6 +567,39 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 		rows.Close()
+
+		// 待本地 Relay 执行的代码与 CLI 会话检查点回退控制单
+		if rwRows, rwErr := tx.Query(ctx, `
+			SELECT id, room, metadata, created_at
+			FROM agent_room_messages
+			WHERE room = $1
+			  AND kind = 'checkpoint'
+			  AND status = 'open'
+			  AND COALESCE((metadata->>'rewind_event')::boolean, FALSE) = TRUE
+			ORDER BY created_at ASC LIMIT 10
+		`, room); rwErr == nil {
+			defer rwRows.Close()
+			for rwRows.Next() {
+				var rwid uuid.UUID
+				var rwm string
+				var rwMetaBytes []byte
+				var rwAt time.Time
+				if rwRows.Scan(&rwid, &rwm, &rwMetaBytes, &rwAt) == nil {
+					var rwMeta map[string]any
+					_ = json.Unmarshal(rwMetaBytes, &rwMeta)
+					rwItem := map[string]any{
+						"checkpoint_id": rwid,
+						"room":          rwm,
+						"at":            rwAt.Format(time.RFC3339),
+					}
+					for k, v := range rwMeta {
+						rwItem[k] = v
+					}
+					pendingRewinds = append(pendingRewinds, rwItem)
+				}
+			}
+			rwRows.Close()
+		}
 
 		// Fetch active (non-expired) resource leases in this room
 		lrows, lerr := tx.Query(ctx, `
@@ -581,6 +686,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		"messages":        messages,
 		"active_leases":   leases,
 		"online_relays":   onlineRelays,
+		"pending_rewinds": pendingRewinds,
 	}, nil
 }
 
@@ -626,6 +732,13 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.sse != nil {
+		s.sse.Broadcast(pc.TenantID, "war_room.heartbeat", map[string]any{
+			"node_id": nid,
+			"status":  st,
+			"rooms":   normRooms,
+		})
 	}
 	return map[string]any{
 		"node_id":      nid,
@@ -788,6 +901,9 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 			_, e := tx.Exec(ctx, `DELETE FROM agent_resource_leases WHERE room = $1 AND resource_key = $2 AND LOWER(holder_agent) = LOWER($3)`, room, rk, agentName)
 			return e
 		})
+		if err == nil && s.sse != nil {
+			s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{"room": room, "resource_key": rk, "released": true})
+		}
 		return map[string]any{"room": room, "resource_key": rk, "released": true}, err
 	}
 
@@ -814,6 +930,14 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 	if err != nil {
 		return nil, err
 	}
+	if s.sse != nil {
+		s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{
+			"room":         room,
+			"resource_key": rk,
+			"holder_agent": agentName,
+			"leased":       true,
+		})
+	}
 	return map[string]any{
 		"room":         room,
 		"resource_key": rk,
@@ -823,19 +947,37 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 	}, nil
 }
 
-// WarRoomOverview returns a single compact Human-in-the-Loop snapshot: online PCs, pending [NEED_DECISION]
+// WarRoomOverview returns a single compact Human-in-the-Loop snapshot: online PCs, active rooms, pending [NEED_DECISION]
 // questions, active leases, recent ADR decisions, and knowledge health (including drifted docs).
 func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContext, room string) (map[string]any, error) {
 	if s.appPool == nil {
-		return map[string]any{"online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}}, nil
+		return map[string]any{"active_rooms": []any{}, "online_relays": []any{}, "pending_decisions": []any{}, "active_leases": []any{}, "recent_decisions": []any{}}, nil
 	}
 	roomFilter := strings.TrimSpace(room)
+	activeRooms := make([]string, 0)
 	onlineRelays := make([]map[string]any, 0)
 	pendingDecisions := make([]map[string]any, 0)
 	activeLeases := make([]map[string]any, 0)
 	recentDecisions := make([]map[string]any, 0)
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if rows, qerr := tx.Query(ctx, `
+			SELECT DISTINCT room
+			FROM agent_room_messages
+			WHERE COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND ($1 = '' OR room = $1)
+			ORDER BY room LIMIT 50
+		`, roomFilter); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var rm string
+				if rows.Scan(&rm) == nil && rm != "" {
+					activeRooms = append(activeRooms, rm)
+				}
+			}
+			rows.Close()
+		}
 		if rows, qerr := tx.Query(ctx, `
 			SELECT node_id, rooms, agents, rooms_meta, worktree_mode, safe_mode, last_seen_at
 			FROM agent_relay_nodes
@@ -864,6 +1006,8 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			SELECT id, room, from_agent, to_agent, body, created_at
 			FROM agent_room_messages
 			WHERE kind = 'question' AND status = 'open'
+			  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			  AND ($1 = '' OR room = $1)
 			ORDER BY created_at DESC LIMIT 20
 		`, roomFilter); qerr == nil {
@@ -902,7 +1046,10 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		if rows, qerr := tx.Query(ctx, `
 			SELECT id, room, from_agent, body, metadata, created_at
 			FROM agent_room_messages
-			WHERE kind = 'decision' AND ($1 = '' OR room = $1)
+			WHERE kind = 'decision'
+			  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND ($1 = '' OR room = $1)
 			ORDER BY created_at DESC LIMIT 10
 		`, roomFilter); qerr == nil {
 			defer rows.Close()
@@ -934,6 +1081,7 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
 	return map[string]any{
 		"room_filter":       roomFilter,
+		"active_rooms":      activeRooms,
 		"online_relays":     onlineRelays,
 		"pending_decisions": pendingDecisions,
 		"active_leases":     activeLeases,

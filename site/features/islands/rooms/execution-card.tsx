@@ -31,12 +31,15 @@ type Props = {
   message: Message;
   variant?: "desk" | "feed";
   defaultFolded?: boolean;
+  hasLaterSteps?: boolean;
   lang: string;
   t: Translate;
   canPost: boolean;
   onReplySession: (msg: Message) => void;
   onFocusAgent: (agent: string) => void;
   onSaveMemory: (room: string, body: string) => void;
+  onRequestRewind?: (msg: Message, action: "rewind_to" | "retract_one") => void;
+  onRestoreBatch?: (batchId: string, room: string) => void;
 };
 
 /**
@@ -48,12 +51,15 @@ export default function ExecutionCard({
   message,
   variant = "desk",
   defaultFolded = false,
+  hasLaterSteps = false,
   lang,
   t,
   canPost,
   onReplySession,
   onFocusAgent,
   onSaveMemory,
+  onRequestRewind,
+  onRestoreBatch,
 }: Props) {
   const telemetry = useMemo(() => parseRelayTelemetry(message.body), [message.body]);
   const [folded, setFolded] = useState(defaultFolded);
@@ -94,8 +100,35 @@ export default function ExecutionCard({
     modelName,
     telemetry.duration,
     message.git_commit ? `git:${message.git_commit.slice(0, 7)}` : undefined,
+    message.snapshot_sha ? `snap:${message.snapshot_sha.slice(0, 7)}` : undefined,
     telemetry.sid ? `sid:${telemetry.sid.slice(0, 8)}` : undefined,
   ].filter((x): x is string => Boolean(x));
+
+  // 已撤回 / 检查点回退消息印章（灰色可恢复，绝不干扰主视口）
+  if (message.retracted) {
+    return (
+      <div className="rm-stamp is-retracted">
+        <div className="rm-stamp-toggle">
+          <span className="rm-chevron">↶</span>
+          <AgentIcon name={message.from_agent} size={13} />
+          <strong>{actorLabel(message.from_agent)}</strong>
+          <span className="rm-stamp-summary">
+            [{t("已撤回", "Retracted")}] {telemetry.headline || telemetry.plainPreview.slice(0, 56)}
+          </span>
+          {canPost && message.retract_batch_id && onRestoreBatch && (
+            <button
+              type="button"
+              className="rm-text-btn"
+              onClick={() => onRestoreBatch(message.retract_batch_id!, message.room)}
+            >
+              {t("撤销回退", "Undo rewind")}
+            </button>
+          )}
+          <time className="rm-meta-quiet">{time(message.at, lang)}</time>
+        </div>
+      </div>
+    );
+  }
 
   // Folded 1-Line Stamp View (Eigent / Magentic-UI resolved stamp folding)
   if (folded) {
@@ -171,6 +204,20 @@ export default function ExecutionCard({
               onClick={() => onSaveMemory(message.room, telemetry.cleanMarkdown)}
             >
               {t("沉淀记忆", "Remember")}
+            </button>
+          )}
+          {canPost && onRequestRewind && !message.rewind_event && (
+            <button
+              type="button"
+              className="rm-text-btn is-rewind"
+              onClick={() => onRequestRewind(message, hasLaterSteps ? "rewind_to" : "retract_one")}
+              title={
+                hasLaterSteps
+                  ? t("回退至此检查点并作废后续偏离步骤", "Rewind to this checkpoint and retract later steps")
+                  : t("撤回这一步操作与决策", "Retract this step")
+              }
+            >
+              {hasLaterSteps ? t("⏪ 回退到此步", "⏪ Rewind here") : t("↶ 撤回", "↶ Retract")}
             </button>
           )}
           {canPost && variant === "feed" && (

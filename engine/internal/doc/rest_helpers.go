@@ -2,6 +2,7 @@ package doc
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -66,7 +67,7 @@ func (s *Service) RollbackVersion(ctx context.Context, pc *domain.PrincipalConte
 		DocumentID:      docID,
 		BaseVersion:     cur.HeadVersion,
 		ContentMarkdown: md,
-		ChangeSummary:   "rollback to version " + string(rune('0'+targetVersion%10)),
+		ChangeSummary:   fmt.Sprintf("rollback to version %d", targetVersion),
 	})
 }
 

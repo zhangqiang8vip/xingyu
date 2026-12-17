@@ -121,6 +121,7 @@ def run_cross_review(
             test_cmd,
             cwd=str(repo),
             shell=True,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

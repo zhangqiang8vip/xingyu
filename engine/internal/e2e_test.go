@@ -116,6 +116,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	registrySvc := registry.NewService(appPool, docSvc)
 	commerceSvc := commerce.NewService(appPool, adminPool)
 	mcpSrv := mcp.NewServer(authSvc, spaceSvc, docSvc, ragSvc, memSvc, pubSvc, taskRuntime, cat)
+	mcpSrv.SetSSE(sseHub)
 
 	router := httpapi.NewRouter(httpapi.Services{
 		AppPool:   appPool,
