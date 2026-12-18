@@ -1,0 +1,531 @@
+/**
+ * Zero-Knowledge Guomi (SM2 + SM4-CTR-HMAC-SM3) KeyRing, Interactive Vault Block & Document E2EE Manager.
+ * Private keys stay client-side (unlocked in memory / passphrase-wrapped in IndexedDB).
+ */
+import { deriveSearchSeedHex } from "./blind_index.ts";
+import { sm2Decrypt, sm2Encrypt, sm2Fingerprint, sm2GenerateKeyPair, sm2PublicFromPrivate, sm2ValidatePrivate, sm2ValidatePublic } from "./sm2.ts";
+import { bytesToHex, bytesToUtf8, concatBytes, hexToBytes, pbkdf2Sm3, sm3, uint32BE, utf8ToBytes } from "./sm3.ts";
+import { randomBytes, sm4DecryptAuthenticated, sm4EncryptAuthenticated } from "./sm4.ts";
+
+export const E2EE_SUITE = "SM2-SM4-CTR-SM3" as const;
+const LOCAL_PBKDF2_ITERS = 60_000;
+const DB_NAME = "xingyu-e2ee-keyring";
+const DB_VERSION = 1;
+const STORE_NAME = "keys";
+const KEY_RECORD_ID = "primary-keyring";
+
+export type E2eeRecipient = {
+  kid: string;
+  fp: string;
+  alg: "SM2";
+  wrap: string;
+};
+
+export type VaultField = {
+  label: string;
+  value: string;
+  secret?: boolean;
+};
+
+export type VaultSecretPayload = {
+  title: string;
+  username?: string;
+  password?: string;
+  url?: string;
+  notes?: string;
+  fields?: VaultField[];
+  updatedAt?: string;
+};
+
+export type VaultBlockEnvelope = {
+  v: 1;
+  type: "xingyu-vault";
+  suite: typeof E2EE_SUITE;
+  title: string;
+  hint?: string;
+  kid: string;
+  iv: string;
+  tag: string;
+  ct: string;
+  recipients: E2eeRecipient[];
+};
+
+export type DocumentSecretPayload = {
+  title: string;
+  summary: string;
+  tags: string[];
+  content_markdown: string;
+};
+
+export type E2eeDocumentEnvelope = {
+  v: 1;
+  type: "xingyu-doc-e2ee";
+  suite: typeof E2EE_SUITE;
+  kid: string;
+  mask_title: string;
+  iv: string;
+  tag: string;
+  ct: string;
+  recipients: E2eeRecipient[];
+};
+
+export type E2eeChunkEnvelope = {
+  v: 1;
+  type: "xingyu-chunk-e2ee";
+  suite: typeof E2EE_SUITE;
+  kid: string;
+  iv: string;
+  tag: string;
+  ct: string;
+  recipients: E2eeRecipient[];
+};
+
+export type WrappedLocalKeyRing = {
+  v: 1;
+  type: "xingyu-keyring-backup";
+  suite: typeof E2EE_SUITE;
+  kid: string;
+  label: string;
+  publicKey: string;
+  fingerprint: string;
+  kdf: { alg: "PBKDF2-HMAC-SM3"; salt: string; iterations: number };
+  iv: string;
+  tag: string;
+  ct: string;
+  createdAt: string;
+};
+
+export type UnlockedKeyIdentity = {
+  kid: string;
+  label: string;
+  privateHex: string;
+  publicHex: string;
+  fingerprint: string;
+  searchSeedHex: string;
+};
+
+export type RecipientPublicKey = {
+  kid: string;
+  publicKey: string;
+  fingerprint: string;
+  label?: string;
+};
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return btoa(bin);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function envelopeAad(kind: string, kid: string): Uint8Array {
+  return concatBytes(utf8ToBytes(kind), uint32BE(kid.length), utf8ToBytes(kid));
+}
+
+function sealWithRecipients(
+  aadKind: string,
+  plainBytes: Uint8Array,
+  recipientsInput: readonly RecipientPublicKey[],
+): { kid: string; iv: string; tag: string; ct: string; recipients: E2eeRecipient[] } {
+  if (recipientsInput.length === 0) {
+    throw new Error("至少需要一把接收者 SM2 公钥用于加密");
+  }
+  const unique: RecipientPublicKey[] = [];
+  const seen = new Set<string>();
+  for (const r of recipientsInput) {
+    const pub = r.publicKey.trim().toLowerCase();
+    if (!sm2ValidatePublic(pub)) throw new Error(`无效的 SM2 公钥: ${r.kid || pub.slice(0, 14)}`);
+    const fp = sm2Fingerprint(pub);
+    if (seen.has(fp)) continue;
+    seen.add(fp);
+    unique.push({ kid: r.kid || `sm2-${fp.slice(0, 8)}`, publicKey: pub, fingerprint: fp, label: r.label });
+  }
+  const primaryKid = unique[0]!.kid;
+  const dek = randomBytes(16);
+  const sealed = sm4EncryptAuthenticated(dek, plainBytes, { aad: envelopeAad(aadKind, primaryKid) });
+  const recipients: E2eeRecipient[] = unique.map(r => ({
+    kid: r.kid,
+    fp: r.fingerprint,
+    alg: "SM2",
+    wrap: bytesToBase64(sm2Encrypt(r.publicKey, dek)),
+  }));
+  return {
+    kid: primaryKid,
+    iv: bytesToHex(sealed.iv),
+    tag: bytesToHex(sealed.tag),
+    ct: bytesToBase64(sealed.ciphertext),
+    recipients,
+  };
+}
+
+function openWithPrivateKey(
+  aadKind: string,
+  kid: string,
+  ivHex: string,
+  tagHex: string,
+  ctBase64: string,
+  recipients: readonly E2eeRecipient[],
+  privateHex: string,
+): Uint8Array {
+  if (!sm2ValidatePrivate(privateHex)) {
+    throw new Error("无效的 SM2 私钥格式");
+  }
+  const myPub = sm2PublicFromPrivate(privateHex);
+  const myFp = sm2Fingerprint(myPub);
+  const matched = recipients.filter(r => r.fp === myFp || r.kid === kid);
+  const candidates = matched.length > 0 ? matched : recipients;
+  let dek: Uint8Array | null = null;
+  for (const rec of candidates) {
+    try {
+      dek = sm2Decrypt(privateHex, base64ToBytes(rec.wrap));
+      if (dek.length === 16) break;
+    } catch {
+      dek = null;
+    }
+  }
+  if (!dek || dek.length !== 16) {
+    throw new Error("当前私钥与密文不匹配，无法解开会话密钥");
+  }
+  return sm4DecryptAuthenticated(
+    dek,
+    { iv: hexToBytes(ivHex), tag: hexToBytes(tagHex), ciphertext: base64ToBytes(ctBase64) },
+    { aad: envelopeAad(aadKind, kid) },
+  );
+}
+
+// ============================================================
+// 1. Interactive Vault Block (`xingyu-vault/v1`)
+// ============================================================
+
+export function sealVaultBlock(
+  secret: VaultSecretPayload,
+  recipients: readonly RecipientPublicKey[],
+  meta: { publicTitle?: string; hint?: string } = {},
+): VaultBlockEnvelope {
+  const cleanTitle = (meta.publicTitle ?? secret.title ?? "加密凭据").trim() || "加密凭据";
+  const payload: VaultSecretPayload = {
+    ...secret,
+    title: secret.title.trim() || cleanTitle,
+    updatedAt: new Date().toISOString(),
+  };
+  const sealed = sealWithRecipients("xingyu-vault/v1", utf8ToBytes(JSON.stringify(payload)), recipients);
+  return {
+    v: 1,
+    type: "xingyu-vault",
+    suite: E2EE_SUITE,
+    title: cleanTitle,
+    ...(meta.hint?.trim() ? { hint: meta.hint.trim() } : {}),
+    ...sealed,
+  };
+}
+
+export function parseVaultBlock(source: string): VaultBlockEnvelope | null {
+  try {
+    const parsed = JSON.parse(source.trim()) as Partial<VaultBlockEnvelope>;
+    if (
+      parsed?.v !== 1 ||
+      parsed.type !== "xingyu-vault" ||
+      parsed.suite !== E2EE_SUITE ||
+      typeof parsed.kid !== "string" ||
+      typeof parsed.iv !== "string" ||
+      typeof parsed.tag !== "string" ||
+      typeof parsed.ct !== "string" ||
+      !Array.isArray(parsed.recipients) ||
+      parsed.recipients.length === 0
+    ) {
+      return null;
+    }
+    return parsed as VaultBlockEnvelope;
+  } catch {
+    return null;
+  }
+}
+
+export function openVaultBlock(env: VaultBlockEnvelope, privateHex: string): VaultSecretPayload {
+  const plain = openWithPrivateKey("xingyu-vault/v1", env.kid, env.iv, env.tag, env.ct, env.recipients, privateHex);
+  return JSON.parse(bytesToUtf8(plain)) as VaultSecretPayload;
+}
+
+// ============================================================
+// 2. Full Encrypted Document (`xingyu-doc-e2ee/v1`)
+// ============================================================
+
+export function sealE2eeDocument(
+  payload: DocumentSecretPayload,
+  recipients: readonly RecipientPublicKey[],
+  maskTitle?: string,
+): E2eeDocumentEnvelope {
+  const sealed = sealWithRecipients("xingyu-doc-e2ee/v1", utf8ToBytes(JSON.stringify(payload)), recipients);
+  const fp = recipients[0]?.fingerprint || sm2Fingerprint(recipients[0]!.publicKey);
+  return {
+    v: 1,
+    type: "xingyu-doc-e2ee",
+    suite: E2EE_SUITE,
+    kid: sealed.kid,
+    mask_title: (maskTitle || "").trim() || `🔒 私密文档 · ${fp.slice(0, 8)}`,
+    iv: sealed.iv,
+    tag: sealed.tag,
+    ct: sealed.ct,
+    recipients: sealed.recipients,
+  };
+}
+
+export function parseE2eeDocument(source: string): E2eeDocumentEnvelope | null {
+  try {
+    const parsed = JSON.parse(source.trim()) as Partial<E2eeDocumentEnvelope>;
+    if (
+      parsed?.v !== 1 ||
+      parsed.type !== "xingyu-doc-e2ee" ||
+      parsed.suite !== E2EE_SUITE ||
+      typeof parsed.kid !== "string" ||
+      typeof parsed.iv !== "string" ||
+      typeof parsed.tag !== "string" ||
+      typeof parsed.ct !== "string" ||
+      !Array.isArray(parsed.recipients) ||
+      parsed.recipients.length === 0
+    ) {
+      return null;
+    }
+    return parsed as E2eeDocumentEnvelope;
+  } catch {
+    return null;
+  }
+}
+
+export function openE2eeDocument(env: E2eeDocumentEnvelope, privateHex: string): DocumentSecretPayload {
+  const plain = openWithPrivateKey("xingyu-doc-e2ee/v1", env.kid, env.iv, env.tag, env.ct, env.recipients, privateHex);
+  return JSON.parse(bytesToUtf8(plain)) as DocumentSecretPayload;
+}
+
+// ============================================================
+// 3. Searchable Encrypted Chunk (`xingyu-chunk-e2ee/v1`)
+// ============================================================
+
+export function sealE2eeChunk(
+  chunkPayload: { title: string; ast_path: string; snippet: string },
+  recipients: readonly RecipientPublicKey[],
+): E2eeChunkEnvelope {
+  const sealed = sealWithRecipients("xingyu-chunk-e2ee/v1", utf8ToBytes(JSON.stringify(chunkPayload)), recipients);
+  return {
+    v: 1,
+    type: "xingyu-chunk-e2ee",
+    suite: E2EE_SUITE,
+    ...sealed,
+  };
+}
+
+export function openE2eeChunk(source: string, privateHex: string): { title: string; ast_path: string; snippet: string } | null {
+  try {
+    const parsed = JSON.parse(source.trim()) as Partial<E2eeChunkEnvelope>;
+    if (
+      parsed?.v !== 1 ||
+      parsed.type !== "xingyu-chunk-e2ee" ||
+      typeof parsed.kid !== "string" ||
+      typeof parsed.iv !== "string" ||
+      typeof parsed.tag !== "string" ||
+      typeof parsed.ct !== "string" ||
+      !Array.isArray(parsed.recipients)
+    ) {
+      return null;
+    }
+    const plain = openWithPrivateKey("xingyu-chunk-e2ee/v1", parsed.kid, parsed.iv, parsed.tag, parsed.ct, parsed.recipients, privateHex);
+    return JSON.parse(bytesToUtf8(plain)) as { title: string; ast_path: string; snippet: string };
+  } catch {
+    return null;
+  }
+}
+
+// Re-encrypts any `xingyu-vault` fenced blocks embedded inside an otherwise public Markdown document during key rotation
+export function rotateEmbeddedVaultBlocks(
+  markdown: string,
+  oldPrivateHex: string,
+  newRecipients: readonly RecipientPublicKey[],
+): { changed: boolean; markdown: string; rotatedCount: number } {
+  let changed = false;
+  let rotatedCount = 0;
+  const re = /```xingyu-vault\s*\r?\n([\s\S]*?)\r?\n```/g;
+  const next = markdown.replace(re, (full, body: string) => {
+    const env = parseVaultBlock(body);
+    if (!env) return full;
+    try {
+      const secret = openVaultBlock(env, oldPrivateHex);
+      const resealed = sealVaultBlock(secret, newRecipients, { publicTitle: env.title, hint: env.hint });
+      changed = true;
+      rotatedCount += 1;
+      return "```xingyu-vault\n" + JSON.stringify(resealed, null, 2) + "\n```";
+    } catch {
+      return full;
+    }
+  });
+  return { changed, markdown: next, rotatedCount };
+}
+
+// ============================================================
+// 4. Local KeyRing, Passphrase Wrap, Recovery Export & Tab Session
+// ============================================================
+
+export function wrapPrivateKeyWithPassphrase(
+  privateHex: string,
+  passphrase: string,
+  options: { kid?: string; label?: string; iterations?: number } = {},
+): WrappedLocalKeyRing {
+  if (!passphrase || passphrase.length < 4) {
+    throw new Error("保护口令至少需要 4 个字符");
+  }
+  const cleanPriv = privateHex.trim().toLowerCase().replace(/^0x/, "");
+  const publicKey = sm2PublicFromPrivate(cleanPriv);
+  const fingerprint = sm2Fingerprint(publicKey);
+  const kid = options.kid || `sm2-${fingerprint.slice(0, 8)}`;
+  const iterations = options.iterations ?? LOCAL_PBKDF2_ITERS;
+  const salt = randomBytes(16);
+  const kek = pbkdf2Sm3(passphrase, salt, iterations, 16);
+  const sealed = sm4EncryptAuthenticated(kek, hexToBytes(cleanPriv), {
+    aad: envelopeAad("xingyu-keyring/v1", kid),
+  });
+  return {
+    v: 1,
+    type: "xingyu-keyring-backup",
+    suite: E2EE_SUITE,
+    kid,
+    label: options.label || "主私钥",
+    publicKey,
+    fingerprint,
+    kdf: { alg: "PBKDF2-HMAC-SM3", salt: bytesToHex(salt), iterations },
+    iv: bytesToHex(sealed.iv),
+    tag: bytesToHex(sealed.tag),
+    ct: bytesToBase64(sealed.ciphertext),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function unwrapPrivateKeyWithPassphrase(wrapped: WrappedLocalKeyRing, passphrase: string): UnlockedKeyIdentity {
+  if (wrapped?.v !== 1 || wrapped.type !== "xingyu-keyring-backup") {
+    throw new Error("无效的私钥备份格式");
+  }
+  const kek = pbkdf2Sm3(passphrase, hexToBytes(wrapped.kdf.salt), wrapped.kdf.iterations, 16);
+  const privBytes = sm4DecryptAuthenticated(
+    kek,
+    { iv: hexToBytes(wrapped.iv), tag: hexToBytes(wrapped.tag), ciphertext: base64ToBytes(wrapped.ct) },
+    { aad: envelopeAad("xingyu-keyring/v1", wrapped.kid) },
+  );
+  const privateHex = bytesToHex(privBytes);
+  const publicHex = sm2PublicFromPrivate(privateHex);
+  const fingerprint = sm2Fingerprint(publicHex);
+  if (fingerprint !== wrapped.fingerprint) {
+    throw new Error("私钥指纹校验失败");
+  }
+  return {
+    kid: wrapped.kid,
+    label: wrapped.label || "主私钥",
+    privateHex,
+    publicHex,
+    fingerprint,
+    searchSeedHex: deriveSearchSeedHex(privateHex),
+  };
+}
+
+export function createKeyIdentityFromPrivateHex(privateHex: string, kid?: string, label = "主私钥"): UnlockedKeyIdentity {
+  const clean = privateHex.trim().toLowerCase().replace(/^0x/, "");
+  const publicHex = sm2PublicFromPrivate(clean);
+  const fingerprint = sm2Fingerprint(publicHex);
+  return {
+    kid: kid || `sm2-${fingerprint.slice(0, 8)}`,
+    label,
+    privateHex: clean,
+    publicHex,
+    fingerprint,
+    searchSeedHex: deriveSearchSeedHex(clean),
+  };
+}
+
+export function generateFreshKeyPairWithPassphrase(passphrase: string, label = "主私钥") {
+  const pair = sm2GenerateKeyPair();
+  const fp = sm2Fingerprint(pair.publicHex);
+  const kid = `sm2-${fp.slice(0, 8)}-${bytesToHex(sm3(randomBytes(8))).slice(0, 4)}`;
+  const wrapped = wrapPrivateKeyWithPassphrase(pair.privateHex, passphrase, { kid, label });
+  const unlocked = createKeyIdentityFromPrivateHex(pair.privateHex, kid, label);
+  return { wrapped, unlocked };
+}
+
+function idbOpen(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("indexeddb_unavailable"));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("indexeddb_open_failed"));
+  });
+}
+
+export async function saveLocalWrappedKeyRing(wrapped: WrappedLocalKeyRing): Promise<void> {
+  const db = await idbOpen();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    tx.objectStore(STORE_NAME).put(wrapped, KEY_RECORD_ID);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("indexeddb_write_failed")); };
+  });
+}
+
+export async function loadLocalWrappedKeyRing(): Promise<WrappedLocalKeyRing | null> {
+  try {
+    const db = await idbOpen();
+    return await new Promise<WrappedLocalKeyRing | null>(resolve => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(KEY_RECORD_ID);
+      req.onsuccess = () => resolve((req.result as WrappedLocalKeyRing) ?? null);
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function clearLocalWrappedKeyRing(): Promise<void> {
+  try {
+    const db = await idbOpen();
+    await new Promise<void>(resolve => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).delete(KEY_RECORD_ID);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    });
+  } catch { /* ignore */ }
+}
+
+// Ephemeral in-memory keyring session across all mounted UI components (never persisted plaintext)
+let activeKeySession: UnlockedKeyIdentity | null = null;
+const sessionListeners = new Set<() => void>();
+
+export function getUnlockedKeySession(): UnlockedKeyIdentity | null {
+  return activeKeySession;
+}
+
+export function setUnlockedKeySession(next: UnlockedKeyIdentity | null): void {
+  activeKeySession = next;
+  for (const fn of sessionListeners) fn();
+}
+
+export function subscribeKeySession(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => sessionListeners.delete(listener);
+}

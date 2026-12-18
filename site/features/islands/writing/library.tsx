@@ -409,8 +409,9 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
               <div className="wr-doc-row-main">
                 <div className="wr-doc-row-title">
                   <WarmTooltip label={doc.title} onlyWhenTruncated>
-                    <h3>{doc.title}</h3>
+                    <h3>{doc.e2ee_enabled ? "🔐 " : ""}{doc.title}</h3>
                   </WarmTooltip>
+                  {doc.e2ee_enabled && <span className="wr-ver-pill">E2EE</span>}
                   <span className="wr-ver-pill ok-tabular">v{doc.head_version}</span>
                   <OverflowTags tags={doc.tags} maxVisible={2} lang={api.lang} />
                 </div>
@@ -498,8 +499,9 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
                       <span className="wr-ver-pill ok-tabular">v{doc.head_version}</span>
                     </div>
                     <WarmTooltip label={doc.title} onlyWhenTruncated>
-                      <h3>{doc.title}</h3>
+                      <h3>{doc.e2ee_enabled ? "🔐 " : ""}{doc.title}</h3>
                     </WarmTooltip>
+                    {doc.e2ee_enabled && <p><span className="wr-ver-pill">🔐 E2EE</span></p>}
                     <p>{doc.summary || "/" + doc.slug}</p>
                     {doc.tags && doc.tags.length > 0 && (
                       <div className="wr-card-tags">

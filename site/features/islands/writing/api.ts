@@ -9,7 +9,10 @@ const send = (data: object, method = "POST") => ({ method, body: JSON.stringify(
 const docPath = (id: string) => "/api/v1/documents/" + encodeURIComponent(id);
 
 type Update = { status: string; head_version: number; head_version_id?: string; merged?: boolean };
-export type Change = { title: string; content_markdown: string; tags: string[]; summary: string; space_id: string };
+export type Change = {
+  title: string; content_markdown: string; tags: string[]; summary: string; space_id: string;
+  e2ee_enabled?: boolean; e2ee_kid?: string; e2ee_alg?: string;
+};
 
 /** 工作台与示例模式共用的读写入口。示例模式不发网络请求。 */
 export function writingApi(demo: boolean, lang: Language) {
@@ -32,6 +35,9 @@ export function writingApi(demo: boolean, lang: Language) {
       content_markdown: change.content_markdown,
       summary: change.summary,
       tags: change.tags,
+      e2ee_enabled: change.e2ee_enabled ?? doc.e2ee_enabled,
+      e2ee_kid: change.e2ee_kid ?? doc.e2ee_kid,
+      e2ee_alg: change.e2ee_alg ?? doc.e2ee_alg,
       head_version: doc.head_version + 1,
       updated_at: new Date().toISOString(),
       head_version_id: crypto.randomUUID(),
@@ -87,16 +93,39 @@ export function writingApi(demo: boolean, lang: Language) {
     },
     async save(change: Change, doc?: Draft) {
       if (!doc) {
-        if (demo) return get(createDemoDocument(lang, { spaceId: change.space_id, title: change.title, content: change.content_markdown, tags: change.tags, summary: change.summary }));
+        if (demo) {
+          return get(createDemoDocument(lang, {
+            spaceId: change.space_id, title: change.title, content: change.content_markdown,
+            tags: change.tags, summary: change.summary,
+            e2ee_enabled: change.e2ee_enabled, e2ee_kid: change.e2ee_kid, e2ee_alg: change.e2ee_alg,
+          }));
+        }
         const created = await request<Draft>("/api/v1/documents", send(change));
         return { ...created, content_markdown: created.content_markdown ?? "", tags: created.tags ?? [] };
       }
       if (demo) return commit(doc, change);
-      // Go 更新只保存标题与正文；摘要和标签在创建时确定。
-      const result = await request<Update>(docPath(doc.id), send({
-        title: change.title, content_markdown: change.content_markdown, base_version: doc.head_version,
-      }, "PATCH"));
+      const body: Record<string, unknown> = {
+        title: change.title,
+        content_markdown: change.content_markdown,
+        base_version: doc.head_version,
+      };
+      if (change.e2ee_enabled !== undefined) {
+        body.e2ee_enabled = change.e2ee_enabled;
+        body.e2ee_kid = change.e2ee_kid ?? "";
+        body.e2ee_alg = change.e2ee_alg ?? "";
+      }
+      const result = await request<Update>(docPath(doc.id), send(body, "PATCH"));
       return finish(doc.id, result);
+    },
+    async purgePlaintext(id: string): Promise<number> {
+      if (demo) {
+        const state = local();
+        state.revisions[id] = (state.revisions[id] ?? []).slice(0, 1);
+        storeDemo(state);
+        return state.revisions[id].length;
+      }
+      const res = await request<{ deleted_versions: number }>(docPath(id) + "/purge-plaintext", send({}));
+      return res.deleted_versions ?? 0;
     },
     async trash(id: string) {
       if (!demo) return request(docPath(id), { method: "DELETE" });

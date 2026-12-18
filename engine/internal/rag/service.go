@@ -3,7 +3,9 @@ package rag
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +61,8 @@ type Service struct {
 	catalog    *components.Catalog
 	embedder   EmbeddingAdapter
 	reranker   Reranker
+	unlockMu   sync.RWMutex
+	mcpUnlocks map[string]*MCPUnlockSession
 }
 
 func (s *Service) SetReranker(r Reranker) {
@@ -81,21 +85,22 @@ func (s *Service) IndexDocument(ctx context.Context, tenantID, docID uuid.UUID) 
 	var headVer int
 	var slug, title, md, lifecycle string
 	var deletedAt *time.Time
+	var e2eeEnabled bool
 
 	err := s.workerPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT workspace_id, space_id, head_version, head_version_id, slug, title, content_markdown, lifecycle_status, deleted_at
+			SELECT workspace_id, space_id, head_version, head_version_id, slug, title, content_markdown, lifecycle_status, deleted_at, e2ee_enabled
 			FROM documents WHERE id = $1
-		`, docID).Scan(&workspaceID, &spaceID, &headVer, &headVerID, &slug, &title, &md, &lifecycle, &deletedAt)
+		`, docID).Scan(&workspaceID, &spaceID, &headVer, &headVerID, &slug, &title, &md, &lifecycle, &deletedAt, &e2eeEnabled)
 	})
 	if err != nil {
 		return err
 	}
 
-	// If document is withdrawn/trashed/archived, purge private chunks immediately
-	if lifecycle != "active" || deletedAt != nil {
+	// If document is E2EE or withdrawn/trashed/archived, purge plaintext chunks immediately (never index E2EE ciphertext with plaintext pipeline)
+	if e2eeEnabled || lifecycle != "active" || deletedAt != nil {
 		return s.workerPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = FALSE`, docID)
+			_, err := tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = FALSE AND e2ee_enabled = FALSE`, docID)
 			return err
 		})
 	}
@@ -222,11 +227,13 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 
 	qTokens := TokenizeForSearch(q)
 	tierFilter := normalizeTierFilter(req.Tier)
+	var queryVec []float32
 	var queryVecLit string
 	strategy := StrategyBM25Only
 
 	if tierFilter != "raw" && s.embedder != nil && s.embedder.Enabled() {
 		if vecs, err := s.embedder.Embed(ctx, []string{q}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
+			queryVec = vecs[0]
 			queryVecLit = FormatVector(vecs[0])
 			strategy = StrategyExactFiltered
 		}
@@ -253,7 +260,9 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 					FROM document_chunks c
 					JOIN documents d ON d.id = c.document_id
 					WHERE c.is_public_snapshot = FALSE
+					  AND c.e2ee_enabled = FALSE
 					  AND c.space_id = ANY($2::uuid[])
+					  AND d.e2ee_enabled = FALSE
 					  AND d.lifecycle_status = 'active'
 					  AND d.deleted_at IS NULL
 					  AND (
@@ -309,7 +318,10 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 			       b.start_line, b.end_line, b.raw_content, b.score
 			FROM search_chunks_bm25($1, $2, $3, 40) b
 			JOIN documents d ON d.id = b.document_id
-			WHERE (
+			JOIN document_chunks dc ON dc.id = b.chunk_id
+			WHERE d.e2ee_enabled = FALSE
+			  AND dc.e2ee_enabled = FALSE
+			  AND (
 			  $5 = ''
 			  OR ($5 = 'raw' AND d.slug LIKE 'raw-%')
 			  OR ($5 = 'daily' AND d.slug LIKE 'daily-%')
@@ -346,6 +358,7 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 				SELECT d.id, d.space_id, d.title, LEFT(d.content_markdown, 400)
 				FROM documents d
 				WHERE d.space_id = ANY($1::uuid[])
+				  AND d.e2ee_enabled = FALSE
 				  AND d.lifecycle_status = 'active'
 				  AND d.deleted_at IS NULL
 				  AND d.updated_at >= NOW() - INTERVAL '30 seconds'
@@ -378,6 +391,16 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 			}
 			return nil
 		})
+	}
+
+	if sess, ok := s.GetMCPUnlock(pc.TenantID, pc.EffectiveUserID()); ok {
+		if e2eeHits := s.searchE2EEUnlocked(ctx, pc, q, queryVec, readableSpaces, topK, sess); len(e2eeHits) > 0 {
+			hits = append(hits, e2eeHits...)
+			sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+			if len(hits) > topK {
+				hits = hits[:topK]
+			}
+		}
 	}
 
 	if s.reranker != nil && s.reranker.Enabled() && len(hits) > 1 {

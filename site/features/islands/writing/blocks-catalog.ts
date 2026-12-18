@@ -190,6 +190,17 @@ export const EDITOR_BLOCKS: readonly EditorBlockItem[] = [
     snippet: "```xingyu-block\n{\n  \"version\": 1,\n  \"type\": \"status_list\",\n  \"title\": \"阶段推进清单\",\n  \"items\": [\n    { \"title\": \"数据契约冻结\", \"status\": \"done\", \"detail\": \"已完成全量回归\" },\n    { \"title\": \"即时创作工作台\", \"status\": \"active\", \"detail\": \"支持斜杠命令与实时大纲\" },\n    { \"title\": \"多站点灰度签发\", \"status\": \"pending\", \"detail\": \"待终审确认\" }\n  ]\n}\n```",
   },
   {
+    id: "vault",
+    aliases: ["vault", "password", "secret", "e2ee", "sm2", "密码", "私密", "保险箱", "加密"],
+    glyph: "🔐",
+    category: "xingyu",
+    zhTitle: "国密密码组件",
+    enTitle: "SM2 Vault Card",
+    zhDesc: "交互式零知识加密凭据卡 · SM2+SM4 可在公开/私密文档内嵌入",
+    enDesc: "Interactive zero-knowledge credential vault (SM2 + SM4-CTR-SM3)",
+    snippet: "",
+  },
+  {
     id: "timeline",
     aliases: ["timeline", "history", "chronology", "时间线", "历程"],
     glyph: "◷",

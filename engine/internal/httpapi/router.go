@@ -101,6 +101,7 @@ func NewRouter(svc Services) *Router {
 	r.registerRoutes()
 	r.registerExtendedRoutes()
 	r.registerParityRoutes()
+	r.registerE2EERoutes()
 	return r
 }
 

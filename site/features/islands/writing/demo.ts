@@ -3,6 +3,7 @@ import type { Language } from "../publication";
 export type Space = { id: string; name: string; workspace_id: string; description: string; parent_space_id?: string | null; depth?: number };
 export type Summary = {
   id: string; space_id: string; title: string; slug: string; summary: string; head_version: number; updated_at: string;
+  e2ee_enabled?: boolean; e2ee_kid?: string; e2ee_alg?: string;
 };
 export type Draft = Summary & { head_version_id: string; content_markdown: string; tags: string[] };
 export type Revision = { version: number; title: string; created_at: string; content?: string };
@@ -88,6 +89,7 @@ export function storeDemo(state: DemoData) {
 /** 将示例模板放入指定空间，返回可直接用于编辑器地址的文档 ID。 */
 export function createDemoDocument(lang: Language, input: {
   spaceId: string; title: string; content: string; tags?: string[]; summary?: string;
+  e2ee_enabled?: boolean; e2ee_kid?: string; e2ee_alg?: string;
 }): string {
   const state = readDemo(lang);
   if (!state.spaces.some(s => s.id === input.spaceId)) throw new Error(lang === "zh" ? "空间不存在" : "Space not found");
@@ -95,6 +97,9 @@ export function createDemoDocument(lang: Language, input: {
   const doc: Draft = {
     id, title: input.title, space_id: input.spaceId, slug: "draft-" + id.slice(0, 8),
     content_markdown: input.content, tags: input.tags ?? [], summary: input.summary ?? "",
+    e2ee_enabled: input.e2ee_enabled ?? false,
+    e2ee_kid: input.e2ee_kid ?? "",
+    e2ee_alg: input.e2ee_alg ?? "",
     updated_at: new Date().toISOString(), head_version: 1, head_version_id: crypto.randomUUID(),
   };
   state.documents.unshift(doc);

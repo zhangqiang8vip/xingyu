@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { estimateReadingMinutes } from "@/app/content-utils";
+import { getUnlockedKeySession, openE2eeDocument, parseE2eeDocument, subscribeKeySession, type UnlockedKeyIdentity } from "@/features/crypto/vault";
 import { Icon } from "./icons";
 import { MinimapOutline, OverflowTags, WarmTooltip } from "./overflow-kit";
 import { studioUrl, type StudioProps } from "./studio-kit";
@@ -7,6 +8,7 @@ import { useRegisterAskContext } from "./global-ask/context-bus";
 import { writingApi } from "./writing/api";
 import { extractOutline } from "./writing/blocks-catalog";
 import type { Draft } from "./writing/demo";
+import { KeyUnlockBox } from "./writing/vault-dialog";
 import "./blog.css";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -24,6 +26,11 @@ export function StudioReader({ docId, demo, locale, close }: {
   const [state, setState] = useState<{ id: string; doc?: Draft; error?: string }>({ id: "" });
   const [showToc, setShowToc] = useState(true);
   const [progress, setProgress] = useState(0);
+  const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
+
+  useEffect(() => {
+    return subscribeKeySession(() => setKeySession(getUnlockedKeySession()));
+  }, []);
 
   useEffect(() => {
     const el = dialog.current!;
@@ -41,12 +48,47 @@ export function StudioReader({ docId, demo, locale, close }: {
   }, [docId, demo, lang]);
 
   const loading = state.id !== docId;
-  const doc = state.id === docId ? state.doc : undefined;
+  const rawDoc = state.id === docId ? state.doc : undefined;
   const error = state.id === docId ? state.error : undefined;
+
+  const doc = useMemo(() => {
+    if (!rawDoc) return undefined;
+    if (!rawDoc.e2ee_enabled) {
+      return { ...rawDoc, locked: false, unlockError: "" };
+    }
+    const env = parseE2eeDocument(rawDoc.content_markdown);
+    if (!env) {
+      return { ...rawDoc, locked: false, unlockError: "" };
+    }
+    if (!keySession) {
+      return { ...rawDoc, locked: true, unlockError: "", summary: "", tags: [], content_markdown: "" };
+    }
+    try {
+      const opened = openE2eeDocument(env, keySession.privateHex);
+      return {
+        ...rawDoc,
+        locked: false,
+        unlockError: "",
+        title: opened.title,
+        summary: opened.summary ?? "",
+        tags: opened.tags ?? [],
+        content_markdown: opened.content_markdown ?? "",
+      };
+    } catch (err) {
+      return {
+        ...rawDoc,
+        locked: true,
+        unlockError: err instanceof Error ? err.message : String(err),
+        summary: "",
+        tags: [],
+        content_markdown: "",
+      };
+    }
+  }, [rawDoc, keySession]);
 
   useRegisterAskContext(
     50,
-    doc
+    doc && !doc.locked
       ? {
           surface: "studio",
           kind: "studio_doc",
@@ -139,10 +181,29 @@ export function StudioReader({ docId, demo, locale, close }: {
         <div className="cmd-reader-body">
           {loading && <p className="st-muted" role="status">{t("正在加载正文…", "Loading document…")}</p>}
           {error && <p role="alert">{error}</p>}
-          {doc && (
+          {doc && doc.locked && (
+            <div style={{ maxWidth: 520, margin: "24px auto", padding: 20, borderRadius: 12, border: "1px solid var(--line, #e2ded6)", background: "var(--surface-soft, #faf8f4)" }}>
+              <div style={{ display: "grid", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="wr-ver-pill">🔐 SM2 + SM4-CTR-SM3</span>
+                  <strong>{doc.title}</strong>
+                </div>
+                {doc.unlockError && <p className="wr-alert" role="alert">{doc.unlockError}</p>}
+                <KeyUnlockBox
+                  demo={demo}
+                  t={t}
+                  title={t("解开私密文章", "Unlock Private Document")}
+                  subtitle={t("此文章正文已端到端加密，请输入保护口令解锁本机私钥后阅读。", "Unlock your local SM2 key to decrypt and read this document.")}
+                  onUnlocked={id => setKeySession(id)}
+                />
+              </div>
+            </div>
+          )}
+          {doc && !doc.locked && (
             <>
               <header className="rd-article-head">
                 <div className="rd-eyebrow">
+                  {doc.e2ee_enabled && <><span>🔐 E2EE</span><i>·</i></>}
                   <span>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { year: "numeric", month: "long", day: "numeric" })}</span>
                   <i>·</i>
                   <span>{estimateReadingMinutes(doc.content_markdown)} {t("分钟阅读", "min read")}</span>

@@ -208,16 +208,20 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 	var spaceID, workspaceID uuid.UUID
 	var title, summary, md string
 	var tags []string
+	var e2eeEnabled bool
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT d.workspace_id, d.space_id, dv.title, d.summary, COALESCE(dv.snapshot_markdown, d.content_markdown), d.tags
+			SELECT d.workspace_id, d.space_id, dv.title, d.summary, COALESCE(dv.snapshot_markdown, d.content_markdown), d.tags, d.e2ee_enabled
 			FROM documents d
 			JOIN document_versions dv ON dv.id = $2 AND dv.document_id = d.id
 			WHERE d.id = $1 AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
-		`, in.DocumentID, in.DocumentVersionID).Scan(&workspaceID, &spaceID, &title, &summary, &md, &tags)
+		`, in.DocumentID, in.DocumentVersionID).Scan(&workspaceID, &spaceID, &title, &summary, &md, &tags, &e2eeEnabled)
 	})
 	if err != nil {
 		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "document version not found", err)
+	}
+	if e2eeEnabled && (in.Visibility == "public" || in.Visibility == "unlisted") {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "encrypted_doc_cannot_publish_public", nil)
 	}
 	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "editor"); err != nil {
 		return nil, err

@@ -15,6 +15,7 @@ import (
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/events"
+	"github.com/xingyu/engine/internal/guomi"
 	"github.com/xingyu/engine/internal/merge"
 	"github.com/xingyu/engine/internal/security"
 )
@@ -35,6 +36,9 @@ type Document struct {
 	ContentSHA256     string               `json:"content_sha256"`
 	ComponentWarnings []components.Warning `json:"component_warnings,omitempty"`
 	Tags              []string             `json:"tags"`
+	E2EEEnabled       bool                 `json:"e2ee_enabled"`
+	E2EEKID           string               `json:"e2ee_kid,omitempty"`
+	E2EEAlg           string               `json:"e2ee_alg,omitempty"`
 	LifecycleStatus   string               `json:"lifecycle_status"`
 	SecurityEpoch     int64                `json:"security_epoch"`
 	CreatedAt         time.Time            `json:"created_at"`
@@ -81,6 +85,9 @@ type CreateInput struct {
 	ContentMarkdown    string    `json:"content_markdown"`
 	OwnershipType      string    `json:"ownership_type"` // personal | shared | org
 	Tags               []string  `json:"tags"`
+	E2EEEnabled        bool      `json:"e2ee_enabled"`
+	E2EEKID            string    `json:"e2ee_kid,omitempty"`
+	E2EEAlg            string    `json:"e2ee_alg,omitempty"`
 	LegacySourceSystem string    `json:"legacy_source_system,omitempty"`
 	LegacySourceID     string    `json:"legacy_source_id,omitempty"`
 	LegacySourceURI    string    `json:"legacy_source_uri,omitempty"`
@@ -91,6 +98,24 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 		return nil, err
 	}
 	in.Title = strings.TrimSpace(in.Title)
+	e2eeKID := ""
+	e2eeAlg := ""
+	if in.E2EEEnabled {
+		env, err := guomi.ParseDocEnvelope(in.ContentMarkdown)
+		if err != nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "plaintext_private_rejected: "+err.Error(), nil)
+		}
+		e2eeKID = env.KID
+		e2eeAlg = env.Suite
+		if in.Title == "" {
+			in.Title = strings.TrimSpace(env.MaskTitle)
+		}
+		if in.Title == "" {
+			in.Title = "🔒 私密文档"
+		}
+		in.Summary = ""
+		in.Tags = []string{}
+	}
 	if in.Title == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "document title is required", nil)
 	}
@@ -121,14 +146,17 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 			INSERT INTO documents (
 				id, tenant_id, workspace_id, space_id, slug, title, summary, ownership_type, owner_principal_id,
 				head_version, head_version_id, content_markdown, content_sha256, component_warnings, tags,
+				e2ee_enabled, e2ee_kid, e2ee_alg,
 				legacy_source_system, legacy_source_id, legacy_source_uri, created_by, updated_by
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7, $8, $9,
 				1, $10, $11, $12, $13, $14,
-				NULLIF($15, ''), NULLIF($16, ''), NULLIF($17, ''), $18, $18
+				$15, $16, $17,
+				NULLIF($18, ''), NULLIF($19, ''), NULLIF($20, ''), $21, $21
 			) RETURNING created_at
 		`, docID, pc.TenantID, workspaceID, in.SpaceID, in.Slug, in.Title, in.Summary, in.OwnershipType, pc.EffectiveUserID(),
 			verID, in.ContentMarkdown, sha, warnJSON, in.Tags,
+			in.E2EEEnabled, e2eeKID, e2eeAlg,
 			in.LegacySourceSystem, in.LegacySourceID, in.LegacySourceURI, pc.ActorID).Scan(&createdAt); err != nil {
 			return err
 		}
@@ -191,6 +219,9 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 		ContentSHA256:     sha,
 		ComponentWarnings: warnings,
 		Tags:              in.Tags,
+		E2EEEnabled:       in.E2EEEnabled,
+		E2EEKID:           e2eeKID,
+		E2EEAlg:           e2eeAlg,
 		LifecycleStatus:   "active",
 		SecurityEpoch:     1,
 		CreatedAt:         createdAt,
@@ -206,12 +237,12 @@ func (s *Service) Get(ctx context.Context, pc *domain.PrincipalContext, docID uu
 		return tx.QueryRow(ctx, `
 			SELECT id, tenant_id, workspace_id, space_id, slug, title, summary, ownership_type, owner_principal_id,
 			       head_version, head_version_id, content_markdown, content_sha256, component_warnings, tags,
-			       lifecycle_status, security_epoch, created_at, updated_at
+			       e2ee_enabled, e2ee_kid, e2ee_alg, lifecycle_status, security_epoch, created_at, updated_at
 			FROM documents
 			WHERE id = $1 AND deleted_at IS NULL AND lifecycle_status != 'withdrawn'
 		`, docID).Scan(&d.ID, &d.TenantID, &d.WorkspaceID, &d.SpaceID, &d.Slug, &d.Title, &d.Summary, &d.OwnershipType, &d.OwnerPrincipalID,
 			&d.HeadVersion, &d.HeadVersionID, &d.ContentMarkdown, &d.ContentSHA256, &warnRaw, &d.Tags,
-			&d.LifecycleStatus, &d.SecurityEpoch, &d.CreatedAt, &d.UpdatedAt)
+			&d.E2EEEnabled, &d.E2EEKID, &d.E2EEAlg, &d.LifecycleStatus, &d.SecurityEpoch, &d.CreatedAt, &d.UpdatedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found", nil)
@@ -289,6 +320,9 @@ type UpdateInput struct {
 	Title           string    `json:"title,omitempty"`
 	ContentMarkdown string    `json:"content_markdown"`
 	Tags            []string  `json:"tags,omitempty"`
+	E2EEEnabled     *bool     `json:"e2ee_enabled,omitempty"`
+	E2EEKID         string    `json:"e2ee_kid,omitempty"`
+	E2EEAlg         string    `json:"e2ee_alg,omitempty"`
 	ChangeSummary   string    `json:"change_summary,omitempty"`
 }
 
@@ -308,16 +342,18 @@ type UpdateResult struct {
 func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in UpdateInput) (*UpdateResult, error) {
 	// Fetch current state + space write_policy outside write lock
 	var spaceID uuid.UUID
-	var writePolicy, curTitle, curContent string
+	var writePolicy, curTitle, curContent, curE2EEKID, curE2EEAlg string
 	var curVer int
 	var curVerID uuid.UUID
+	var curE2EE bool
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT d.space_id, s.write_policy, d.title, d.content_markdown, d.head_version, d.head_version_id
+			SELECT d.space_id, s.write_policy, d.title, d.content_markdown, d.head_version, d.head_version_id,
+			       d.e2ee_enabled, d.e2ee_kid, d.e2ee_alg
 			FROM documents d
 			JOIN spaces s ON s.id = d.space_id
 			WHERE d.id = $1 AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
-		`, in.DocumentID).Scan(&spaceID, &writePolicy, &curTitle, &curContent, &curVer, &curVerID)
+		`, in.DocumentID).Scan(&spaceID, &writePolicy, &curTitle, &curContent, &curVer, &curVerID, &curE2EE, &curE2EEKID, &curE2EEAlg)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found or inactive", nil)
@@ -345,6 +381,27 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 		}, nil
 	}
 
+	nextE2EE := curE2EE
+	if in.E2EEEnabled != nil {
+		nextE2EE = *in.E2EEEnabled
+	}
+	nextKID := curE2EEKID
+	nextAlg := curE2EEAlg
+	if nextE2EE {
+		env, err := guomi.ParseDocEnvelope(in.ContentMarkdown)
+		if err != nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "plaintext_private_rejected: "+err.Error(), nil)
+		}
+		nextKID = env.KID
+		nextAlg = env.Suite
+		if strings.TrimSpace(in.Title) == "" && strings.TrimSpace(env.MaskTitle) != "" {
+			in.Title = strings.TrimSpace(env.MaskTitle)
+		}
+	} else {
+		nextKID = ""
+		nextAlg = ""
+	}
+
 	if in.BaseVersion <= 0 {
 		in.BaseVersion = curVer
 	}
@@ -356,7 +413,10 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	merged := false
 	changeSrc := "direct"
 
-	// If concurrent edit occurred, reconstruct base_version outside lock and run 3-way merge
+	// Encrypted documents never run plaintext 3-way line merge
+	if in.BaseVersion < curVer && (curE2EE || nextE2EE) {
+		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "version conflict on encrypted document; reload latest ciphertext", map[string]any{"head_version": curVer})
+	}
 	if in.BaseVersion < curVer {
 		baseContent, err := s.ReconstructVersion(ctx, pc.TenantID, in.DocumentID, in.BaseVersion)
 		if err != nil {
@@ -433,11 +493,21 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 
 		if _, err := tx.Exec(ctx, `
 			UPDATE documents
-			SET title = $2, content_markdown = $3, content_sha256 = $4, component_warnings = $5,
+			SET title = $2,
+			    summary = CASE WHEN $9 THEN '' ELSE summary END,
+			    tags = CASE WHEN $9 THEN '{}'::text[] ELSE tags END,
+			    content_markdown = $3, content_sha256 = $4, component_warnings = $5,
+			    e2ee_enabled = $9, e2ee_kid = $10, e2ee_alg = $11,
 			    head_version = $6, head_version_id = $7, updated_by = $8, updated_at = NOW()
 			WHERE id = $1
-		`, in.DocumentID, finalTitle, finalContent, newSHA, warnJSON, newVer, newVerID, pc.ActorID); err != nil {
+		`, in.DocumentID, finalTitle, finalContent, newSHA, warnJSON, newVer, newVerID, pc.ActorID, nextE2EE, nextKID, nextAlg); err != nil {
 			return err
+		}
+		if nextE2EE {
+			_, _ = tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = FALSE AND e2ee_enabled = FALSE`, in.DocumentID)
+			_, _ = tx.Exec(ctx, `UPDATE publications SET withdrawn_at = NOW(), is_current = FALSE WHERE source_document_id = $1 AND visibility IN ('public', 'unlisted') AND withdrawn_at IS NULL`, in.DocumentID)
+		} else if curE2EE && !nextE2EE {
+			_, _ = tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = FALSE AND e2ee_enabled = TRUE`, in.DocumentID)
 		}
 
 		if err := events.EmitTx(ctx, tx, domain.EventEnvelope{

@@ -20,6 +20,7 @@ import (
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/doc"
+	"github.com/xingyu/engine/internal/guomi"
 	"github.com/xingyu/engine/internal/ingest"
 	"github.com/xingyu/engine/internal/memory"
 	"github.com/xingyu/engine/internal/pub"
@@ -542,6 +543,27 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
 		if err != nil {
 			return nil, err
+		}
+		if d.E2EEEnabled {
+			if sess, ok := s.ragSvc.GetMCPUnlock(pc.TenantID, pc.EffectiveUserID()); ok {
+				if opened, decErr := guomi.OpenDocEnvelope(d.ContentMarkdown, sess.PrivateHex); decErr == nil {
+					copyDoc := *d
+					copyDoc.Title = opened.Title
+					copyDoc.Summary = opened.Summary
+					copyDoc.Tags = opened.Tags
+					copyDoc.ContentMarkdown = opened.ContentMarkdown
+					d = &copyDoc
+				} else {
+					copyDoc := *d
+					copyDoc.ContentMarkdown = "[E2EE_KEY_MISMATCH: 当前临时解锁私钥与该私密文档的密钥不匹配。]"
+					d = &copyDoc
+				}
+			} else {
+				copyDoc := *d
+				copyDoc.Summary = ""
+				copyDoc.ContentMarkdown = "[E2EE_LOCKED: 该文档为端到端加密私密文档。请先在星屿工作台「设置 → 安全密钥」或编辑器开启云端 MCP 临时只读解锁后再读取，或由本机私钥查看。]"
+				d = &copyDoc
+			}
 		}
 		mode := strings.ToLower(strings.TrimSpace(in.Mode))
 		if mode == "" {

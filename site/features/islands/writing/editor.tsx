@@ -1,6 +1,17 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { estimateReadingMinutes } from "@/app/content-utils";
+import { syncBlindedSearchIndex } from "@/features/crypto/client-sync";
+import {
+  E2EE_SUITE,
+  getUnlockedKeySession,
+  openE2eeDocument,
+  parseE2eeDocument,
+  sealE2eeDocument,
+  subscribeKeySession,
+  type DocumentSecretPayload,
+  type UnlockedKeyIdentity,
+} from "@/features/crypto/vault";
 import { Icon } from "../icons";
 import { MinimapOutline } from "../overflow-kit";
 import { request, studioUrl } from "../studio-kit";
@@ -9,10 +20,11 @@ import { useRegisterAskContext } from "../global-ask/context-bus";
 import { useRegisterEditorBridge } from "../global-ask/editor-bridge";
 import type { Writer } from "./api";
 import { EDITOR_BLOCKS, extractOutline, type EditorBlockCategory, type EditorBlockItem } from "./blocks-catalog";
-import { Pending, useRead, useTask } from "./common";
+import { Modal, Pending, useRead, useTask } from "./common";
 import type { Draft, Space } from "./demo";
 import { PublishDialog } from "./publish";
 import { HistoryDialog, ReviewDialog } from "./review";
+import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog } from "./vault-dialog";
 import type { VditorSurfaceHandle } from "./vditor-surface";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -174,13 +186,103 @@ function BlockPalettePopover({
   );
 }
 
+type PlainBaseline = {
+  title: string;
+  summary: string;
+  tags: string[];
+  text: string;
+  isE2EE: boolean;
+  maskTitle: string;
+};
+
+function resolveInitialDraft(draft?: Draft): {
+  unlocked: boolean;
+  unlockError: string;
+  baseline: PlainBaseline;
+} {
+  if (!draft) {
+    return {
+      unlocked: true,
+      unlockError: "",
+      baseline: { title: "", summary: "", tags: [], text: "", isE2EE: false, maskTitle: "" },
+    };
+  }
+  if (!draft.e2ee_enabled) {
+    return {
+      unlocked: true,
+      unlockError: "",
+      baseline: {
+        title: draft.title,
+        summary: draft.summary ?? "",
+        tags: draft.tags ?? [],
+        text: draft.content_markdown ?? "",
+        isE2EE: false,
+        maskTitle: "",
+      },
+    };
+  }
+  const env = parseE2eeDocument(draft.content_markdown);
+  if (!env) {
+    return {
+      unlocked: true,
+      unlockError: "",
+      baseline: {
+        title: draft.title,
+        summary: draft.summary ?? "",
+        tags: draft.tags ?? [],
+        text: draft.content_markdown ?? "",
+        isE2EE: true,
+        maskTitle: draft.title,
+      },
+    };
+  }
+  const ks = getUnlockedKeySession();
+  if (!ks) {
+    return {
+      unlocked: false,
+      unlockError: "",
+      baseline: { title: draft.title, summary: "", tags: [], text: "", isE2EE: true, maskTitle: env.mask_title },
+    };
+  }
+  try {
+    const opened = openE2eeDocument(env, ks.privateHex);
+    return {
+      unlocked: true,
+      unlockError: "",
+      baseline: {
+        title: opened.title,
+        summary: opened.summary ?? "",
+        tags: opened.tags ?? [],
+        text: opened.content_markdown ?? "",
+        isE2EE: true,
+        maskTitle: env.mask_title,
+      },
+    };
+  } catch (err) {
+    return {
+      unlocked: false,
+      unlockError: err instanceof Error ? err.message : String(err),
+      baseline: { title: draft.title, summary: "", tags: [], text: "", isE2EE: true, maskTitle: env.mask_title },
+    };
+  }
+}
+
 function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space[]; draft?: Draft; spaceId: string }) {
   const { t, demo } = api;
+  const initialState = useMemo(() => resolveInitialDraft(draft), [draft]);
   const [saved, setSaved] = useState(draft);
-  const [title, setTitle] = useState(draft?.title ?? "");
-  const [text, setText] = useState(draft?.content_markdown ?? "");
-  const [summary, setSummary] = useState(draft?.summary ?? "");
-  const [tagList, setTagList] = useState<string[]>(() => draft?.tags ?? []);
+  const [baseline, setBaseline] = useState<PlainBaseline>(initialState.baseline);
+  const [sealedUnlocked, setSealedUnlocked] = useState(initialState.unlocked);
+  const [unlockErr, setUnlockErr] = useState(initialState.unlockError);
+  const [isE2EE, setIsE2EE] = useState(initialState.baseline.isE2EE);
+  const [maskTitle, setMaskTitle] = useState(initialState.baseline.maskTitle);
+  const [title, setTitle] = useState(initialState.baseline.title);
+  const [text, setText] = useState(initialState.baseline.text);
+  const [summary, setSummary] = useState(initialState.baseline.summary);
+  const [tagList, setTagList] = useState<string[]>(() => initialState.baseline.tags);
+  const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [unlockModalMode, setUnlockModalMode] = useState<"enable-e2ee" | "save-e2ee" | null>(null);
   const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id ?? ""));
   const [mode, setMode] = useState<"write" | "split" | "preview">("write");
   const [outlineOpen, setOutlineOpen] = useState(true);
@@ -195,11 +297,14 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const insertBtnRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLInputElement>(null);
 
-  const metaEditable = !saved || demo;
-  const dirty =
-    title !== (saved?.title ?? "") ||
-    text !== (saved?.content_markdown ?? "") ||
-    (metaEditable && (summary !== (saved?.summary ?? "") || tagList.join("\u0000") !== (saved?.tags ?? []).join("\u0000")));
+  const metaEditable = !saved || demo || isE2EE;
+  const dirty = sealedUnlocked && (
+    isE2EE !== baseline.isE2EE ||
+    (isE2EE && maskTitle !== baseline.maskTitle) ||
+    title !== baseline.title ||
+    text !== baseline.text ||
+    (metaEditable && (summary !== baseline.summary || tagList.join("\u0000") !== baseline.tags.join("\u0000")))
+  );
 
   const preview = useDeferredValue(text);
   const headings = useMemo(() => extractOutline(preview), [preview]);
@@ -213,6 +318,41 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     [selected, spaces],
   );
 
+  function applyUnlockedIdentity(id: UnlockedKeyIdentity | null) {
+    setKeySession(id);
+    if (!id || sealedUnlocked || !saved?.e2ee_enabled) return;
+    const env = parseE2eeDocument(saved.content_markdown);
+    if (!env) return;
+    try {
+      const opened = openE2eeDocument(env, id.privateHex);
+      const nextBase: PlainBaseline = {
+        title: opened.title,
+        summary: opened.summary ?? "",
+        tags: opened.tags ?? [],
+        text: opened.content_markdown ?? "",
+        isE2EE: true,
+        maskTitle: env.mask_title,
+      };
+      setBaseline(nextBase);
+      setTitle(nextBase.title);
+      setSummary(nextBase.summary);
+      setTagList(nextBase.tags);
+      setText(nextBase.text);
+      setMaskTitle(nextBase.maskTitle);
+      setSealedUnlocked(true);
+      setUnlockErr("");
+      surfaceRef.current?.setMarkdown(nextBase.text);
+    } catch (err) {
+      setUnlockErr(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const onSessionChange = useEffectEvent(() => applyUnlockedIdentity(getUnlockedKeySession()));
+
+  useEffect(() => {
+    return subscribeKeySession(() => onSessionChange());
+  }, []);
+
   useRegisterAskContext(20, {
     surface: "studio",
     kind: "editor_draft",
@@ -221,8 +361,8 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     documentId: saved?.id,
     spaceId: selected,
     spaceName: activeSpaceName,
-    title: title.trim() || t("未命名草稿", "Untitled draft"),
-    content: summary.trim() ? `${summary.trim()}\n\n${text}` : text,
+    title: sealedUnlocked ? (title.trim() || t("未命名草稿", "Untitled draft")) : t("🔒 待解锁私密文章", "🔒 Locked private doc"),
+    content: sealedUnlocked ? (summary.trim() ? `${summary.trim()}\n\n${text}` : text) : "",
     bottomOffset: 52,
   });
 
@@ -293,40 +433,145 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     });
   }
 
-  function accept(doc: Draft) {
+  function accept(doc: Draft, explicitBaseline?: PlainBaseline) {
     setSaved(doc);
-    setTitle(doc.title);
-    setText(doc.content_markdown);
-    setSummary(doc.summary ?? "");
-    setTagList(doc.tags ?? []);
-    surfaceRef.current?.setMarkdown(doc.content_markdown);
+    if (explicitBaseline) {
+      setBaseline(explicitBaseline);
+      setTitle(explicitBaseline.title);
+      setText(explicitBaseline.text);
+      setSummary(explicitBaseline.summary);
+      setTagList(explicitBaseline.tags);
+      setIsE2EE(explicitBaseline.isE2EE);
+      setMaskTitle(explicitBaseline.maskTitle);
+      setSealedUnlocked(true);
+    } else {
+      const next = resolveInitialDraft(doc);
+      setBaseline(next.baseline);
+      setSealedUnlocked(next.unlocked);
+      setUnlockErr(next.unlockError);
+      setIsE2EE(next.baseline.isE2EE);
+      setMaskTitle(next.baseline.maskTitle);
+      setTitle(next.baseline.title);
+      setText(next.baseline.text);
+      setSummary(next.baseline.summary);
+      setTagList(next.baseline.tags);
+      surfaceRef.current?.setMarkdown(next.baseline.text);
+    }
     setDialog(undefined);
     task.clear();
-    setNotice(t("已保存", "Saved") + " · v" + doc.head_version);
+    setNotice((doc.e2ee_enabled ? "🔐 " : "") + t("已保存", "Saved") + " · v" + doc.head_version);
     if (!saved) history.replaceState(history.state, "", studioUrl("editor", demo, { doc: doc.id, space: doc.space_id }));
   }
 
-  function save(after?: "publish") {
+  function performSaveWithKey(activeKey: UnlockedKeyIdentity | null, after?: "publish") {
+    if (!sealedUnlocked) return;
     if (!title.trim()) {
       setNotice(t("请先填写文章标题。", "Add a title first."));
       headingRef.current?.focus();
+      return;
+    }
+    if (after === "publish" && isE2EE) {
+      setNotice(t("私密加密文章禁止公开发布。如需公开文章并只加密其中几段凭据，请切换为公开文档并嵌入“国密密码组件”。", "Encrypted documents cannot be published publicly. Switch to normal mode and embed Vault cards instead."));
       return;
     }
     if (saved && !dirty) {
       if (after) setDialog(after);
       return;
     }
+    if (isE2EE && !activeKey) {
+      setUnlockModalMode("save-e2ee");
+      return;
+    }
     setNotice("");
     void task.run(async () => {
+      if (isE2EE && activeKey) {
+        const recipients = loadKnownRecipients(activeKey);
+        const payload: DocumentSecretPayload = {
+          title: title.trim(),
+          summary: summary.trim(),
+          tags: tagList,
+          content_markdown: text,
+        };
+        const env = sealE2eeDocument(payload, recipients, maskTitle.trim() || undefined);
+        const next = await api.save({
+          title: env.mask_title,
+          space_id: selected,
+          content_markdown: JSON.stringify(env),
+          summary: "",
+          tags: [],
+          e2ee_enabled: true,
+          e2ee_kid: env.kid,
+          e2ee_alg: E2EE_SUITE,
+        }, saved);
+        accept(next, {
+          title: payload.title,
+          summary: payload.summary,
+          tags: payload.tags,
+          text: payload.content_markdown,
+          isE2EE: true,
+          maskTitle: env.mask_title,
+        });
+        if (!demo) {
+          const syncedCount = await syncBlindedSearchIndex(next.id, payload, activeKey, recipients).catch(() => -1);
+          if (syncedCount >= 0) {
+            setNotice(t(`🔐 密文与 ${syncedCount} 个盲化检索向量分片已同步`, `🔐 Encrypted & synced ${syncedCount} blinded search chunks`));
+          } else {
+            setNotice(t("🔐 密文已保存（盲化向量索引同步稍后重试）", "🔐 Saved ciphertext (blind search sync skipped)"));
+          }
+        }
+        return;
+      }
+
       const next = await api.save({
         title: title.trim(),
         space_id: selected,
         content_markdown: text,
         summary: summary.trim(),
         tags: tagList,
+        ...(saved?.e2ee_enabled ? { e2ee_enabled: false, e2ee_kid: "", e2ee_alg: "" } : {}),
       }, saved);
-      accept(next);
+      accept(next, {
+        title: next.title,
+        summary: next.summary ?? "",
+        tags: next.tags ?? [],
+        text: next.content_markdown,
+        isE2EE: false,
+        maskTitle: "",
+      });
       if (after) setDialog(after);
+    });
+  }
+
+  function save(after?: "publish") {
+    performSaveWithKey(getUnlockedKeySession(), after);
+  }
+
+  function toggleE2eeMode() {
+    if (!sealedUnlocked) return;
+    if (!isE2EE) {
+      if (!keySession) {
+        setUnlockModalMode("enable-e2ee");
+        return;
+      }
+      setIsE2EE(true);
+      setNotice(t("已切换为国密零知识私密模式（点击保存生效）", "Switched to SM2+SM4 private mode (save to encrypt)"));
+    } else {
+      if (saved?.e2ee_enabled && !window.confirm(t("切换为公开明文模式后，下次保存将把明文写入服务器。确定继续吗？", "Switching to plaintext mode will send plaintext to server on next save. Continue?"))) {
+        return;
+      }
+      setIsE2EE(false);
+      setNotice(t("已切换为普通可公开文档模式（点击保存生效）", "Switched to standard mode (save to apply)"));
+    }
+  }
+
+  function handlePurgeHistory() {
+    if (!saved?.e2ee_enabled) return;
+    if (!window.confirm(t("确定清空此私密文档的所有旧版本历史记录与遗留明文分片吗？此操作不可撤销。", "Purge all historical document_versions and plaintext chunks for this doc?"))) {
+      return;
+    }
+    void task.run(async () => {
+      const removed = await api.purgePlaintext(saved.id);
+      setNotice(t(`已销毁 ${removed} 条历史版本及遗留明文分片`, `Purged ${removed} historical snapshots`));
     });
   }
 
@@ -343,15 +588,23 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     });
   }
 
-  function insertChosenBlock(block: EditorBlockItem) {
-    setPaletteState(null);
+  function insertRawSnippet(snippet: string) {
     if (mode === "preview") {
       setMode("write");
       const sep = text && !text.endsWith("\n") ? "\n\n" : "";
-      setText(text + sep + block.snippet.trim() + "\n");
+      setText(text + sep + snippet.trim() + "\n");
       return;
     }
-    surfaceRef.current?.insertBlock(block.snippet);
+    surfaceRef.current?.insertBlock(snippet);
+  }
+
+  function insertChosenBlock(block: EditorBlockItem) {
+    setPaletteState(null);
+    if (block.id === "vault") {
+      setVaultModalOpen(true);
+      return;
+    }
+    insertRawSnippet(block.snippet);
   }
 
   function jumpToOutline(headingText: string, index: number) {
@@ -450,6 +703,27 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
       <div className="wr-actions">
         <button
           type="button"
+          className={isE2EE ? "st-btn st-primary" : "st-btn"}
+          aria-pressed={isE2EE}
+          disabled={task.busy || !sealedUnlocked}
+          onClick={toggleE2eeMode}
+          title={t("开启后仅在客户端以国密 SM2+SM4 加密保存，服务端零明文", "Toggle zero-knowledge SM2+SM4 encryption")}
+        >
+          {isE2EE ? "🔐 " + t("私密加密", "Private E2EE") : "🌐 " + t("公开可编", "Standard")}
+        </button>
+        {saved?.e2ee_enabled && sealedUnlocked && (
+          <button
+            type="button"
+            className="st-btn"
+            disabled={task.busy}
+            onClick={handlePurgeHistory}
+            title={t("销毁曾以明文保存的历史版本快照（防拖库）", "Purge old plaintext snapshots")}
+          >
+            {t("销毁明文历史", "Purge History")}
+          </button>
+        )}
+        <button
+          type="button"
           className="st-btn wr-outline-toggle"
           aria-pressed={outlineOpen}
           onClick={() => setOutlineOpen(v => !v)}
@@ -459,7 +733,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           {t("大纲", "Outline")}
           {headings.length > 0 && <span className="wr-count-pill">{headings.length}</span>}
         </button>
-        {saved && (
+        {saved && !isE2EE && (
           <button
             className="st-btn"
             type="button"
@@ -493,18 +767,38 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             <Icon name="link" />
           </button>
         )}
-        <button className="st-btn" disabled={task.busy || (!!saved && !dirty)} onClick={() => save()}>
-          {task.busy ? t("保存中…", "Saving…") : t("保存", "Save")}
+        <button className="st-btn" disabled={task.busy || !sealedUnlocked || (!!saved && !dirty)} onClick={() => save()}>
+          {task.busy ? t("保存中…", "Saving…") : isE2EE ? t("加密保存", "Encrypt & Save") : t("保存", "Save")}
         </button>
-        <button className="st-btn st-primary" disabled={task.busy} onClick={() => save("publish")}>
-          {t("发布", "Publish")}
-          <Icon name="arrow" size={16} />
-        </button>
+        {!isE2EE && (
+          <button className="st-btn st-primary" disabled={task.busy || !sealedUnlocked} onClick={() => save("publish")}>
+            {t("发布", "Publish")}
+            <Icon name="arrow" size={16} />
+          </button>
+        )}
       </div>
     </div>
 
     {task.error && <p className="wr-alert" role="alert">{task.error}</p>}
 
+    {!sealedUnlocked && saved ? (
+      <div className="wr-paper" style={{ padding: 28, maxWidth: 560, margin: "24px auto" }}>
+        <div style={{ display: "grid", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span className="wr-ver-pill">🔐 SM2 + SM4-CTR-SM3</span>
+            <strong>{saved.title}</strong>
+          </div>
+          {unlockErr && <p className="wr-alert" role="alert">{unlockErr}</p>}
+          <KeyUnlockBox
+            demo={demo}
+            t={t}
+            title={t("此文章受端到端加密保护", "End-to-End Encrypted Document")}
+            subtitle={t("请输入保护口令解开本机 SM2 私钥，或导入对应的密钥备份后查看和编辑原文。", "Unlock your local SM2 private key or import your backup to decrypt this article.")}
+            onUnlocked={id => applyUnlockedIdentity(id)}
+          />
+        </div>
+      </div>
+    ) : (
     <div className="wr-paper">
       <div className="wr-between wr-wrap wr-toolbar">
         <div className="wr-ribbon-left">
@@ -574,6 +868,20 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                     disabled={!metaEditable || task.busy}
                     ariaLabel={t("文章标签", "Document tags")}
                     placeholder={t("输入标签后按回车确认…", "Type a tag and press Enter…")}
+                  />
+                </div>
+              )}
+              {isE2EE && (
+                <div className="wr-summary-line">
+                  <span className="wr-meta-label">{t("库内伪装名", "Server mask")}</span>
+                  <input
+                    type="text"
+                    className="wr-summary-input"
+                    value={maskTitle}
+                    disabled={task.busy}
+                    aria-label={t("服务器对外占位标题", "Server masked title")}
+                    placeholder={t("可选：数据库仅见此伪装名，留空自动生成 🔒 私密文档 · 指纹…", "Optional placeholder stored in DB (auto-masked if blank)…")}
+                    onChange={e => setMaskTitle(e.target.value)}
                   />
                 </div>
               )}
@@ -663,7 +971,42 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         </div>
       </div>
     </div>
+    )}
 
+    {vaultModalOpen && (
+      <VaultSealDialog
+        demo={demo}
+        t={t}
+        onInsert={snippet => {
+          setVaultModalOpen(false);
+          insertRawSnippet(snippet);
+        }}
+        onClose={() => setVaultModalOpen(false)}
+      />
+    )}
+    {unlockModalMode && (
+      <Modal
+        title={t("需要 SM2 私钥保护此私密文章", "SM2 Private Key Required")}
+        t={t}
+        busy={task.busy}
+        close={() => setUnlockModalMode(null)}
+      >
+        <KeyUnlockBox
+          demo={demo}
+          t={t}
+          onUnlocked={id => {
+            setKeySession(id);
+            const nextMode = unlockModalMode;
+            setUnlockModalMode(null);
+            setIsE2EE(true);
+            if (nextMode === "save-e2ee") {
+              performSaveWithKey(id);
+            }
+          }}
+          onCancel={() => setUnlockModalMode(null)}
+        />
+      </Modal>
+    )}
     {paletteState && (
       <BlockPalettePopover
         anchor={paletteState.anchor}

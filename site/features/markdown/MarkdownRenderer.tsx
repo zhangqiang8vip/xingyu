@@ -15,8 +15,30 @@ import { parseXingyuBlock } from "../document-blocks/schema";
 import XingyuDocumentView from "../document-blocks/XingyuDocumentView";
 import XingyuDocumentStyles from "../document-blocks/XingyuDocumentStyles";
 import { parseXingyuDocument } from "../document-blocks/xingyu-document";
+import type { VaultBlockEnvelope } from "../crypto/vault";
 
 const MarkdownMathView = lazy(() => import("./MarkdownMathView"));
+const MarkdownVaultBlock = lazy(() => import("./MarkdownVaultBlock"));
+
+function parseVaultEnvelopeHeader(source: string): VaultBlockEnvelope | null {
+  try {
+    const p = JSON.parse(source.trim()) as Partial<VaultBlockEnvelope>;
+    if (
+      p?.v === 1 &&
+      p.type === "xingyu-vault" &&
+      p.suite === "SM2-SM4-CTR-SM3" &&
+      typeof p.kid === "string" &&
+      typeof p.iv === "string" &&
+      typeof p.tag === "string" &&
+      typeof p.ct === "string" &&
+      Array.isArray(p.recipients) &&
+      p.recipients.length > 0
+    ) {
+      return p as VaultBlockEnvelope;
+    }
+  } catch { /* fallback to code block */ }
+  return null;
+}
 
 const calloutNames = new Set(["tip", "note", "warning", "quote"]);
 const calloutLabels: Record<string, string> = { tip: "提示", note: "笔记", warning: "注意", quote: "摘录" };
@@ -148,6 +170,16 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
           const document = parseXingyuDocument(source);
           if (document.ok) return <XingyuDocumentView source={source} />;
           // Malformed/unknown documents remain visible as ordinary fenced code.
+        }
+        if (language === "xingyu-vault") {
+          const vaultEnv = parseVaultEnvelopeHeader(source);
+          if (vaultEnv) {
+            return (
+              <Suspense fallback={<div className="st-muted">🔐 {vaultEnv.title}</div>}>
+                <MarkdownVaultBlock envelope={vaultEnv} />
+              </Suspense>
+            );
+          }
         }
         return (
           <MarkdownCollapsibleCode languageLabel={languageLabel(language)} source={source}>

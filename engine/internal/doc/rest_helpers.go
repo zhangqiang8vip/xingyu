@@ -19,6 +19,8 @@ type DocumentSummary struct {
 	Title           string    `json:"title"`
 	Summary         string    `json:"summary"`
 	HeadVersion     int       `json:"head_version"`
+	E2EEEnabled     bool      `json:"e2ee_enabled"`
+	E2EEKID         string    `json:"e2ee_kid,omitempty"`
 	LifecycleStatus string    `json:"lifecycle_status"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
@@ -33,7 +35,7 @@ func (s *Service) ListBySpace(ctx context.Context, pc *domain.PrincipalContext, 
 	var out []DocumentSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, space_id, slug, title, summary, head_version, lifecycle_status, updated_at
+			SELECT id, space_id, slug, title, summary, head_version, e2ee_enabled, e2ee_kid, lifecycle_status, updated_at
 			FROM documents
 			WHERE space_id = $1 AND deleted_at IS NULL
 			ORDER BY updated_at DESC LIMIT $2
@@ -44,7 +46,7 @@ func (s *Service) ListBySpace(ctx context.Context, pc *domain.PrincipalContext, 
 		defer rows.Close()
 		for rows.Next() {
 			var d DocumentSummary
-			if rows.Scan(&d.ID, &d.SpaceID, &d.Slug, &d.Title, &d.Summary, &d.HeadVersion, &d.LifecycleStatus, &d.UpdatedAt) == nil {
+			if rows.Scan(&d.ID, &d.SpaceID, &d.Slug, &d.Title, &d.Summary, &d.HeadVersion, &d.E2EEEnabled, &d.E2EEKID, &d.LifecycleStatus, &d.UpdatedAt) == nil {
 				out = append(out, d)
 			}
 		}

@@ -251,6 +251,9 @@ func (s *Service) Patch(ctx context.Context, pc *domain.PrincipalContext, in Pat
 	if err != nil {
 		return nil, err
 	}
+	if existing.E2EEEnabled {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "encrypted_doc_patch_unsupported", nil)
+	}
 	patched, stats, err := ApplyPatchOps(existing.ContentMarkdown, in.Ops)
 	if err != nil {
 		return nil, err

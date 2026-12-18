@@ -1,0 +1,228 @@
+.xy-vault {
+  margin: 18px 0;
+  border: 1px solid rgba(17, 104, 220, 0.2);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(17, 104, 220, 0.035), rgba(255, 255, 255, 0.92));
+  padding: 14px 16px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="dark"] .xy-vault {
+  background: linear-gradient(180deg, rgba(56, 139, 253, 0.08), rgba(20, 25, 34, 0.92));
+  border-color: rgba(110, 168, 254, 0.28);
+}
+
+.xy-vault.is-unlocked {
+  border-color: rgba(16, 145, 95, 0.34);
+  background: linear-gradient(180deg, rgba(16, 145, 95, 0.04), rgba(255, 255, 255, 0.96));
+}
+
+[data-theme="dark"] .xy-vault.is-unlocked {
+  background: linear-gradient(180deg, rgba(16, 145, 95, 0.1), rgba(20, 25, 34, 0.94));
+}
+
+.xy-vault-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.xy-vault-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.xy-vault-lock-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(17, 104, 220, 0.1);
+  font-size: 16px;
+}
+
+.xy-vault.is-unlocked .xy-vault-lock-icon {
+  background: rgba(16, 145, 95, 0.14);
+}
+
+.xy-vault-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink, #141c28);
+}
+
+.xy-vault-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted, #5c6a7d);
+}
+
+.xy-vault-alg {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-weight: 600;
+  color: #1168dc;
+}
+
+.xy-vault.is-unlocked .xy-vault-alg {
+  color: #10915f;
+}
+
+.xy-vault-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.xy-vault-btn {
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.14));
+  background: var(--paper, #fff);
+  color: var(--ink, #141c28);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.xy-vault-btn.is-primary {
+  background: #1168dc;
+  border-color: #1168dc;
+  color: #fff;
+}
+
+.xy-vault-btn.is-subtle {
+  opacity: 0.78;
+}
+
+.xy-vault-locked-body {
+  margin-top: 10px;
+}
+
+.xy-vault-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted, #5c6a7d);
+}
+
+.xy-vault-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.xy-vault-form.is-stacked {
+  flex-direction: column;
+}
+
+.xy-vault-form-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xy-vault-form input,
+.xy-vault-form textarea {
+  flex: 1 1 220px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.18));
+  background: var(--paper, #fff);
+  color: var(--ink, #141c28);
+  font-size: 12.5px;
+}
+
+.xy-vault-err {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #c93b3b;
+}
+
+.xy-vault-open-body {
+  margin-top: 12px;
+  border-top: 1px dashed var(--line, rgba(15, 23, 42, 0.12));
+  padding-top: 10px;
+}
+
+.xy-vault-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xy-vault-row {
+  display: grid;
+  grid-template-columns: 110px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.03);
+}
+
+[data-theme="dark"] .xy-vault-row {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.xy-vault-row-label {
+  font-size: 12px;
+  color: var(--muted, #5c6a7d);
+}
+
+.xy-vault-row-val {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  word-break: break-all;
+}
+
+.xy-vault-row-ops {
+  display: flex;
+  gap: 5px;
+}
+
+.xy-vault-mini-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.14));
+  background: transparent;
+  color: var(--ink, #141c28);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.xy-vault-notes {
+  margin-top: 10px;
+}
+
+.xy-vault-notes > span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted, #5c6a7d);
+  margin-bottom: 4px;
+}
+
+.xy-vault-notes pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.04);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 600px) {
+  .xy-vault-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
