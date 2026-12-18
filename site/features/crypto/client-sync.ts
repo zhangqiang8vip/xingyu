@@ -116,12 +116,32 @@ export async function createAndSaveKeyPair(
   return { wrapped, unlocked };
 }
 
+function tryUnwrapWithPassphrase(wrapped: WrappedLocalKeyRing, passphrase: string): UnlockedKeyIdentity | null {
+  try {
+    return unwrapPrivateKeyWithPassphrase(wrapped, passphrase);
+  } catch {
+    const trimmed = passphrase.trim();
+    if (trimmed && trimmed !== passphrase) {
+      try {
+        return unwrapPrivateKeyWithPassphrase(wrapped, trimmed);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
 export async function unlockLocalOrCloudKey(passphrase: string, demo = false): Promise<UnlockedKeyIdentity> {
+  const checkedKeys: string[] = [];
   const local = await loadLocalWrappedKeyRing();
   if (local) {
-    const unlocked = unwrapPrivateKeyWithPassphrase(local, passphrase);
-    setUnlockedKeySession(unlocked);
-    return unlocked;
+    const unlocked = tryUnwrapWithPassphrase(local, passphrase);
+    if (unlocked) {
+      setUnlockedKeySession(unlocked);
+      return unlocked;
+    }
+    checkedKeys.push(`${local.kid}（本机 ${local.fingerprint.slice(0, 8)}）`);
   }
   if (!demo) {
     const keys = await fetchServerE2EEKeys("self");
@@ -129,14 +149,26 @@ export async function unlockLocalOrCloudKey(passphrase: string, demo = false): P
       if (!k.encrypted_backup) continue;
       try {
         const parsed = JSON.parse(k.encrypted_backup) as WrappedLocalKeyRing;
-        const unlocked = unwrapPrivateKeyWithPassphrase(parsed, passphrase);
-        await saveLocalWrappedKeyRing(parsed);
-        setUnlockedKeySession(unlocked);
-        return unlocked;
+        if (local && parsed.kid === local.kid && parsed.ct === local.ct) {
+          continue;
+        }
+        const unlocked = tryUnwrapWithPassphrase(parsed, passphrase);
+        if (unlocked) {
+          await saveLocalWrappedKeyRing(parsed);
+          setUnlockedKeySession(unlocked);
+          return unlocked;
+        }
+        checkedKeys.push(`${parsed.kid || k.kid}（云端 ${k.fingerprint.slice(0, 8)}）`);
       } catch {
-        // Try next active backup or surface error below
+        // Ignore malformed backup entries and continue checking remaining backups
       }
     }
+  }
+  if (checkedKeys.length > 0) {
+    const uniqueChecked = Array.from(new Set(checkedKeys)).slice(0, 4).join("、");
+    throw new Error(
+      `保护口令与已找到的密钥不匹配（已校验：${uniqueChecked}）。请检查大小写、全半角标点或空格（注意：这里要填创建 SM2 主密钥时的保护口令，不是登录密码或单条密文独立口令）。若忘记口令，请切到「粘贴私钥 / 备份」导入 64 位 SM2 私钥或 .xingyu-key.json。`,
+    );
   }
   throw new Error("未找到本机或云端加密备份密钥，请先生成密钥或导入备份文件");
 }

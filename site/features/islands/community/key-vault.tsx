@@ -439,6 +439,17 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
                 {lockedTab === "unlock" && hasSavedBackup && (
                   <form className="kv-form" onSubmit={handleUnlock}>
+                    <div className="kv-note">
+                      {localRing
+                        ? t(
+                          `当前本机缓存密钥：${localRing.kid}（指纹 ${localRing.fingerprint.slice(0, 8)}）${serverKeys.some(k => Boolean(k.encrypted_backup)) ? " · 若与本机不匹配将自动继续尝试云端备份" : ""}`,
+                          `Local key: ${localRing.kid} (${localRing.fingerprint.slice(0, 8)})`,
+                        )
+                        : t(
+                          `本机暂无缓存密钥，将从云端加密备份中匹配解锁（共 ${serverKeys.filter(k => Boolean(k.encrypted_backup)).length} 份）。`,
+                          `Will unlock from ${serverKeys.filter(k => Boolean(k.encrypted_backup)).length} cloud backup(s).`,
+                        )}
+                    </div>
                     <div className="kv-field-row">
                       <label className="kv-field">
                         <span>{t("输入保护口令解锁", "Passphrase")}</span>
