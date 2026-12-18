@@ -137,7 +137,7 @@ export function KeyUnlockBox({
           {subtitle ?? t("仅在浏览器内存解开，不发送明文私钥到服务器。", "Unlocked in browser RAM only; raw private key stays client-side.")}
         </p>
       </div>
-      <div className="cm-tabs" style={{ marginBottom: 0 }}>
+      <div className="wr-modes" role="tablist" style={{ display: "inline-flex", width: "fit-content" }}>
         {hasLocal !== false && (
           <button type="button" aria-pressed={mode === "unlock"} onClick={() => setMode("unlock")}>
             {t("口令解锁", "Unlock")}

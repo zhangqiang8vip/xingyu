@@ -173,7 +173,15 @@ export async function clearLocalKeyAndLock(): Promise<void> {
 }
 
 export function splitPlaintextForSearch(title: string, summary: string, markdown: string) {
-  const lines = markdown.split(/\r?\n/);
+  const sanitized = markdown.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
+    try {
+      const parsed = JSON.parse(body.trim()) as { title?: string; hint?: string };
+      return [parsed.title || "加密凭据", parsed.hint || ""].filter(Boolean).join(" · ");
+    } catch {
+      return "加密凭据";
+    }
+  });
+  const lines = sanitized.split(/\r?\n/);
   const slices: Array<{ start_line: number; end_line: number; ast_path: string; text: string }> = [];
   let buf: string[] = [];
   let startLine = 1;

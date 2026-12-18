@@ -873,7 +873,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
               )}
               {isE2EE && (
                 <div className="wr-summary-line">
-                  <span className="wr-meta-label">{t("库内伪装名", "Server mask")}</span>
+                  <span className="wr-meta-label" style={{ whiteSpace: "nowrap" }}>{t("脱敏标题", "Server mask")}</span>
                   <input
                     type="text"
                     className="wr-summary-input"

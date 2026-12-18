@@ -11,6 +11,19 @@ import { KeyUnlockBox } from "./writing/vault-dialog";
 
 type Hit = { document_id: string; space_id: string; title: string; snippet: string; encrypted?: boolean };
 
+function formatSearchSnippet(raw: string): string {
+  const cleaned = raw.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
+    try {
+      const parsed = JSON.parse(body.trim()) as { title?: string; hint?: string };
+      const label = parsed.title?.trim() || "加密凭据";
+      return parsed.hint?.trim() ? `[🔐 国密密码卡 · ${label}（${parsed.hint.trim()}）]` : `[🔐 国密密码卡 · ${label}]`;
+    } catch {
+      return "[🔐 国密密码卡]";
+    }
+  });
+  return cleaned.replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
 export default function Search({ demo, locale: { lang, t } }: StudioProps) {
   const api = useMemo(() => writingApi(demo,lang), [demo,lang]);
   const spaces = useRead(useCallback(() => api.spaces(),[api]));
@@ -40,14 +53,14 @@ export default function Search({ demo, locale: { lang, t } }: StudioProps) {
             try {
               const opened = openE2eeDocument(env, keySession.privateHex);
               if ([opened.title, opened.summary, opened.content_markdown, ...opened.tags].join("\n").toLowerCase().includes(needle)) {
-                records.push({ document_id: d.id, space_id: d.space_id, title: opened.title, snippet: opened.content_markdown, encrypted: true });
+                records.push({ document_id: d.id, space_id: d.space_id, title: opened.title, snippet: formatSearchSnippet(opened.content_markdown), encrypted: true });
               }
             } catch { /* ignore locked with wrong key */ }
           }
           continue;
         }
         if ([d.title, d.summary, d.content_markdown, ...d.tags].join("\n").toLowerCase().includes(needle)) {
-          records.push({ document_id: d.id, space_id: d.space_id, title: d.title, snippet: d.content_markdown });
+          records.push({ document_id: d.id, space_id: d.space_id, title: d.title, snippet: formatSearchSnippet(d.content_markdown) });
         }
       }
       setHits(records);
@@ -66,13 +79,13 @@ export default function Search({ demo, locale: { lang, t } }: StudioProps) {
             document_id: h.document_id,
             space_id: h.space_id,
             title: h.title,
-            snippet: h.snippet,
+            snippet: formatSearchSnippet(h.snippet),
             encrypted: true,
           });
         }
       }
       for (const h of regularRes.hits ?? []) {
-        if (!merged.has(h.document_id)) merged.set(h.document_id, h);
+        if (!merged.has(h.document_id)) merged.set(h.document_id, { ...h, snippet: formatSearchSnippet(h.snippet) });
       }
       setHits(Array.from(merged.values()));
     }
