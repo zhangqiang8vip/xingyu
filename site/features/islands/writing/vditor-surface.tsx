@@ -66,6 +66,7 @@ export default function VditorSurface({
   placeholder,
   onChange,
   onUploadError,
+  onEditVaultSource,
 }: {
   ref?: Ref<VditorSurfaceHandle>;
   initialValue: string;
@@ -76,6 +77,7 @@ export default function VditorSurface({
   placeholder: string;
   onChange: (next: string) => void;
   onUploadError?: (msg: string) => void;
+  onEditVaultSource?: (rawJsonSource: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Vditor | null>(null);
@@ -83,11 +85,13 @@ export default function VditorSurface({
   const latestValueRef = useRef(initialValue);
   const onChangeRef = useRef(onChange);
   const onUploadErrorRef = useRef(onUploadError);
+  const onEditVaultSourceRef = useRef(onEditVaultSource);
 
   useEffect(() => {
     onChangeRef.current = onChange;
     onUploadErrorRef.current = onUploadError;
-  }, [onChange, onUploadError]);
+    onEditVaultSourceRef.current = onEditVaultSource;
+  }, [onChange, onUploadError, onEditVaultSource]);
 
   useImperativeHandle(ref, () => ({
     insertBlock(snippet: string) {
@@ -213,6 +217,78 @@ export default function VditorSurface({
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     applyTheme(null);
 
+    let vaultRaf = 0;
+    const syncVaultPills = () => {
+      if (disposed || !hostRef.current) return;
+      const nodes = hostRef.current.querySelectorAll<HTMLElement>('.vditor-ir__node[data-type="code-block"]');
+      nodes.forEach(node => {
+        const previewEl = node.querySelector<HTMLElement>(".vditor-ir__preview");
+        const codeEl = previewEl?.querySelector<HTMLElement>("pre > code");
+        if (!previewEl || !codeEl) return;
+        const rawText = (codeEl.textContent ?? "").trim();
+        const isVault = codeEl.classList.contains("language-xingyu-vault") ||
+          (rawText.startsWith("{") && (rawText.includes('"type": "xingyu-vault"') || rawText.includes('"type":"xingyu-vault"')));
+        if (!isVault) return;
+        let cardTitle = lang === "zh" ? "加密片段" : "Encrypted item";
+        try {
+          const parsed = JSON.parse(rawText) as { title?: string };
+          if (parsed?.title?.trim()) cardTitle = parsed.title.trim();
+        } catch {
+          // keep fallback title
+        }
+        node.setAttribute("data-xingyu-vault-node", "1");
+        let pill = previewEl.querySelector<HTMLElement>(".wr-ir-vault-pill");
+        if (!pill) {
+          pill = document.createElement("div");
+          pill.className = "wr-ir-vault-pill";
+          const left = document.createElement("span");
+          left.className = "wr-ir-vault-left";
+          const icon = document.createElement("span");
+          icon.textContent = "🔒";
+          const titleSpan = document.createElement("strong");
+          titleSpan.className = "wr-ir-vault-title";
+          const dots = document.createElement("span");
+          dots.className = "wr-ir-vault-dots";
+          dots.textContent = "••••••••••••";
+          left.appendChild(icon);
+          left.appendChild(titleSpan);
+          left.appendChild(dots);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "wr-ir-vault-btn";
+          btn.textContent = lang === "zh" ? "查看 / 编辑" : "View / Edit";
+          btn.addEventListener("mousedown", e => {
+            e.preventDefault();
+            e.stopPropagation();
+          });
+          btn.addEventListener("click", e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const latestRaw = pill?.getAttribute("data-raw") || rawText;
+            onEditVaultSourceRef.current?.(latestRaw);
+          });
+          pill.appendChild(left);
+          pill.appendChild(btn);
+          previewEl.appendChild(pill);
+        }
+        const titleEl = pill.querySelector<HTMLElement>(".wr-ir-vault-title");
+        if (titleEl && titleEl.textContent !== cardTitle) titleEl.textContent = cardTitle;
+        if (pill.getAttribute("data-raw") !== rawText) pill.setAttribute("data-raw", rawText);
+      });
+    };
+
+    const scheduleVaultSync = () => {
+      if (vaultRaf) window.cancelAnimationFrame(vaultRaf);
+      vaultRaf = window.requestAnimationFrame(() => {
+        vaultRaf = 0;
+        syncVaultPills();
+      });
+    };
+
+    const domObserver = new MutationObserver(scheduleVaultSync);
+    domObserver.observe(host, { childList: true, subtree: true });
+
     const slashItems = EDITOR_BLOCKS.map(item => {
       const title = lang === "zh" ? item.zhTitle : item.enTitle;
       const desc = lang === "zh" ? item.zhDesc : item.enDesc;
@@ -335,12 +411,15 @@ export default function VditorSurface({
             instance.setValue(latestValueRef.current);
           }
           if (disabled) instance.disabled();
+          scheduleVaultSync();
         },
       });
     })();
 
     return () => {
       disposed = true;
+      if (vaultRaf) window.cancelAnimationFrame(vaultRaf);
+      domObserver.disconnect();
       themeObserver.disconnect();
       document.removeEventListener("load", configureVditorMermaid, true);
       host.removeEventListener("keydown", keepHintVisible, true);

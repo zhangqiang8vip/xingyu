@@ -101,7 +101,7 @@ export function scanLegacySensitiveSegments(markdown: string): SensitiveFinding[
         label: "数据库连接串",
         maskedPreview: maskSecretPreview(dsnMatch[1]!),
         rawText: rawLine,
-        suggestedPayload: { title: "数据库连接串", url: dsnMatch[1]!, notes: rawLine },
+        suggestedPayload: { title: "数据库连接串", password: dsnMatch[1]! },
       });
       continue;
     }
@@ -111,6 +111,7 @@ export function scanLegacySensitiveSegments(markdown: string): SensitiveFinding[
     if (tokenMatch) {
       const startOffset = lineOffsets[i]!;
       const endOffset = startOffset + rawLine.length;
+      const prefixLabel = /^([A-Za-z0-9_\u4e00-\u9fa5-]{2,24})\s*[:=：]/.exec(trimmed)?.[1] || "API 访问密钥";
       findings.push({
         id: `tok-${i + 1}`,
         lineStart: i + 1,
@@ -121,7 +122,7 @@ export function scanLegacySensitiveSegments(markdown: string): SensitiveFinding[
         label: "API / 访问密钥",
         maskedPreview: maskSecretPreview(tokenMatch[1]!),
         rawText: rawLine,
-        suggestedPayload: { title: "API 访问密钥", password: tokenMatch[1]!, notes: rawLine },
+        suggestedPayload: { title: prefixLabel, password: tokenMatch[1]! },
       });
       continue;
     }
@@ -147,7 +148,6 @@ export function scanLegacySensitiveSegments(markdown: string): SensitiveFinding[
           suggestedPayload: {
             title: keyLabel || "敏感凭据",
             password: rawVal,
-            ...(rawLine.trim() !== rawVal ? { notes: rawLine } : {}),
           },
         });
       }

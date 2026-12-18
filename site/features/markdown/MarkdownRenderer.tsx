@@ -133,10 +133,12 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
   children,
   previewToken,
   onUnwrapVaultBlock,
+  onUpdateVaultBlock,
 }: {
   children: string;
   previewToken?: string;
   onUnwrapVaultBlock?: (rawSource: string, plaintextMarkdown: string) => void;
+  onUpdateVaultBlock?: (rawSource: string, nextFenceMarkdown: string) => void;
 }) {
   const hasMath = /(^|[^\\])\$\$[\s\S]+?\$\$|(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$/m.test(children);
   const hasDocument = /^```xingyu-document\s*$/m.test(children);
@@ -187,6 +189,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
                 <MarkdownVaultBlock
                   envelope={vaultEnv}
                   onUnwrap={onUnwrapVaultBlock ? plain => onUnwrapVaultBlock(source, plain) : undefined}
+                  onUpdate={onUpdateVaultBlock ? nextFence => onUpdateVaultBlock(source, nextFence) : undefined}
                 />
               </Suspense>
             );

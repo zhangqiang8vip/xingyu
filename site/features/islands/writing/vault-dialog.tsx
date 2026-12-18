@@ -11,10 +11,15 @@ import { sm2Fingerprint } from "@/features/crypto/sm2";
 import {
   getUnlockedKeySession,
   loadLocalWrappedKeyRing,
+  openVaultBlock,
+  parseVaultBlock,
   sealVaultBlock,
+  vaultSecretToMarkdown,
   type RecipientPublicKey,
   type UnlockedKeyIdentity,
+  type VaultBlockEnvelope,
   type VaultField,
+  type VaultSecretPayload,
 } from "@/features/crypto/vault";
 import { Icon } from "../icons";
 import { Modal } from "./common";
@@ -566,6 +571,157 @@ export function ModeSwitchDialog({
           </button>
         </div>
       </div>
+    </Modal>
+  );
+}
+
+export function VaultBlockEditModal({
+  rawJsonSource,
+  demo,
+  t,
+  onSaveFence,
+  onUnwrapPlain,
+  onClose,
+}: {
+  rawJsonSource: string;
+  demo: boolean;
+  t: (zh: string, en: string) => string;
+  onSaveFence: (nextFenceMarkdown: string) => void;
+  onUnwrapPlain: (plainMarkdown: string) => void;
+  onClose: () => void;
+}) {
+  const [session, setSession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
+  const parsedEnv: VaultBlockEnvelope | null = parseVaultBlock(rawJsonSource);
+
+  let initialSecret: VaultSecretPayload | null = null;
+  let openErr = "";
+  if (parsedEnv && session) {
+    try {
+      initialSecret = openVaultBlock(parsedEnv, session.privateHex);
+    } catch (e) {
+      openErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  const [title, setTitle] = useState(() => initialSecret?.title ?? parsedEnv?.title ?? "");
+  const [username, setUsername] = useState(() => initialSecret?.username ?? "");
+  const [password, setPassword] = useState(() => initialSecret?.password ?? "");
+  const [url, setUrl] = useState(() => initialSecret?.url ?? "");
+  const [notes, setNotes] = useState(() => initialSecret?.notes ?? "");
+  const [showSecret, setShowSecret] = useState(false);
+
+  function syncFromOpened(sec: VaultSecretPayload) {
+    setTitle(sec.title);
+    setUsername(sec.username ?? "");
+    setPassword(sec.password ?? "");
+    setUrl(sec.url ?? "");
+    setNotes(sec.notes ?? "");
+  }
+
+  function handleSave(e: FormEvent) {
+    e.preventDefault();
+    if (!session) return;
+    const recipients = loadKnownRecipients(session);
+    const cleanTitle = title.trim() || t("加密凭据", "Secret");
+    const isProse = !username.trim() && !url.trim() && !(initialSecret?.fields?.length) && !password;
+    const nextEnv = sealVaultBlock(
+      {
+        title: cleanTitle,
+        ...(username.trim() ? { username: username.trim() } : {}),
+        ...(password ? { password } : {}),
+        ...(url.trim() ? { url: url.trim() } : {}),
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
+        ...(initialSecret?.fields?.length ? { fields: initialSecret.fields } : {}),
+      },
+      recipients,
+      { publicTitle: cleanTitle, mode: isProse ? "text" : "credentials" },
+    );
+    onSaveFence("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
+  }
+
+  return (
+    <Modal title={t("查看 / 编辑国密密码组件", "View & Edit Encrypted Block")} t={t} busy={false} close={onClose}>
+      {!parsedEnv ? (
+        <p className="wr-alert">{t("该代码块不是有效的 SM2+SM4 加密信封。", "Invalid vault JSON envelope.")}</p>
+      ) : !session || !initialSecret ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          {openErr && <p className="wr-alert">{openErr}</p>}
+          <KeyUnlockBox
+            demo={demo}
+            t={t}
+            title={t(`解锁「${parsedEnv.title}」`, `Unlock "${parsedEnv.title}"`)}
+            subtitle={t("输入保护口令解开本机 SM2 私钥后，即可查看和直接修改加密内容。", "Unlock SM2 key to view and edit.")}
+            onUnlocked={id => {
+              setSession(id);
+              try {
+                syncFromOpened(openVaultBlock(parsedEnv, id.privateHex));
+              } catch {
+                // mismatch error renders cleanly on re-render
+              }
+            }}
+            onCancel={onClose}
+          />
+        </div>
+      ) : (
+        <form onSubmit={handleSave} style={{ display: "grid", gap: 10 }}>
+          <label className="wr-label">
+            {t("公开卡片名称", "Label")}
+            <input className="st-field" value={title} onChange={e => setTitle(e.target.value)} required />
+          </label>
+          {(password || !notes || username || url) && (
+            <label className="wr-label">
+              {t("密码 / 密钥内容", "Password / Secret")}
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="st-field"
+                  type={showSecret ? "text" : "password"}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  style={{ flex: 1, fontFamily: "var(--font-mono, monospace)" }}
+                />
+                <button type="button" className="st-btn" onClick={() => setShowSecret(v => !v)}>
+                  {showSecret ? t("隐藏", "Hide") : t("显示", "Show")}
+                </button>
+              </div>
+            </label>
+          )}
+          {(username || url) && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label className="wr-label">
+                {t("账号", "Username")}
+                <input className="st-field" value={username} onChange={e => setUsername(e.target.value)} />
+              </label>
+              <label className="wr-label">
+                {t("地址", "URL")}
+                <input className="st-field" value={url} onChange={e => setUrl(e.target.value)} />
+              </label>
+            </div>
+          )}
+          {(notes || !password) && (
+            <label className="wr-label">
+              {t("加密正文 / 备注（编辑即实时重加密）", "Encrypted Text / Notes")}
+              <textarea className="st-field" rows={4} value={notes} onChange={e => setNotes(e.target.value)} />
+            </label>
+          )}
+          <div className="wr-modal-foot" style={{ justifyContent: "space-between" }}>
+            <button
+              type="button"
+              className="st-btn"
+              onClick={() => {
+                if (window.confirm(t(`确定将「${title || parsedEnv.title}」拆回普通明文段落吗？`, "Unwrap into plaintext Markdown?"))) {
+                  onUnwrapPlain(vaultSecretToMarkdown({ ...initialSecret!, title, username, password, url, notes }));
+                }
+              }}
+            >
+              {t("拆回明文段落", "Unwrap to Plaintext")}
+            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" className="st-btn" onClick={onClose}>{t("取消", "Cancel")}</button>
+              <button type="submit" className="st-btn st-primary">🔐 {t("加密更新", "Save Encrypted")}</button>
+            </div>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 }

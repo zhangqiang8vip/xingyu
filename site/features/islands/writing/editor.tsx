@@ -25,7 +25,7 @@ import { Modal, Pending, useRead, useTask } from "./common";
 import type { Draft, Space } from "./demo";
 import { PublishDialog } from "./publish";
 import { HistoryDialog, ReviewDialog } from "./review";
-import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog, CipherPreviewPanel, ModeSwitchDialog, type CipherSnapshot } from "./vault-dialog";
+import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog, VaultBlockEditModal, CipherPreviewPanel, ModeSwitchDialog, type CipherSnapshot } from "./vault-dialog";
 import { LegacyEncryptDialog } from "./legacy-encrypt-dialog";
 import type { VditorSurfaceHandle } from "./vditor-surface";
 
@@ -284,6 +284,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [tagList, setTagList] = useState<string[]>(() => initialState.baseline.tags);
   const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [editingVaultSource, setEditingVaultSource] = useState<string | null>(null);
   const [scanLegacyOpen, setScanLegacyOpen] = useState(false);
   const [selectionToSeal, setSelectionToSeal] = useState<string | null>(null);
   const [cipherPreview, setCipherPreview] = useState<CipherSnapshot | null>(null);
@@ -693,6 +694,26 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     }
   }
 
+  function handleUpdateVaultBlock(rawSource: string, nextFenceMarkdown: string) {
+    if (!sealedUnlocked) return;
+    const targetTrimmed = rawSource.trim();
+    let replaced = false;
+    const nextText = text.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (full, inner: string) => {
+      if (!replaced && inner.trim() === targetTrimmed) {
+        replaced = true;
+        return nextFenceMarkdown;
+      }
+      return full;
+    });
+    if (!replaced) {
+      setNotice(t("未能定位该密码卡源码范围，请尝试分屏模式编辑。", "Could not locate vault block."));
+      return;
+    }
+    setText(nextText);
+    surfaceRef.current?.setMarkdown(nextText);
+    setNotice(t("🔐 已更新密码卡密文（保存后落库）", "🔐 Vault block updated"));
+  }
+
   function handleUnwrapVaultBlock(rawSource: string, plaintextMarkdown: string) {
     if (!sealedUnlocked) return;
     const targetTrimmed = rawSource.trim();
@@ -775,7 +796,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
 
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!(event.metaKey || event.ctrlKey)) return;
-    const modalOpen = Boolean(dialog || vaultModalOpen || modeSwitchTarget || unlockModalMode);
+    const modalOpen = Boolean(dialog || vaultModalOpen || editingVaultSource || scanLegacyOpen || modeSwitchTarget || unlockModalMode);
     const lower = event.key.toLowerCase();
     if (lower === "s") {
       event.preventDefault();
@@ -1115,13 +1136,21 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                   )}
                   onChange={setText}
                   onUploadError={msg => setNotice(msg)}
+                  onEditVaultSource={raw => setEditingVaultSource(raw)}
                 />
               </Suspense>
             )}
             {mode !== "write" && (
               <article ref={previewPaneRef} className="wr-preview-pane markdown-body">
                 {preview ? (
-                  <Suspense fallback="…"><Markdown onUnwrapVaultBlock={handleUnwrapVaultBlock}>{preview}</Markdown></Suspense>
+                  <Suspense fallback="…">
+                    <Markdown
+                      onUnwrapVaultBlock={handleUnwrapVaultBlock}
+                      onUpdateVaultBlock={handleUpdateVaultBlock}
+                    >
+                      {preview}
+                    </Markdown>
+                  </Suspense>
                 ) : (
                   <p className="wr-preview-empty">
                     {t("在编辑器中撰写内容或插入区块后，这里会实时呈现最终发布排版。", "Start writing or insert a block to preview the published layout.")}
@@ -1196,6 +1225,24 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     </div>
     )}
 
+    {editingVaultSource && (
+      <VaultBlockEditModal
+        rawJsonSource={editingVaultSource}
+        demo={demo}
+        t={t}
+        onSaveFence={nextFence => {
+          const orig = editingVaultSource;
+          setEditingVaultSource(null);
+          handleUpdateVaultBlock(orig, nextFence);
+        }}
+        onUnwrapPlain={plainMd => {
+          const orig = editingVaultSource;
+          setEditingVaultSource(null);
+          handleUnwrapVaultBlock(orig, plainMd);
+        }}
+        onClose={() => setEditingVaultSource(null)}
+      />
+    )}
     {scanLegacyOpen && (
       <LegacyEncryptDialog
         api={api}

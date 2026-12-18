@@ -1501,3 +1501,70 @@ html[data-theme=dark] .wr-block-glyph[data-cat="xingyu"] { color: #6ee7b7; }
   }
 }
 
+/* Compact inline password pill for xingyu-vault inside Vditor IR canvas */
+.wr-vditor-host [data-xingyu-vault-node="1"] .vditor-ir__preview > pre {
+  display: none !important;
+}
+.wr-vditor-host [data-xingyu-vault-node="1"] .vditor-ir__preview {
+  padding: 0 !important;
+  margin: 4px 0 !important;
+  background: transparent !important;
+}
+.wr-vditor-host [data-xingyu-vault-node="1"].vditor-ir__node--expand .vditor-ir__marker--pre {
+  max-height: 64px;
+  overflow: hidden;
+  font-size: 11px !important;
+  opacity: 0.45;
+}
+.wr-ir-vault-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(17, 104, 220, 0.22);
+  background: rgba(17, 104, 220, 0.04);
+  font-family: var(--sans, inherit);
+}
+html[data-theme="dark"] .wr-ir-vault-pill {
+  background: rgba(56, 139, 253, 0.09);
+  border-color: rgba(110, 168, 254, 0.28);
+}
+.wr-ir-vault-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wr-ir-vault-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tone);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wr-ir-vault-dots {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: var(--faint);
+}
+.wr-ir-vault-btn {
+  padding: 3px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--tone);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.wr-ir-vault-btn:hover {
+  border-color: #1168dc;
+  color: #1168dc;
+}
+
+
