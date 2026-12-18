@@ -1173,6 +1173,17 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           <span><strong>{paraCount}</strong> {t("段", "paragraphs")}</span>
           <i>·</i>
           <span>{t("预计", "Est.")} <strong>{estimateReadingMinutes(text)}</strong> {t("分钟阅读", "min read")}</span>
+          <i>·</i>
+          <a
+            href={studioUrl("settings", demo, { tab: "keys" })}
+            data-route-transition="none"
+            style={{ color: "inherit", textDecoration: "none", fontWeight: 500 }}
+            title={t("点击前往「设置 → 安全密钥 (E2EE)」生成、查看或复制 64 位 SM2 私钥", "Open Settings -> E2EE Keys to view/copy SM2 private key")}
+          >
+            {keySession
+              ? `🔑 SM2: ${keySession.fingerprint.slice(0, 8)}`
+              : `🔒 ${t("管理 SM2 私钥", "SM2 Key Setup")}`}
+          </a>
           {notice && <><i>·</i><span className="wr-foot-notice" role="status">{notice}</span></>}
         </div>
         <div className="wr-foot-hints" aria-hidden="true">

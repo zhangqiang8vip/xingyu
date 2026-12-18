@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { request, type StudioProps } from "../studio-kit";
+import { request, studioUrl, type StudioProps } from "../studio-kit";
 import { SelectMenu } from "../ui-kit";
 import { Icon } from "../icons";
 import { Copy, formatDate, Status, Tabs, useAction, useList } from "./shared";
@@ -350,6 +350,14 @@ export function Connections(props: StudioProps) {
         <p className="st-muted">{t("在支持 MCP 的客户端添加 HTTP 服务，粘贴地址并选择 OAuth 或个人令牌授权。", "Add an HTTP server in your MCP client. Paste this URL and sign in via OAuth or a personal token.")}</p>
       </div>
       <div className="xt-between"><code>{endpoint}</code><Copy value={endpoint} t={t} /></div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", paddingTop: 10, borderTop: "1px dashed var(--rule, rgba(15,23,42,.12))", fontSize: 12.5 }}>
+        <span className="st-muted">
+          {t("国密 E2EE 支持：MCP 调用可传 private_key / encrypt=true，或配置请求头 X-Xingyu-E2EE-Key 与本地 Windows 环境变量 XINGYU_E2EE_PRIVATE_KEY，也可在设置页开启云端 MCP 临时授权。", "E2EE MCP: pass private_key / encrypt=true, set X-Xingyu-E2EE-Key or XINGYU_E2EE_PRIVATE_KEY, or enable temporary unlock in Settings.")}
+        </span>
+        <a className="st-btn" href={studioUrl("settings", demo, { tab: "keys" })} data-route-transition="none">
+          🔐 {t("查看 SM2 私钥与 MCP 授权", "Manage SM2 Key & Unlock")}
+        </a>
+      </div>
     </section>
     <Tabs labels={labels} active={tab} select={select} />
     {(tab === "pat" || demo) && <div hidden={tab !== "pat"}><PersonalTokens {...props} /></div>}

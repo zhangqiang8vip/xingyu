@@ -73,6 +73,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [rotSyncCloud, setRotSyncCloud] = useState(true);
   const [rotPurgeHistory, setRotPurgeHistory] = useState(true);
   const [mcpTtl, setMcpTtl] = useState<15 | 30 | 60>(15);
+  const [showPrivateHex, setShowPrivateHex] = useState(false);
 
   const refreshState = useCallback(async () => {
     const ring = await loadLocalWrappedKeyRing().catch(() => null);
@@ -262,8 +263,30 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
           <code>{session.fingerprint}</code>
           <Copy value={session.publicHex} t={t} />
         </Line>
+        <Line title={t("SM2 私钥（64位，仅存本机）", "SM2 Private Key (64-hex)")}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <code style={{ wordBreak: "break-all" }}>
+              {showPrivateHex ? session.privateHex : "•".repeat(32) + " (" + t("默认隐藏，点击右侧显示或复制", "hidden; click reveal or copy") + ")"}
+            </code>
+            <button type="button" className="st-btn" onClick={() => setShowPrivateHex(v => !v)}>
+              {showPrivateHex ? t("隐藏私钥", "Hide") : t("显示私钥", "Reveal")}
+            </button>
+            <Copy value={session.privateHex} t={t} />
+          </div>
+        </Line>
+        <Line title={t("Windows MCP 环境变量", "Windows MCP Env Var")}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <code style={{ fontSize: 12 }}>
+              {`setx XINGYU_E2EE_PRIVATE_KEY "${showPrivateHex ? session.privateHex : session.privateHex.slice(0, 8) + "••••"}"`}
+            </code>
+            <Copy value={`setx XINGYU_E2EE_PRIVATE_KEY "${session.privateHex}"`} t={t} />
+          </div>
+        </Line>
+        <p className="st-muted" style={{ margin: 0, fontSize: 12 }}>
+          {t("安全提示：64 位 SM2 私钥与 .xingyu-key.json 均等价于您全部私密文章与密码卡的最高权限，请妥善保存在本地安全环境（或 Windows 环境变量 XINGYU_E2EE_PRIVATE_KEY），切勿发送给他人或提交到 Git。", "Security note: treat your 64-hex SM2 private key as root access to all E2EE docs.")}
+        </p>
         <div className="cm-row">
-          <button type="button" className="st-btn" onClick={() => setUnlockedKeySession(null)}>
+          <button type="button" className="st-btn" onClick={() => { setShowPrivateHex(false); setUnlockedKeySession(null); }}>
             {t("锁定内存私钥", "Lock RAM key")}
           </button>
           {localRing && <button type="button" className="st-btn" onClick={handleDownloadBackup}>

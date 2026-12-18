@@ -14,7 +14,11 @@ type PublicPage = { title: string; subtitle: string; content_markdown: string };
 
 export function Settings(props: SectionProps) {
   const { t } = props.locale;
-  const [section, select] = useState<"account" | "pages" | "categories" | "keys" | "enterprise" | "usage">("account");
+  const [section, select] = useState<"account" | "pages" | "categories" | "keys" | "enterprise" | "usage">(() => {
+    if (typeof window === "undefined") return "account";
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return tab === "keys" || tab === "pages" || tab === "categories" || tab === "enterprise" || tab === "usage" ? tab : "account";
+  });
   const dirtyRef = useRef(false);
   const abandonChanges = () => !dirtyRef.current || window.confirm(t("离开会丢失未保存的页面修改，继续吗？", "Leave and discard unsaved changes?"));
   function choose(next: typeof section) {
