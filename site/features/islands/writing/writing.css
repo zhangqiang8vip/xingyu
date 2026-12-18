@@ -1524,7 +1524,19 @@ html[data-theme=dark] .wr-block-glyph[data-cat="xingyu"] { color: #6ee7b7; }
   transition: background 0.14s ease, color 0.14s ease;
 }
 .wr-ir-ivault::after {
-  content: "••••••••••••";
+  content: attr(data-display);
+}
+.wr-ir-ivault[data-unlocked="1"] {
+  background: rgba(16, 145, 95, 0.09);
+  border-bottom: 1px dashed rgba(16, 145, 95, 0.55);
+  border-radius: 4px;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+html[data-theme="dark"] .wr-ir-ivault[data-unlocked="1"] {
+  background: rgba(16, 145, 95, 0.2);
+  color: #d1fae5;
 }
 .wr-ir-ivault:hover {
   background: rgba(17, 104, 220, 0.12);
@@ -1534,7 +1546,19 @@ html[data-theme="dark"] .wr-ir-ivault {
   background: rgba(255, 255, 255, 0.1);
 }
 html[data-theme="dark"] .wr-ir-ivault::after {
-  content: "••••••••••••";
+  content: attr(data-display);
+}
+.wr-ir-ivault[data-unlocked="1"] {
+  background: rgba(16, 145, 95, 0.09);
+  border-bottom: 1px dashed rgba(16, 145, 95, 0.55);
+  border-radius: 4px;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+html[data-theme="dark"] .wr-ir-ivault[data-unlocked="1"] {
+  background: rgba(16, 145, 95, 0.2);
+  color: #d1fae5;
 }
 .wr-ir-ivault:hover {
   background: rgba(96, 165, 250, 0.2);

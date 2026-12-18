@@ -17,11 +17,13 @@ import {
   openVaultBlock,
   parseInlineVaultToken,
   parseVaultBlock,
+  registerPinLease,
   sealInlineVaultToken,
   sealInlineVaultTokenWithPin,
   sealVaultBlock,
   sealVaultBlockWithPin,
   setUnlockedKeySession,
+  tryOpenVaultEnvelopeWithLeases,
   unlockPinLockedPayload,
   vaultSecretToMarkdown,
   type RecipientPublicKey,
@@ -729,28 +731,25 @@ export function InlineVaultPopover({
   onUnwrapPlain: (plainMarkdown: string) => void;
   onClose: () => void;
 }) {
-  const [session, setSession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
   const parsedEnv: VaultBlockEnvelope | null = target.isInline
     ? parseInlineVaultToken(target.rawSource)
     : parseVaultBlock(target.rawSource);
 
-  let outerOpened: VaultSecretPayload | null = null;
-  let openErr = "";
-  if (parsedEnv && session) {
-    try {
-      outerOpened = openVaultBlock(parsedEnv, session.privateHex);
-    } catch (e) {
-      openErr = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  const hasPinLock = Boolean(isPinLockedPayload(outerOpened));
-  const initialSecret = outerOpened && !hasPinLock ? outerOpened : null;
+  const initialRes = parsedEnv ? tryOpenVaultEnvelopeWithLeases(parsedEnv) : { state: "locked-sm2" as const };
+  const [step, setStep] = useState<"locked-sm2" | "locked-pin" | "edit">(
+    initialRes.state === "unlocked" ? "edit" : initialRes.state,
+  );
+  const [outerOpened, setOuterOpened] = useState<VaultSecretPayload | null>(
+    initialRes.state === "locked-sm2" ? null : initialRes.outer,
+  );
+  const [activeIdentity, setActiveIdentity] = useState<UnlockedKeyIdentity | null>(
+    initialRes.state === "locked-sm2" ? null : initialRes.identity,
+  );
+  const initialSecret = initialRes.state === "unlocked" ? initialRes.secret : null;
+  const initialPin = initialRes.state === "unlocked" ? (initialRes.pin ?? "") : "";
 
   const [passInput, setPassInput] = useState("");
-  const [pinOpened, setPinOpened] = useState<VaultSecretPayload | null>(null);
-  const [verifiedPin, setVerifiedPin] = useState("");
-  const [customPinInput, setCustomPinInput] = useState("");
+  const [customPinInput, setCustomPinInput] = useState(initialPin);
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockErr, setUnlockErr] = useState("");
   const [title, setTitle] = useState(() => initialSecret?.title ?? parsedEnv?.title ?? "");
@@ -761,7 +760,11 @@ export function InlineVaultPopover({
   const [copied, setCopied] = useState(false);
   const [showPlain, setShowPlain] = useState(false);
 
-  const activeSecret = hasPinLock ? pinOpened : initialSecret;
+  const activeSecret = step === "edit" ? initialSecret : null;
+  const session = activeIdentity;
+  const hasPinLock = Boolean(parsedEnv?.requiresPin || isPinLockedPayload(outerOpened));
+  const verifiedPin = initialPin;
+  const openErr = "";
 
   const isSimpleSingle = Boolean(
     target.isInline ||
@@ -777,14 +780,6 @@ export function InlineVaultPopover({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  function syncFromOpened(sec: VaultSecretPayload) {
-    setTitle(sec.title);
-    setUsername(sec.username ?? "");
-    setPassword(sec.password ?? "");
-    setUrl(sec.url ?? "");
-    setNotes(sec.notes ?? "");
-  }
-
   async function handleUnlockSM2(e: FormEvent) {
     e.preventDefault();
     if (!passInput.trim() || !parsedEnv) return;
@@ -793,11 +788,20 @@ export function InlineVaultPopover({
     try {
       const id = await unlockKeySessionQuick(passInput, demo);
       const outer = openVaultBlock(parsedEnv, id.privateHex);
-      setSession(id);
-      if (!isPinLockedPayload(outer)) {
-        syncFromOpened(outer);
-      }
+      setActiveIdentity(id);
+      setOuterOpened(outer);
       setPassInput("");
+      if (isPinLockedPayload(outer)) {
+        const nextRes = tryOpenVaultEnvelopeWithLeases(parsedEnv);
+        if (nextRes.state === "unlocked") {
+          onClose();
+        } else {
+          setStep("locked-pin");
+        }
+      } else {
+        // Immediately close popover — 5-min lease flips original article text in-place
+        onClose();
+      }
     } catch (err) {
       setUnlockErr(err instanceof Error ? err.message : t("主私钥口令错误或私钥不匹配", "Invalid SM2 passphrase or key"));
     } finally {
@@ -810,12 +814,11 @@ export function InlineVaultPopover({
     if (!passInput.trim() || !outerOpened) return;
     setUnlockErr("");
     try {
-      const opened = unlockPinLockedPayload(outerOpened, passInput);
-      setPinOpened(opened);
-      setVerifiedPin(passInput);
-      setCustomPinInput(passInput);
-      syncFromOpened(opened);
+      unlockPinLockedPayload(outerOpened, passInput);
+      registerPinLease(passInput);
       setPassInput("");
+      // Immediately close popover — 5-min PIN lease reveals all matching blocks in-place
+      onClose();
     } catch (err) {
       setUnlockErr(err instanceof Error ? err.message : t("独立口令错误或密文已损坏", "Invalid item passphrase"));
     }
@@ -836,6 +839,7 @@ export function InlineVaultPopover({
         return;
       }
       if (customPin) {
+        registerPinLease(customPin);
         onSaveMarkdown(sealInlineVaultTokenWithPin(plain, recipients, customPin, t("私密字段", "Secret")).markdown);
         return;
       }
@@ -854,6 +858,7 @@ export function InlineVaultPopover({
       ...(activeSecret?.fields?.length ? { fields: activeSecret.fields } : {}),
     };
     if (customPin) {
+      registerPinLease(customPin);
       const nextEnv = sealVaultBlockWithPin(cleanPayload, recipients, customPin, {
         publicTitle: cleanTitle,
         mode: isProse ? "text" : "credentials",
@@ -885,7 +890,7 @@ export function InlineVaultPopover({
       >
         {!parsedEnv ? (
           <p className="wr-alert" style={{ margin: 0 }}>{t("无效密文令牌（或为已禁用的无 SM2 旧格式）", "Invalid secret token")}</p>
-        ) : !outerOpened ? (
+        ) : step === "locked-sm2" ? (
           <form onSubmit={handleUnlockSM2} style={{ display: "grid", gap: 6 }}>
             <div className="wr-ipop-row">
               <input
@@ -902,14 +907,14 @@ export function InlineVaultPopover({
             </div>
             <span style={{ fontSize: 11.5, color: "var(--faint)" }}>
               {parsedEnv.requiresPin
-                ? t("第 1/2 步：必须先解锁 SM2 主私钥（双层加密保护）", "Step 1/2: Unlock SM2 private key first")
-                : t("必须先通过 SM2 主私钥解密，才可查看或修改", "Unlock SM2 private key first")}
+                ? t("第 1/2 步：解锁 SM2 主私钥（授权 5 分钟，自动解锁同密钥区块）", "Step 1/2: Unlock SM2 private key (5-min lease)")
+                : t("验证后原地显示原文（授权 5 分钟，跨文章生效）", "Unlocks in-place for 5 minutes across articles")}
             </span>
             {(unlockErr || openErr) && (
               <span style={{ fontSize: 12, color: "#c93b3b" }}>{unlockErr || openErr}</span>
             )}
           </form>
-        ) : hasPinLock && !pinOpened ? (
+        ) : step === "locked-pin" ? (
           <form onSubmit={handleUnlockPin} style={{ display: "grid", gap: 6 }}>
             <div className="wr-ipop-row">
               <input
@@ -923,7 +928,7 @@ export function InlineVaultPopover({
               <button type="submit" className="st-btn st-primary">{t("确认", "OK")}</button>
             </div>
             <span style={{ fontSize: 11.5, color: "var(--faint)" }}>
-              {t("第 2/2 步：已通过 SM2 解密，请输入此条独立口令", "Step 2/2: SM2 verified, enter item passphrase")}
+              {t("第 2/2 步：验证后原地显示原文（该口令独立授权 5 分钟）", "Step 2/2: Enter item passphrase (5-min lease)")}
             </span>
             {unlockErr && <span style={{ fontSize: 12, color: "#c93b3b" }}>{unlockErr}</span>}
           </form>
@@ -932,17 +937,17 @@ export function InlineVaultPopover({
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 11.5, color: "var(--faint)" }}>
               <span>
                 {hasPinLock
-                  ? t(`🔑 SM2 (${session?.fingerprint.slice(0, 8)}) + 独立口令双层已验证`, `🔑 SM2 + PIN verified`)
-                  : t(`🔓 本标签页主私钥已解锁 (${session?.fingerprint.slice(0, 8)})`, `🔓 SM2 key active (${session?.fingerprint.slice(0, 8)})`)}
+                  ? t(`🔑 SM2 (${session?.fingerprint.slice(0, 8)}) + 独立口令双层授权中`, `🔑 SM2 + PIN active`)
+                  : t(`🔓 SM2 (${session?.fingerprint.slice(0, 8)}) 临时授权中（5 分钟自动恢复）`, `🔓 SM2 active (5-min auto-lock)`)}
               </span>
               {session && (
                 <button
                   type="button"
                   className="st-btn"
                   style={{ padding: "1px 7px", fontSize: 11 }}
-                  onClick={() => { setUnlockedKeySession(null); setSession(null); setPinOpened(null); }}
+                  onClick={() => { setUnlockedKeySession(null); onClose(); }}
                 >
-                  🔒 {t("锁上主私钥", "Lock key")}
+                  🔒 {t("锁上", "Lock")}
                 </button>
               )}
             </div>

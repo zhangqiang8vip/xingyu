@@ -3,28 +3,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadKnownRecipients, unlockKeySessionQuick } from "../crypto/client-sync";
 import {
-  getUnlockedKeySession,
+  getLeaseVersion,
   isPinLockedPayload,
   openVaultBlock,
   parseInlineVaultToken,
+  registerPinLease,
   sealInlineVaultToken,
   sealInlineVaultTokenWithPin,
   sealVaultBlock,
   sealVaultBlockWithPin,
-  setUnlockedKeySession,
   subscribeKeySession,
+  tryOpenVaultEnvelopeWithLeases,
   unlockPinLockedPayload,
   vaultSecretToMarkdown,
-  type UnlockedKeyIdentity,
   type VaultBlockEnvelope,
   type VaultSecretPayload,
 } from "../crypto/vault";
 import "./vault.css";
 
-function useKeySession(): UnlockedKeyIdentity | null {
-  const [session, setSession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
-  useEffect(() => subscribeKeySession(() => setSession(getUnlockedKeySession())), []);
-  return session;
+function useLeaseVersion(): number {
+  const [ver, setVer] = useState<number>(() => getLeaseVersion());
+  useEffect(() => subscribeKeySession(() => setVer(getLeaseVersion())), []);
+  return ver;
 }
 
 function useOutsideDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
@@ -57,10 +57,11 @@ function useCopiedFlag(): [string | null, (key: string, text: string) => void] {
 }
 
 /**
- * Seamless inline secret chip (`••••••••••••`) rendered right inside flowing prose.
- * STRICT 2-layer security:
- *   Layer 1 (MANDATORY): SM2 private key MUST be unlocked first.
- *   Layer 2 (OPTIONAL): Per-secret independent passphrase (PBKDF2-HMAC-SM3 + SM4) inside the SM2 envelope.
+ * Seamless inline secret chip (`••••••••••••` <-> real plaintext in-place).
+ * - Browser-level per-key 5-minute lease: unlocking one key automatically reveals all matching
+ *   blocks in the current article and across any other article visited within 5 minutes.
+ * - Different keys (SM2 or inner per-secret PIN) remain independently locked and expire independently.
+ * - On expiry, automatically reverts to `••••••••••••` in-place without page refresh.
  */
 export function InlineVaultChip({
   rawToken,
@@ -74,13 +75,10 @@ export function InlineVaultChip({
   onUpdate?: (nextTokenMarkdown: string) => void;
 }) {
   const env = useMemo(() => parseInlineVaultToken(rawToken), [rawToken]);
-  const keySession = useKeySession();
+  const leaseVer = useLeaseVersion();
   const wrapRef = useRef<HTMLSpanElement | null>(null);
-  const [popMode, setPopMode] = useState<"closed" | "unlock-sm2" | "unlock-pin" | "edit">("closed");
-  const [revealed, setRevealed] = useState(false);
+  const [popMode, setPopMode] = useState<"closed" | "unlock-sm2" | "unlock-pin" | "actions" | "edit">("closed");
   const [passInput, setPassInput] = useState("");
-  const [pinOpened, setPinOpened] = useState<VaultSecretPayload | null>(null);
-  const [verifiedPin, setVerifiedPin] = useState("");
   const [editValue, setEditValue] = useState("");
   const [editCustomPin, setEditCustomPin] = useState("");
   const [showEditVal, setShowEditVal] = useState(false);
@@ -93,22 +91,17 @@ export function InlineVaultChip({
     setError(null);
   });
 
-  const outerOpened = useMemo<VaultSecretPayload | null>(() => {
-    if (!env || !keySession) return null;
-    try {
-      return openVaultBlock(env, keySession.privateHex);
-    } catch {
-      return null;
-    }
-  }, [env, keySession]);
-
-  const hasPinLock = Boolean(isPinLockedPayload(outerOpened));
-  const opened = outerOpened ? (hasPinLock ? pinOpened : outerOpened) : null;
+  const resolution = useMemo(() => {
+    void leaseVer;
+    if (!env) return { state: "locked-sm2" as const };
+    return tryOpenVaultEnvelopeWithLeases(env);
+  }, [env, leaseVer]);
 
   if (!env) {
     return <code>{rawToken}</code>;
   }
 
+  const opened = resolution.state === "unlocked" ? resolution.secret : null;
   const plainValue = opened
     ? (opened.notes?.trim() || opened.password || opened.username || opened.title || "")
     : "";
@@ -123,11 +116,11 @@ export function InlineVaultChip({
       const outer = openVaultBlock(env, id.privateHex);
       setPassInput("");
       if (isPinLockedPayload(outer)) {
-        setPopMode("unlock-pin");
-        setRevealed(false);
+        // Keep checking active PIN leases; only prompt if no matching PIN lease is active
+        const nextRes = tryOpenVaultEnvelopeWithLeases(env);
+        setPopMode(nextRes.state === "unlocked" ? "closed" : "unlock-pin");
       } else {
         setPopMode("closed");
-        setRevealed(true);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "主私钥口令错误或无法解开此密文");
@@ -138,46 +131,39 @@ export function InlineVaultChip({
 
   function handleUnlockPin(e: React.FormEvent) {
     e.preventDefault();
-    if (!passInput.trim() || !outerOpened) return;
+    if (!passInput.trim() || resolution.state !== "locked-pin") return;
     setError(null);
     try {
-      const dec = unlockPinLockedPayload(outerOpened, passInput);
-      setPinOpened(dec);
-      setVerifiedPin(passInput);
+      unlockPinLockedPayload(resolution.outer, passInput);
+      registerPinLease(passInput);
       setPassInput("");
       setPopMode("closed");
-      setRevealed(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "独立口令错误或密文已损坏");
     }
   }
 
-  function handleHide() {
-    setRevealed(false);
-    setPopMode("closed");
-    if (hasPinLock) {
-      setPinOpened(null);
-      setVerifiedPin("");
-    }
-  }
-
   function handleChipClick() {
     setError(null);
-    if (!outerOpened) {
+    if (resolution.state === "locked-sm2") {
       setPopMode(prev => (prev === "unlock-sm2" ? "closed" : "unlock-sm2"));
       return;
     }
-    if (hasPinLock && !pinOpened) {
+    if (resolution.state === "locked-pin") {
       setPopMode(prev => (prev === "unlock-pin" ? "closed" : "unlock-pin"));
       return;
     }
-    if (revealed) handleHide();
-    else setRevealed(true);
+    if (onUpdate || onUnwrap) {
+      setPopMode(prev => (prev === "actions" ? "closed" : "actions"));
+    } else {
+      copy("v", plainValue);
+    }
   }
 
   function openInlineEdit() {
+    if (resolution.state !== "unlocked") return;
     setEditValue(plainValue);
-    setEditCustomPin(verifiedPin);
+    setEditCustomPin(resolution.pin ?? "");
     setShowEditVal(false);
     setError(null);
     setPopMode("edit");
@@ -185,82 +171,46 @@ export function InlineVaultChip({
 
   function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!env || !onUpdate || !keySession) {
-      setError("请先解锁 SM2 主私钥");
-      return;
-    }
+    if (!env || !onUpdate || resolution.state !== "unlocked") return;
     const nextPlain = editValue.trim();
     if (!nextPlain) {
       setError("内容不能为空（要恢复请点“变回明文”）");
       return;
     }
-    const recipients = loadKnownRecipients(keySession);
+    const recipients = loadKnownRecipients(resolution.identity);
     const customPin = editCustomPin.trim();
     if (customPin) {
       const { markdown } = sealInlineVaultTokenWithPin(nextPlain, recipients, customPin, env.title);
+      registerPinLease(customPin);
       onUpdate(markdown);
       setPopMode("closed");
-      setPinOpened(null);
-      setVerifiedPin("");
-      setRevealed(false);
       return;
     }
     const { markdown } = sealInlineVaultToken(nextPlain, recipients, env.title);
     onUpdate(markdown);
     setPopMode("closed");
-    setPinOpened(null);
-    setVerifiedPin("");
-    setRevealed(true);
   }
 
   return (
     <span ref={wrapRef} className="xy-ivault-wrap">
-      {revealed && opened ? (
-        <>
-          <button
-            type="button"
-            className="xy-ivault-open"
-            onClick={handleChipClick}
-            title="点击重新掩码隐藏"
-          >
-            {plainValue}
-          </button>
-          <span className="xy-ivault-tools">
-            <button type="button" className="xy-ivault-micro" onClick={() => copy("v", plainValue)}>
-              {copied === "v" ? "已复制" : "复制"}
-            </button>
-            {onUpdate && (
-              <button type="button" className="xy-ivault-micro" onClick={openInlineEdit}>
-                改写/设口令
-              </button>
-            )}
-            {onUnwrap && (
-              <button type="button" className="xy-ivault-micro" onClick={() => onUnwrap(plainValue)}>
-                变回明文
-              </button>
-            )}
-            <button type="button" className="xy-ivault-micro" onClick={handleHide}>
-              隐藏
-            </button>
-            {keySession && (
-              <button
-                type="button"
-                className="xy-ivault-micro"
-                onClick={() => { setUnlockedKeySession(null); handleHide(); }}
-                title="锁定主私钥后，再点任意密文都需要先验 SM2 私钥"
-              >
-                🔒 锁主私钥
-              </button>
-            )}
-          </span>
-        </>
+      {resolution.state === "unlocked" ? (
+        <span
+          role="button"
+          tabIndex={0}
+          className="xy-ivault-open"
+          onClick={handleChipClick}
+          onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleChipClick(); } }}
+          title={onUpdate || onUnwrap ? "临时授权已生效（5 分钟自动恢复）· 点击操作" : "点击复制"}
+        >
+          {plainValue}
+        </span>
       ) : (
         <button
           type="button"
           className="xy-ivault-btn"
           onClick={handleChipClick}
-          title={hasPinLock ? "已过 SM2 · 点击输入此条独立口令" : env.requiresPin ? "双层加密 · 先解锁 SM2 私钥，再输独立口令" : "点击解锁 SM2 私钥查看"}
-          aria-label={`加密内容 ${env.title || ""}，点击查看`}
+          title={resolution.state === "locked-pin" ? "已过 SM2 · 点击输入此条独立口令" : env.requiresPin ? "双层加密 · 先解锁 SM2 私钥" : "点击输入密钥解锁查看（5 分钟内跨文章自动生效）"}
+          aria-label={`加密内容 ${env.title || ""}，点击解锁`}
         >
           ••••••••••••
         </button>
@@ -282,7 +232,7 @@ export function InlineVaultChip({
             </button>
           </form>
           <span className="xy-ivault-pop-hint">
-            {env.requiresPin ? "第 1/2 步：必须先解锁 SM2 主私钥" : "回车解锁 SM2 主私钥并原地查看"}
+            {env.requiresPin ? "第 1/2 步：解锁 SM2 主私钥（授权 5 分钟）" : "验证后原地显示原文（授权 5 分钟，跨文章生效）"}
           </span>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
         </span>
@@ -301,8 +251,26 @@ export function InlineVaultChip({
             />
             <button type="submit" className="xy-ivault-pop-go">确认</button>
           </form>
-          <span className="xy-ivault-pop-hint">第 2/2 步：已通过 SM2 解密，请输入此条独立口令</span>
+          <span className="xy-ivault-pop-hint">第 2/2 步：验证后原地显示原文（该口令授权 5 分钟）</span>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
+        </span>
+      )}
+
+      {popMode === "actions" && resolution.state === "unlocked" && (
+        <span className="xy-ivault-tools">
+          <button type="button" className="xy-ivault-micro" onClick={() => copy("v", plainValue)}>
+            {copied === "v" ? "已复制" : "复制"}
+          </button>
+          {onUpdate && (
+            <button type="button" className="xy-ivault-micro" onClick={openInlineEdit}>
+              改写/设口令
+            </button>
+          )}
+          {onUnwrap && (
+            <button type="button" className="xy-ivault-micro" onClick={() => { onUnwrap(plainValue); setPopMode("closed"); }}>
+              变回明文
+            </button>
+          )}
         </span>
       )}
 
@@ -342,7 +310,8 @@ export function InlineVaultChip({
 
 /**
  * Fenced `xingyu-vault` block rendered whisper-quietly (`🔑 标题：••••••••••••`).
- * STRICT 2-layer security: SM2 outer envelope ALWAYS required; optional inner per-secret passphrase.
+ * When its key lease (5 min independent TTL) is active, renders decrypted content directly in-place
+ * without popup or second click; automatically reverts to ciphertext when the lease expires.
  */
 export function MarkdownVaultBlock({
   envelope,
@@ -355,15 +324,12 @@ export function MarkdownVaultBlock({
   onUnwrap?: (plaintextMarkdown: string) => void;
   onUpdate?: (nextFenceMarkdown: string) => void;
 }) {
-  const keySession = useKeySession();
+  const leaseVer = useLeaseVersion();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [popMode, setPopMode] = useState<"closed" | "unlock-sm2" | "unlock-pin">("closed");
   const [passInput, setPassInput] = useState("");
-  const [pinOpened, setPinOpened] = useState<VaultSecretPayload | null>(null);
-  const [verifiedPin, setVerifiedPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [revealed, setRevealed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<VaultSecretPayload | null>(null);
   const [editCustomPin, setEditCustomPin] = useState("");
@@ -375,17 +341,12 @@ export function MarkdownVaultBlock({
     setError(null);
   });
 
-  const outerOpened = useMemo<VaultSecretPayload | null>(() => {
-    if (!keySession) return null;
-    try {
-      return openVaultBlock(envelope, keySession.privateHex);
-    } catch {
-      return null;
-    }
-  }, [envelope, keySession]);
+  const resolution = useMemo(() => {
+    void leaseVer;
+    return tryOpenVaultEnvelopeWithLeases(envelope);
+  }, [envelope, leaseVer]);
 
-  const hasPinLock = Boolean(isPinLockedPayload(outerOpened));
-  const opened = outerOpened ? (hasPinLock ? pinOpened : outerOpened) : null;
+  const opened = resolution.state === "unlocked" ? resolution.secret : null;
 
   const isMultiField = Boolean(
     opened && (
@@ -409,11 +370,10 @@ export function MarkdownVaultBlock({
       const outer = openVaultBlock(envelope, id.privateHex);
       setPassInput("");
       if (isPinLockedPayload(outer)) {
-        setPopMode("unlock-pin");
-        setRevealed(false);
+        const nextRes = tryOpenVaultEnvelopeWithLeases(envelope);
+        setPopMode(nextRes.state === "unlocked" ? "closed" : "unlock-pin");
       } else {
         setPopMode("closed");
-        setRevealed(true);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "主私钥口令错误或无法解开此密文");
@@ -424,66 +384,48 @@ export function MarkdownVaultBlock({
 
   function handleUnlockPin(e: React.FormEvent) {
     e.preventDefault();
-    if (!passInput.trim() || !outerOpened) return;
+    if (!passInput.trim() || resolution.state !== "locked-pin") return;
     setError(null);
     try {
-      const dec = unlockPinLockedPayload(outerOpened, passInput);
-      setPinOpened(dec);
-      setVerifiedPin(passInput);
+      unlockPinLockedPayload(resolution.outer, passInput);
+      registerPinLease(passInput);
       setPassInput("");
       setPopMode("closed");
-      setRevealed(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "独立口令错误或密文已损坏");
     }
   }
 
-  function handleHide() {
-    setRevealed(false);
-    setEditing(false);
-    setPopMode("closed");
-    if (hasPinLock) {
-      setPinOpened(null);
-      setVerifiedPin("");
-    }
-  }
-
   function handleDotsClick() {
     setError(null);
-    if (!outerOpened) {
+    if (resolution.state === "locked-sm2") {
       setPopMode(prev => (prev === "unlock-sm2" ? "closed" : "unlock-sm2"));
       return;
     }
-    if (hasPinLock && !pinOpened) {
+    if (resolution.state === "locked-pin") {
       setPopMode(prev => (prev === "unlock-pin" ? "closed" : "unlock-pin"));
-      return;
     }
-    if (revealed) handleHide();
-    else setRevealed(true);
   }
 
   function startEdit() {
-    if (!opened) return;
+    if (resolution.state !== "unlocked") return;
+    const sec = resolution.secret;
     setEditDraft({
-      title: opened.title || envelope.title || "",
-      username: opened.username || "",
-      password: opened.password || "",
-      url: opened.url || "",
-      notes: opened.notes || "",
-      fields: opened.fields ? [...opened.fields] : [],
+      title: sec.title || envelope.title || "",
+      username: sec.username || "",
+      password: sec.password || "",
+      url: sec.url || "",
+      notes: sec.notes || "",
+      fields: sec.fields ? [...sec.fields] : [],
     });
-    setEditCustomPin(verifiedPin);
+    setEditCustomPin(resolution.pin ?? "");
     setShowEditPwd(false);
     setEditing(true);
-    setRevealed(true);
   }
 
   function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editDraft || !onUpdate || !keySession) {
-      setError("请先解锁 SM2 主私钥");
-      return;
-    }
+    if (!editDraft || !onUpdate || resolution.state !== "unlocked") return;
     const cleanPayload: VaultSecretPayload = {
       title: editDraft.title.trim() || envelope.title || "加密凭据",
       ...(editDraft.username?.trim() ? { username: editDraft.username.trim() } : {}),
@@ -493,7 +435,7 @@ export function MarkdownVaultBlock({
       ...(editDraft.fields && editDraft.fields.length > 0 ? { fields: editDraft.fields } : {}),
     };
     const nextMode = cleanPayload.username || cleanPayload.password || cleanPayload.url ? "credentials" : "text";
-    const recipients = loadKnownRecipients(keySession);
+    const recipients = loadKnownRecipients(resolution.identity);
     const customPin = editCustomPin.trim();
     if (customPin) {
       const nextEnv = sealVaultBlockWithPin(cleanPayload, recipients, customPin, {
@@ -501,8 +443,9 @@ export function MarkdownVaultBlock({
         hint: envelope.hint,
         mode: nextMode,
       });
+      registerPinLease(customPin);
       onUpdate("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
-      handleHide();
+      setEditing(false);
       return;
     }
     const nextEnv = sealVaultBlock(cleanPayload, recipients, {
@@ -512,39 +455,32 @@ export function MarkdownVaultBlock({
     });
     onUpdate("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
     setEditing(false);
-    setPinOpened(null);
-    setVerifiedPin("");
   }
 
-  const expanded = Boolean(editing || (revealed && opened && isMultiField));
+  const expanded = Boolean(editing || (opened && isMultiField));
 
   return (
     <div ref={wrapRef} className={`xy-vault${expanded ? " is-expanded" : ""}`} data-testid="markdown-vault-block">
       <div className="xy-vault-bar">
         <div className="xy-vault-bar-left">
           <span className="xy-vault-label">🔑 {opened?.title || envelope.title || "加密内容"}：</span>
-          {revealed && opened && singleInlineValue && !editing ? (
-            <button
-              type="button"
-              className="xy-ivault-open"
-              onClick={handleHide}
-              title="点击重新隐藏为密文"
-            >
+          {opened && singleInlineValue && !editing ? (
+            <span className="xy-ivault-open" title="临时授权已生效（5 分钟自动恢复为密文）">
               {singleInlineValue}
-            </button>
-          ) : (
+            </span>
+          ) : !opened ? (
             <button
               type="button"
               className="xy-ivault-btn"
               onClick={handleDotsClick}
-              title={hasPinLock ? "已过 SM2 · 点击输入此条独立口令" : envelope.requiresPin ? "双层加密 · 先解锁 SM2 私钥" : "点击解锁 SM2 私钥查看"}
+              title={resolution.state === "locked-pin" ? "已过 SM2 · 点击输入此条独立口令" : envelope.requiresPin ? "双层加密 · 先解锁 SM2 私钥" : "点击解锁 SM2 私钥查看"}
             >
               ••••••••••••
             </button>
-          )}
+          ) : null}
         </div>
 
-        {revealed && opened && (
+        {opened && (
           <div className="xy-vault-actions">
             {singleInlineValue && (
               <button type="button" className="xy-vault-btn" onClick={() => copy("inline", singleInlineValue)}>
@@ -559,18 +495,6 @@ export function MarkdownVaultBlock({
             {onUnwrap && (
               <button type="button" className="xy-vault-btn" onClick={() => onUnwrap(vaultSecretToMarkdown(opened))}>
                 变回明文
-              </button>
-            )}
-            <button type="button" className="xy-vault-btn" onClick={handleHide}>
-              隐藏
-            </button>
-            {keySession && (
-              <button
-                type="button"
-                className="xy-vault-btn"
-                onClick={() => { setUnlockedKeySession(null); handleHide(); }}
-              >
-                🔒 锁主私钥
               </button>
             )}
           </div>
@@ -593,7 +517,7 @@ export function MarkdownVaultBlock({
             </button>
           </form>
           <span className="xy-ivault-pop-hint">
-            {envelope.requiresPin ? "第 1/2 步：必须先解锁 SM2 主私钥" : "回车解锁 SM2 主私钥"}
+            {envelope.requiresPin ? "第 1/2 步：解锁 SM2 主私钥（授权 5 分钟）" : "验证后原地显示原文（授权 5 分钟，跨文章生效）"}
           </span>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
         </span>
@@ -612,12 +536,12 @@ export function MarkdownVaultBlock({
             />
             <button type="submit" className="xy-ivault-pop-go">确认</button>
           </form>
-          <span className="xy-ivault-pop-hint">第 2/2 步：已过 SM2，请输入此条独立口令</span>
+          <span className="xy-ivault-pop-hint">第 2/2 步：验证后原地显示原文（该口令授权 5 分钟）</span>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
         </span>
       )}
 
-      {editing && editDraft && (
+      {editing && editDraft && opened && (
         <form className="xy-vault-form is-stacked" onSubmit={handleSaveEdit}>
           <div className="xy-vault-form-row">
             <input
@@ -667,7 +591,7 @@ export function MarkdownVaultBlock({
         </form>
       )}
 
-      {revealed && opened && !editing && isMultiField && (
+      {opened && !editing && isMultiField && (
         <div className="xy-vault-open-body">
           <div className="xy-vault-rows">
             {opened.username && (

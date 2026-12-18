@@ -2,6 +2,12 @@ import "vditor/dist/index.css";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import type Vditor from "vditor";
 import { mermaidAppearance } from "@/features/markdown/mermaid-theme";
+import {
+  parseInlineVaultToken,
+  parseVaultBlock,
+  subscribeKeySession,
+  tryOpenVaultEnvelopeWithLeases,
+} from "@/features/crypto/vault";
 import { request } from "../studio-kit";
 import { EDITOR_BLOCKS } from "./blocks-catalog";
 
@@ -296,6 +302,16 @@ export default function VditorSurface({
           });
           node.appendChild(dotsBtn);
         }
+        const parsedInline = parseInlineVaultToken(rawCode);
+        const inlineRes = parsedInline ? tryOpenVaultEnvelopeWithLeases(parsedInline) : { state: "locked-sm2" as const };
+        if (inlineRes.state === "unlocked") {
+          const val = inlineRes.secret.notes?.trim() || inlineRes.secret.password || inlineRes.secret.username || inlineRes.secret.title || "";
+          if (dotsBtn.getAttribute("data-display") !== val) dotsBtn.setAttribute("data-display", val);
+          if (dotsBtn.getAttribute("data-unlocked") !== "1") dotsBtn.setAttribute("data-unlocked", "1");
+        } else {
+          if (dotsBtn.getAttribute("data-display") !== "••••••••••••") dotsBtn.setAttribute("data-display", "••••••••••••");
+          if (dotsBtn.getAttribute("data-unlocked") !== "0") dotsBtn.setAttribute("data-unlocked", "0");
+        }
         if (dotsBtn.getAttribute("data-raw") !== markdownToken) {
           dotsBtn.setAttribute("data-raw", markdownToken);
         }
@@ -352,6 +368,19 @@ export default function VditorSurface({
         const titleEl = pill.querySelector<HTMLElement>(".wr-ir-vault-title");
         const nextLabel = `🔑 ${cardTitle}：`;
         if (titleEl && titleEl.textContent !== nextLabel) titleEl.textContent = nextLabel;
+        const btnEl = pill.querySelector<HTMLElement>(".wr-ir-ivault");
+        if (btnEl) {
+          const parsedBlock = parseVaultBlock(rawText);
+          const blockRes = parsedBlock ? tryOpenVaultEnvelopeWithLeases(parsedBlock) : { state: "locked-sm2" as const };
+          if (blockRes.state === "unlocked") {
+            const val = blockRes.secret.password || blockRes.secret.notes?.trim() || blockRes.secret.username || blockRes.secret.title || "";
+            if (btnEl.getAttribute("data-display") !== val) btnEl.setAttribute("data-display", val);
+            if (btnEl.getAttribute("data-unlocked") !== "1") btnEl.setAttribute("data-unlocked", "1");
+          } else {
+            if (btnEl.getAttribute("data-display") !== "••••••••••••") btnEl.setAttribute("data-display", "••••••••••••");
+            if (btnEl.getAttribute("data-unlocked") !== "0") btnEl.setAttribute("data-unlocked", "0");
+          }
+        }
         if (pill.getAttribute("data-raw") !== rawText) pill.setAttribute("data-raw", rawText);
       });
     };
@@ -366,6 +395,7 @@ export default function VditorSurface({
 
     const domObserver = new MutationObserver(scheduleVaultSync);
     domObserver.observe(host, { childList: true, subtree: true });
+    const unsubLeases = subscribeKeySession(scheduleVaultSync);
 
     const slashItems = EDITOR_BLOCKS.map(item => {
       const title = lang === "zh" ? item.zhTitle : item.enTitle;
@@ -498,6 +528,7 @@ export default function VditorSurface({
     return () => {
       disposed = true;
       if (vaultRaf) window.cancelAnimationFrame(vaultRaf);
+      unsubLeases();
       domObserver.disconnect();
       themeObserver.disconnect();
       document.removeEventListener("load", configureVditorMermaid, true);

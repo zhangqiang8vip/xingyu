@@ -9,6 +9,8 @@ import {
   sealInlineVaultToken, parseInlineVaultToken,
   sealVaultBlockWithPin, sealInlineVaultTokenWithPin,
   isPinLockedPayload, unlockPinLockedPayload,
+  registerSm2Lease, registerPinLease, tryOpenVaultEnvelopeWithLeases,
+  setUnlockedKeySession,
   sealE2eeDocument, openE2eeDocument, parseE2eeDocument,
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
@@ -220,4 +222,44 @@ test("Legacy secret scanner identifies DSN, tokens, passwords and converts into 
 
   // Standalone passphrase-only envelope (recipients: []) MUST be rejected
   assert.equal(parseVaultBlock(JSON.stringify({ ...parsedPin, recipients: [] })), null);
+});
+
+test("Per-key independent 5-min leases auto-unlock matching blocks and expire independently", async () => {
+  setUnlockedKeySession(null);
+  const kp1 = sm2GenerateKeyPair();
+  const kp2 = sm2GenerateKeyPair();
+  const rec1 = [{ kid: "k1", publicKey: kp1.publicHex, fingerprint: sm2Fingerprint(kp1.publicHex) }];
+  const rec2 = [{ kid: "k2", publicKey: kp2.publicHex, fingerprint: sm2Fingerprint(kp2.publicHex) }];
+
+  const docA1 = parseInlineVaultToken(sealInlineVaultToken("alpha-1", rec1, "A1").markdown);
+  const docA2 = parseInlineVaultToken(sealInlineVaultToken("alpha-2", rec1, "A2").markdown);
+  const docB1 = parseInlineVaultToken(sealInlineVaultToken("beta-1", rec2, "B1").markdown);
+  const pinAEnv = sealVaultBlockWithPin({ title: "PA", notes: "pin-alpha" }, rec1, "PinA#1234", { iterations: 200 });
+  const pinBEnv = sealVaultBlockWithPin({ title: "PB", notes: "pin-beta" }, rec1, "PinB#5678", { iterations: 200 });
+
+  // Unlock ONLY kp1 for 600ms -> docA1 & docA2 auto-unlock; docB1 stays locked-sm2; pinA/B stay locked-pin
+  registerSm2Lease({ kid: "k1", label: "K1", publicHex: kp1.publicHex, privateHex: kp1.privateHex, fingerprint: sm2Fingerprint(kp1.publicHex) }, 600);
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docA1).state, "unlocked");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docA2).state, "unlocked");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docB1).state, "locked-sm2");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(pinAEnv).state, "locked-pin");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(pinBEnv).state, "locked-pin");
+
+  // Unlock PinA for 300ms & kp2 for 2000ms -> each key expires independently
+  registerPinLease("PinA#1234", 300);
+  registerSm2Lease({ kid: "k2", label: "K2", publicHex: kp2.publicHex, privateHex: kp2.privateHex, fingerprint: sm2Fingerprint(kp2.publicHex) }, 2000);
+  assert.equal(tryOpenVaultEnvelopeWithLeases(pinAEnv).state, "unlocked");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(pinBEnv).state, "locked-pin");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docB1).state, "unlocked");
+
+  // After 750ms: PinA and kp1 MUST have expired, while kp2 (2000ms) MUST STILL be unlocked!
+  await new Promise(r => setTimeout(r, 750));
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docA1).state, "locked-sm2");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(pinAEnv).state, "locked-sm2");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docB1).state, "unlocked");
+
+  // After another 1400ms: kp2 expires too
+  await new Promise(r => setTimeout(r, 1400));
+  assert.equal(tryOpenVaultEnvelopeWithLeases(docB1).state, "locked-sm2");
+  setUnlockedKeySession(null);
 });

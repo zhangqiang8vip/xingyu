@@ -9,7 +9,7 @@ import { randomBytes, sm4DecryptAuthenticated, sm4EncryptAuthenticated } from ".
 
 export const E2EE_SUITE = "SM2-SM4-CTR-SM3" as const;
 const LOCAL_PBKDF2_ITERS = 120_000;
-const IDLE_LOCK_MS = 15 * 60_000;
+export const KEY_LEASE_TTL_MS = 5 * 60_000;
 const DB_NAME = "xingyu-e2ee-keyring";
 const DB_VERSION = 1;
 const STORE_NAME = "keys";
@@ -719,55 +719,217 @@ export async function clearLocalWrappedKeyRing(): Promise<void> {
   } catch { /* ignore */ }
 }
 
-// Ephemeral in-memory keyring session across all mounted UI components (never persisted plaintext)
-// Automatically locks after 15 minutes of user inactivity to guard unattended screens.
-let activeKeySession: UnlockedKeyIdentity | null = null;
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
-let idleListenersAttached = false;
+// Ephemeral browser-level per-key authorization store (never persisted to disk/storage).
+// Every SM2 private key and every inner per-secret PIN gets its own independent 5-minute TTL
+// measured from the moment it was successfully verified. On expiry, listeners fire immediately
+// so every mounted article restores ciphertext in-place without requiring page refresh.
+type Sm2LeaseEntry = {
+  identity: UnlockedKeyIdentity;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+type PinLeaseEntry = {
+  passphrase: string;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const sm2Leases = new Map<string, Sm2LeaseEntry>();
+const pinLeases = new Map<string, PinLeaseEntry>();
 const sessionListeners = new Set<() => void>();
+let activeKeyFingerprint: string | null = null;
+let leaseVersion = 0;
+let wakeListenersAttached = false;
 
-function clearIdleTimer(): void {
-  if (idleTimer !== null) {
-    clearTimeout(idleTimer);
-    idleTimer = null;
-  }
+function notifyLeaseListeners(): void {
+  leaseVersion += 1;
+  for (const fn of sessionListeners) fn();
 }
 
-function resetIdleTimer(): void {
-  clearIdleTimer();
-  if (!activeKeySession || typeof window === "undefined") return;
-  idleTimer = setTimeout(() => {
-    idleTimer = null;
-    if (activeKeySession) {
-      setUnlockedKeySession(null);
+function pinLeaseKey(passphrase: string): string {
+  return bytesToHex(sm3(utf8ToBytes("XINGYU-PIN-LEASE-v1:" + passphrase)));
+}
+
+function attachWakeListeners(): void {
+  if (wakeListenersAttached || typeof window === "undefined") return;
+  wakeListenersAttached = true;
+  const check = () => purgeExpiredLeases();
+  window.addEventListener("focus", check, { passive: true });
+  document.addEventListener("visibilitychange", check, { passive: true });
+}
+
+export function purgeExpiredLeases(): boolean {
+  const now = Date.now();
+  let changed = false;
+  for (const [fp, entry] of sm2Leases) {
+    if (now >= entry.expiresAt) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      sm2Leases.delete(fp);
+      changed = true;
     }
-  }, IDLE_LOCK_MS);
+  }
+  for (const [k, entry] of pinLeases) {
+    if (now >= entry.expiresAt) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      pinLeases.delete(k);
+      changed = true;
+    }
+  }
+  if (activeKeyFingerprint && !sm2Leases.has(activeKeyFingerprint)) {
+    const nextFirst = sm2Leases.keys().next().value;
+    activeKeyFingerprint = nextFirst ?? null;
+  }
+  if (changed) notifyLeaseListeners();
+  return changed;
 }
 
-function attachIdleListeners(): void {
-  if (idleListenersAttached || typeof window === "undefined") return;
-  idleListenersAttached = true;
-  const onActivity = () => {
-    if (activeKeySession) resetIdleTimer();
-  };
-  window.addEventListener("pointerdown", onActivity, { passive: true });
-  window.addEventListener("keydown", onActivity, { passive: true });
-  window.addEventListener("touchstart", onActivity, { passive: true });
+export function getLeaseVersion(): number {
+  return leaseVersion;
+}
+
+export function registerSm2Lease(identity: UnlockedKeyIdentity, ttlMs = KEY_LEASE_TTL_MS): number {
+  attachWakeListeners();
+  const fp = identity.fingerprint || sm2Fingerprint(identity.publicHex);
+  const existing = sm2Leases.get(fp);
+  if (existing?.timer !== null && existing?.timer !== undefined) {
+    clearTimeout(existing.timer);
+  }
+  const expiresAt = Date.now() + ttlMs;
+  const timer = setTimeout(() => {
+    const cur = sm2Leases.get(fp);
+    if (cur && cur.expiresAt <= Date.now()) {
+      sm2Leases.delete(fp);
+      if (activeKeyFingerprint === fp) {
+        activeKeyFingerprint = sm2Leases.keys().next().value ?? null;
+      }
+      notifyLeaseListeners();
+    }
+  }, ttlMs);
+  if (typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") {
+    timer.unref();
+  }
+  sm2Leases.set(fp, { identity, expiresAt, timer });
+  activeKeyFingerprint = fp;
+  notifyLeaseListeners();
+  return expiresAt;
+}
+
+export function registerPinLease(passphrase: string, ttlMs = KEY_LEASE_TTL_MS): number {
+  attachWakeListeners();
+  const key = pinLeaseKey(passphrase);
+  const existing = pinLeases.get(key);
+  if (existing?.timer !== null && existing?.timer !== undefined) {
+    clearTimeout(existing.timer);
+  }
+  const expiresAt = Date.now() + ttlMs;
+  const timer = setTimeout(() => {
+    const cur = pinLeases.get(key);
+    if (cur && cur.expiresAt <= Date.now()) {
+      pinLeases.delete(key);
+      notifyLeaseListeners();
+    }
+  }, ttlMs);
+  if (typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") {
+    timer.unref();
+  }
+  pinLeases.set(key, { passphrase, expiresAt, timer });
+  notifyLeaseListeners();
+  return expiresAt;
+}
+
+export function getActiveSm2Leases(): UnlockedKeyIdentity[] {
+  const now = Date.now();
+  const list: UnlockedKeyIdentity[] = [];
+  for (const [fp, entry] of sm2Leases) {
+    if (now < entry.expiresAt) {
+      list.push(entry.identity);
+    } else {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      sm2Leases.delete(fp);
+    }
+  }
+  if (activeKeyFingerprint && !sm2Leases.has(activeKeyFingerprint)) {
+    activeKeyFingerprint = sm2Leases.keys().next().value ?? null;
+  }
+  return list;
+}
+
+export function getActivePinLeases(): string[] {
+  const now = Date.now();
+  const list: string[] = [];
+  for (const [k, entry] of pinLeases) {
+    if (now < entry.expiresAt) {
+      list.push(entry.passphrase);
+    } else {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      pinLeases.delete(k);
+    }
+  }
+  return list;
+}
+
+export type VaultLeaseResolution =
+  | { state: "locked-sm2" }
+  | { state: "locked-pin"; outer: VaultSecretPayload; identity: UnlockedKeyIdentity }
+  | { state: "unlocked"; secret: VaultSecretPayload; outer: VaultSecretPayload; identity: UnlockedKeyIdentity; pin?: string };
+
+/**
+ * Resolves a Vault envelope strictly against active 5-minute per-key browser leases.
+ * - Mandatory SM2 outer layer is always checked first across all active SM2 leases.
+ * - If the opened payload carries an inner `pinLock`, active PIN leases are checked independently.
+ * - Unrelated keys stay locked; expired leases immediately drop back to locked state.
+ */
+export function tryOpenVaultEnvelopeWithLeases(env: VaultBlockEnvelope): VaultLeaseResolution {
+  const activeSm2 = getActiveSm2Leases();
+  let outer: VaultSecretPayload | null = null;
+  let matchedIdentity: UnlockedKeyIdentity | null = null;
+  for (const id of activeSm2) {
+    try {
+      outer = openVaultBlock(env, id.privateHex);
+      matchedIdentity = id;
+      break;
+    } catch {
+      // try next active SM2 lease
+    }
+  }
+  if (!outer || !matchedIdentity) {
+    return { state: "locked-sm2" };
+  }
+  if (!isPinLockedPayload(outer)) {
+    return { state: "unlocked", secret: outer, outer, identity: matchedIdentity };
+  }
+  for (const pin of getActivePinLeases()) {
+    try {
+      const secret = unlockPinLockedPayload(outer, pin);
+      return { state: "unlocked", secret, outer, identity: matchedIdentity, pin };
+    } catch {
+      // try next active PIN lease
+    }
+  }
+  return { state: "locked-pin", outer, identity: matchedIdentity };
 }
 
 export function getUnlockedKeySession(): UnlockedKeyIdentity | null {
-  return activeKeySession;
+  getActiveSm2Leases();
+  if (!activeKeyFingerprint) return null;
+  return sm2Leases.get(activeKeyFingerprint)?.identity ?? null;
 }
 
 export function setUnlockedKeySession(next: UnlockedKeyIdentity | null): void {
-  activeKeySession = next;
   if (next) {
-    attachIdleListeners();
-    resetIdleTimer();
-  } else {
-    clearIdleTimer();
+    registerSm2Lease(next, KEY_LEASE_TTL_MS);
+    return;
   }
-  for (const fn of sessionListeners) fn();
+  for (const entry of sm2Leases.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  for (const entry of pinLeases.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  sm2Leases.clear();
+  pinLeases.clear();
+  activeKeyFingerprint = null;
+  notifyLeaseListeners();
 }
 
 export function subscribeKeySession(listener: () => void): () => void {
