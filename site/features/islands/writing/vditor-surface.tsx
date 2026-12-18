@@ -8,6 +8,7 @@ import { EDITOR_BLOCKS } from "./blocks-catalog";
 export type VditorSurfaceHandle = {
   insertBlock: (snippet: string) => void;
   setMarkdown: (next: string) => void;
+  getSelection: () => string;
   focus: () => void;
   scrollToHeading: (headingText: string, orderIndex: number) => void;
 };
@@ -110,6 +111,12 @@ export default function VditorSurface({
       if (editorRef.current && readyRef.current) {
         editorRef.current.setValue(next);
       }
+    },
+    getSelection() {
+      if (editorRef.current && readyRef.current) {
+        return editorRef.current.getSelection() ?? "";
+      }
+      return "";
     },
     focus() {
       if (editorRef.current && readyRef.current) {

@@ -7,6 +7,7 @@ import {
   openVaultBlock,
   setUnlockedKeySession,
   subscribeKeySession,
+  vaultSecretToMarkdown,
   type VaultBlockEnvelope,
   type VaultSecretPayload,
 } from "@/features/crypto/vault";
@@ -14,7 +15,13 @@ import "./vault.css";
 
 const subscribeNoop = subscribeKeySession;
 
-export default function MarkdownVaultBlock({ envelope }: { envelope: VaultBlockEnvelope }) {
+export default function MarkdownVaultBlock({
+  envelope,
+  onUnwrap,
+}: {
+  envelope: VaultBlockEnvelope;
+  onUnwrap?: (plaintextMarkdown: string) => void;
+}) {
   const keySession = useSyncExternalStore(subscribeNoop, getUnlockedKeySession, () => null);
   const [passphrase, setPassphrase] = useState("");
   const [rawPrivInput, setRawPrivInput] = useState("");
@@ -113,6 +120,20 @@ export default function MarkdownVaultBlock({ envelope }: { envelope: VaultBlockE
               >
                 收起上锁
               </button>
+              {onUnwrap && (
+                <button
+                  type="button"
+                  className="xy-vault-btn"
+                  title="将此密码卡解密并还原为普通 Markdown 明文段落"
+                  onClick={() => {
+                    if (window.confirm(`确定将「${opened!.title}」拆回普通明文段落吗？拆回后将不再受该密码卡保护。`)) {
+                      onUnwrap(vaultSecretToMarkdown(opened!));
+                    }
+                  }}
+                >
+                  拆回明文
+                </button>
+              )}
               <button
                 type="button"
                 className="xy-vault-btn is-subtle"

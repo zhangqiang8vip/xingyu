@@ -24,7 +24,7 @@ import { Modal, Pending, useRead, useTask } from "./common";
 import type { Draft, Space } from "./demo";
 import { PublishDialog } from "./publish";
 import { HistoryDialog, ReviewDialog } from "./review";
-import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog } from "./vault-dialog";
+import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog, CipherPreviewPanel, ModeSwitchDialog, type CipherSnapshot } from "./vault-dialog";
 import type { VditorSurfaceHandle } from "./vditor-surface";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -282,6 +282,10 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [tagList, setTagList] = useState<string[]>(() => initialState.baseline.tags);
   const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [selectionToSeal, setSelectionToSeal] = useState<string | null>(null);
+  const [cipherPreview, setCipherPreview] = useState<CipherSnapshot | null>(null);
+  const [modeSwitchTarget, setModeSwitchTarget] = useState<"private" | "public" | null>(null);
+  const [autoPurgeOnSave, setAutoPurgeOnSave] = useState(false);
   const [unlockModalMode, setUnlockModalMode] = useState<"enable-e2ee" | "save-e2ee" | null>(null);
   const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id ?? ""));
   const [mode, setMode] = useState<"write" | "split" | "preview">("write");
@@ -513,12 +517,20 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         });
         if (!demo) {
           const syncedCount = await syncBlindedSearchIndex(next.id, payload, activeKey, recipients).catch(() => -1);
+          const purgeNote = autoPurgeOnSave
+            ? await api.purgePlaintext(next.id).then(n => ` · 已清理 ${n} 条历史明文`).catch(() => "")
+            : "";
+          setAutoPurgeOnSave(false);
           if (syncedCount >= 0) {
-            setNotice(t(`🔐 密文与 ${syncedCount} 个盲化检索向量分片已同步`, `🔐 Encrypted & synced ${syncedCount} blinded search chunks`));
+            setNotice(t(`🔐 密文与 ${syncedCount} 个盲化检索向量分片已同步${purgeNote}`, `🔐 Encrypted & synced ${syncedCount} blinded search chunks`));
           } else {
-            setNotice(t("🔐 密文已保存（盲化向量索引同步稍后重试）", "🔐 Saved ciphertext (blind search sync skipped)"));
+            setNotice(t(`🔐 密文已保存（盲化向量索引同步稍后重试）${purgeNote}`, "🔐 Saved ciphertext (blind search sync skipped)"));
           }
+        } else if (autoPurgeOnSave) {
+          await api.purgePlaintext(next.id).catch(() => 0);
+          setAutoPurgeOnSave(false);
         }
+        setCipherPreview(null);
         return;
       }
 
@@ -546,6 +558,92 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     performSaveWithKey(getUnlockedKeySession(), after);
   }
 
+  function buildCipherSnapshot(): CipherSnapshot {
+    let vaultCount = 0;
+    const strippedLines = text
+      .replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
+        vaultCount++;
+        try {
+          const p = JSON.parse(body.trim()) as { title?: string };
+          return `\n__VAULT_CARD__:${p.title || "加密凭据"}\n`;
+        } catch {
+          return "\n__VAULT_CARD__:加密凭据\n";
+        }
+      })
+      .split(/\r?\n/);
+
+    const redactedLines: string[] = [];
+    for (const raw of strippedLines) {
+      const s = raw.trim();
+      if (!s) continue;
+      if (s.startsWith("__VAULT_CARD__:")) {
+        redactedLines.push(`🔐 [国密密码组件 · ${s.slice("__VAULT_CARD__:".length)}]（对外始终锁定）`);
+      } else {
+        const prefix = /^(#{1,3})\s+/.exec(s);
+        const barLen = Math.min(36, Math.max(8, Math.ceil(s.length * 0.6)));
+        redactedLines.push((prefix ? `${prefix[1]} ` : "") + "█".repeat(barLen) + ` (${s.length} chars)`);
+      }
+      if (redactedLines.length >= 28) {
+        redactedLines.push("…");
+        break;
+      }
+    }
+
+    const activeKs = getUnlockedKeySession();
+    let computedMask = maskTitle.trim() || (isE2EE ? `🔒 私密文档 · ${(activeKs?.fingerprint || "e2ee").slice(0, 8)}` : title.trim() || t("未命名文档", "Untitled"));
+    let envelopeJson: string | undefined;
+    if (isE2EE && activeKs) {
+      const env = sealE2eeDocument(
+        { title: title.trim() || "未命名", summary: summary.trim(), tags: tagList, content_markdown: text },
+        loadKnownRecipients(activeKs),
+        maskTitle.trim() || undefined,
+      );
+      computedMask = env.mask_title;
+      envelopeJson = JSON.stringify(env, null, 2);
+    }
+    return {
+      isE2EE,
+      maskTitle: computedMask,
+      vaultCount,
+      envelopeJson,
+      redactedLines,
+    };
+  }
+
+  function toggleCipherPreview() {
+    if (!sealedUnlocked) return;
+    setCipherPreview(prev => (prev ? null : buildCipherSnapshot()));
+  }
+
+  function handleEncryptSelection() {
+    if (!sealedUnlocked) return;
+    const editorSel = surfaceRef.current?.getSelection() ?? "";
+    const domSel = typeof window !== "undefined" ? (window.getSelection()?.toString() ?? "") : "";
+    const picked = (editorSel || domSel).trim();
+    setSelectionToSeal(picked || null);
+    setVaultModalOpen(true);
+  }
+
+  function handleUnwrapVaultBlock(rawSource: string, plaintextMarkdown: string) {
+    if (!sealedUnlocked) return;
+    const targetTrimmed = rawSource.trim();
+    let replaced = false;
+    const nextText = text.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (full, inner: string) => {
+      if (!replaced && inner.trim() === targetTrimmed) {
+        replaced = true;
+        return plaintextMarkdown;
+      }
+      return full;
+    });
+    if (!replaced) {
+      setNotice(t("未能定位该密码卡源码范围，请尝试源码分屏模式手动编辑。", "Could not locate vault block span."));
+      return;
+    }
+    setText(nextText);
+    surfaceRef.current?.setMarkdown(nextText);
+    setNotice(t("🔓 已将密码卡原地拆回普通明文段落（保存后生效）", "🔓 Vault block unwrapped to plaintext paragraph"));
+  }
+
   function toggleE2eeMode() {
     if (!sealedUnlocked) return;
     if (!isE2EE) {
@@ -553,13 +651,20 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         setUnlockModalMode("enable-e2ee");
         return;
       }
+      if (saved) {
+        setModeSwitchTarget("private");
+        return;
+      }
       setIsE2EE(true);
+      setCipherPreview(prev => (prev ? buildCipherSnapshot() : null));
       setNotice(t("已切换为国密零知识私密模式（点击保存生效）", "Switched to SM2+SM4 private mode (save to encrypt)"));
     } else {
-      if (saved?.e2ee_enabled && !window.confirm(t("切换为公开明文模式后，下次保存将把明文写入服务器。确定继续吗？", "Switching to plaintext mode will send plaintext to server on next save. Continue?"))) {
+      if (saved?.e2ee_enabled) {
+        setModeSwitchTarget("public");
         return;
       }
       setIsE2EE(false);
+      setAutoPurgeOnSave(false);
       setNotice(t("已切换为普通可公开文档模式（点击保存生效）", "Switched to standard mode (save to apply)"));
     }
   }
@@ -621,13 +726,20 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
 
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!(event.metaKey || event.ctrlKey)) return;
+    const modalOpen = Boolean(dialog || vaultModalOpen || modeSwitchTarget || unlockModalMode);
     const lower = event.key.toLowerCase();
     if (lower === "s") {
       event.preventDefault();
-      if (!dialog && !task.busy) save();
+      if (!modalOpen && !task.busy) save();
+    } else if (event.shiftKey && lower === "p") {
+      event.preventDefault();
+      if (!modalOpen && !task.busy) toggleCipherPreview();
+    } else if (event.shiftKey && lower === "e") {
+      event.preventDefault();
+      if (!modalOpen && !task.busy && !cipherPreview) handleEncryptSelection();
     } else if (event.key === "/") {
       event.preventDefault();
-      openBlockPalette();
+      if (!modalOpen && !cipherPreview) openBlockPalette();
     }
   });
 
@@ -808,26 +920,52 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             className="wr-insert-btn"
             aria-expanded={paletteState !== null}
             aria-haspopup="dialog"
-            disabled={task.busy}
+            disabled={task.busy || Boolean(cipherPreview)}
             onClick={openBlockPalette}
           >
             <Icon name="plus" size={15} />
             <span>{t("插入内容块", "Insert block")}</span>
             <Kbd>/</Kbd>
           </button>
-          <span className="wr-slash-tip">
-            {t("正文中键入 / 随时唤起命令菜单 · 支持粘贴或拖拽上传图片", "Type / anywhere for commands · Paste or drop images")}
-          </span>
+          <button
+            type="button"
+            className="st-btn"
+            style={{ minHeight: 30, padding: "4px 10px", fontSize: 12.5 }}
+            disabled={task.busy || Boolean(cipherPreview)}
+            onMouseDown={e => e.preventDefault()}
+            onClick={handleEncryptSelection}
+            title={t("将当前选中文字原地加密为国密密码卡，或点击插入新密码卡 (Ctrl+Shift+E)", "Seal highlighted text into SM2 vault card (Ctrl+Shift+E)")}
+          >
+            🔐 {t("选区加密", "Seal selection")}
+          </button>
+          <button
+            type="button"
+            className={cipherPreview ? "st-btn st-primary" : "st-btn"}
+            style={{ minHeight: 30, padding: "4px 10px", fontSize: 12.5 }}
+            aria-pressed={Boolean(cipherPreview)}
+            disabled={task.busy}
+            onClick={toggleCipherPreview}
+            title={t("纯本地实时切换明文写作与密文/防肩窥透视视图 (Ctrl+Shift+P)", "Toggle local live ciphertext & anti-shoulder-surfing view (Ctrl+Shift+P)")}
+          >
+            🕶️ {cipherPreview ? t("返回明文写作", "Back to Plaintext") : t("密文透视", "Cipher View")}
+          </button>
         </div>
         <div className="wr-modes" role="group" aria-label={t("视图模式", "Editor view mode")}>
           {(["write", "split", "preview"] as const).map(key => (
-            <button type="button" key={key} aria-pressed={mode === key} onClick={() => setMode(key)}>
+            <button type="button" key={key} aria-pressed={!cipherPreview && mode === key} onClick={() => { setCipherPreview(null); setMode(key); }}>
               {modes[key]}
             </button>
           ))}
         </div>
       </div>
 
+      {cipherPreview ? (
+        <CipherPreviewPanel
+          snapshot={cipherPreview}
+          t={t}
+          onExit={() => setCipherPreview(null)}
+        />
+      ) : (
       <div className="wr-stage" data-mode={mode} data-outline={outlineOpen ? "open" : "closed"}>
         <div className="wr-main-col">
           <div className="wr-doc-head">
@@ -910,7 +1048,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             {mode !== "write" && (
               <article ref={previewPaneRef} className="wr-preview-pane markdown-body">
                 {preview ? (
-                  <Suspense fallback="…"><Markdown>{preview}</Markdown></Suspense>
+                  <Suspense fallback="…"><Markdown onUnwrapVaultBlock={handleUnwrapVaultBlock}>{preview}</Markdown></Suspense>
                 ) : (
                   <p className="wr-preview-empty">
                     {t("在编辑器中撰写内容或插入区块后，这里会实时呈现最终发布排版。", "Start writing or insert a block to preview the published layout.")}
@@ -953,6 +1091,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           )
         )}
       </div>
+      )}
 
       <div className="wr-between wr-foot wr-wrap">
         <div className="wr-foot-stats">
@@ -965,8 +1104,8 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         </div>
         <div className="wr-foot-hints" aria-hidden="true">
           <span><Kbd>/</Kbd> {t("斜杠块", "Slash menu")}</span>
-          <span><Kbd>Ctrl</Kbd><Kbd>/</Kbd> {t("组件面板", "Block picker")}</span>
-          <span><Kbd>Ctrl</Kbd><Kbd>B</Kbd> {t("加粗", "Bold")}</span>
+          <span><Kbd>Ctrl</Kbd><Kbd>Shift</Kbd><Kbd>P</Kbd> {t("密文透视", "Cipher view")}</span>
+          <span><Kbd>Ctrl</Kbd><Kbd>Shift</Kbd><Kbd>E</Kbd> {t("选区加密", "Seal selection")}</span>
           <span><Kbd>Ctrl</Kbd><Kbd>S</Kbd> {t("保存", "Save")}</span>
         </div>
       </div>
@@ -977,11 +1116,54 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
       <VaultSealDialog
         demo={demo}
         t={t}
+        initialNotes={selectionToSeal ?? undefined}
         onInsert={snippet => {
+          const picked = selectionToSeal;
           setVaultModalOpen(false);
+          setSelectionToSeal(null);
+          if (picked && picked.trim()) {
+            const idx = text.indexOf(picked);
+            const fallbackIdx = idx >= 0 ? idx : text.indexOf(picked.trim());
+            const matchedLen = idx >= 0 ? picked.length : picked.trim().length;
+            if (fallbackIdx >= 0) {
+              const nextText = text.slice(0, fallbackIdx) + "\n" + snippet + "\n" + text.slice(fallbackIdx + matchedLen);
+              setText(nextText);
+              surfaceRef.current?.setMarkdown(nextText);
+              setNotice(t("🔐 已将该选区原地加密为国密密码卡", "🔐 Selection sealed into SM2 vault card"));
+              return;
+            }
+          }
           insertRawSnippet(snippet);
         }}
-        onClose={() => setVaultModalOpen(false)}
+        onClose={() => {
+          setVaultModalOpen(false);
+          setSelectionToSeal(null);
+        }}
+      />
+    )}
+    {modeSwitchTarget && (
+      <ModeSwitchDialog
+        targetMode={modeSwitchTarget}
+        hasSavedDoc={Boolean(saved)}
+        hasSavedPlaintextHistory={Boolean(saved && !saved.e2ee_enabled)}
+        t={t}
+        onConfirm={purge => {
+          const target = modeSwitchTarget;
+          setModeSwitchTarget(null);
+          if (target === "private") {
+            setIsE2EE(true);
+            setAutoPurgeOnSave(purge);
+            setNotice(t(
+              purge ? "已切为私密加密模式（保存时将加密并自动销毁历史明文）" : "已切为私密加密模式（点击加密保存生效）",
+              "Switched to E2EE mode (save to apply)",
+            ));
+          } else {
+            setIsE2EE(false);
+            setAutoPurgeOnSave(false);
+            setNotice(t("已切为公开明文可编模式（点击保存生效）", "Switched to Standard mode (save to apply)"));
+          }
+        }}
+        onClose={() => setModeSwitchTarget(null)}
       />
     )}
     {unlockModalMode && (

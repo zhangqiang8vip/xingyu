@@ -199,21 +199,25 @@ export function KeyUnlockBox({
 export function VaultSealDialog({
   demo,
   t,
+  initialNotes,
+  initialTitle,
   onInsert,
   onClose,
 }: {
   demo: boolean;
   t: (zh: string, en: string) => string;
+  initialNotes?: string;
+  initialTitle?: string;
   onInsert: (markdownSnippet: string) => void;
   onClose: () => void;
 }) {
   const [session, setSession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
-  const [publicTitle, setPublicTitle] = useState("");
+  const [publicTitle, setPublicTitle] = useState(() => initialTitle ?? (initialNotes ? t("私密选区片段", "Sealed Selection") : ""));
   const [hint, setHint] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [url, setUrl] = useState("");
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(() => initialNotes ?? "");
   const [fields, setFields] = useState<VaultField[]>([]);
   const [recipients, setRecipients] = useState<RecipientPublicKey[]>(() => loadKnownRecipients(getUnlockedKeySession()));
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => {
@@ -303,7 +307,12 @@ export function VaultSealDialog({
   }
 
   return (
-    <Modal title={t("插入国密密码组件 (SM2 + SM4-CTR-SM3)", "Insert SM2 Vault Card")} t={t} busy={false} close={onClose}>
+    <Modal
+      title={initialNotes ? t("选区即时加密为国密密码卡", "Seal Selection into SM2 Vault Card") : t("插入国密密码组件 (SM2 + SM4-CTR-SM3)", "Insert SM2 Vault Card")}
+      t={t}
+      busy={false}
+      close={onClose}
+    >
       {!session && recipients.length === 0 ? (
         <KeyUnlockBox
           demo={demo}
@@ -411,11 +420,152 @@ export function VaultSealDialog({
           <div className="wr-modal-foot">
             <button type="button" className="st-btn" onClick={onClose}>{t("取消", "Cancel")}</button>
             <button type="submit" className="st-btn st-primary">
-              🔐 {t("客户端加密并插入文章", "Encrypt & Insert Vault")}
+              🔐 {initialNotes ? t("客户端加密并替换选区", "Encrypt & Replace Selection") : t("客户端加密并插入文章", "Encrypt & Insert Vault")}
             </button>
           </div>
         </form>
       )}
+    </Modal>
+  );
+}
+
+export type CipherSnapshot = {
+  isE2EE: boolean;
+  maskTitle: string;
+  vaultCount: number;
+  envelopeJson?: string;
+  redactedLines: string[];
+};
+
+export function CipherPreviewPanel({
+  snapshot,
+  t,
+  onExit,
+}: {
+  snapshot: CipherSnapshot;
+  t: (zh: string, en: string) => string;
+  onExit: () => void;
+}) {
+  const [showRawJson, setShowRawJson] = useState(snapshot.isE2EE && Boolean(snapshot.envelopeJson));
+
+  return (
+    <div style={{ padding: "22px 26px", display: "grid", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "12px 16px", borderRadius: 12, border: "1px solid rgba(17, 104, 220, 0.24)", background: "rgba(17, 104, 220, 0.05)" }}>
+        <div style={{ display: "grid", gap: 3 }}>
+          <strong style={{ fontSize: 14 }}>
+            🕶️ {t("实时密文透视 / 防肩窥护盾", "Live Ciphertext & Anti-Shoulder-Surfing Preview")}
+          </strong>
+          <span className="st-muted" style={{ fontSize: 12.5 }}>
+            {snapshot.isE2EE
+              ? t("纯本地瞬时预览：右侧展示当前若落库，数据库管理员与未持私钥者实际看到的全部内容（正文、真实标题、标签全密文）。", "Zero network calls. Shows what DB & unauthorized readers see when saved as E2EE.")
+              : t("纯本地瞬时预览：公开文章下普通段落明文已自动打码防肩窥；文内嵌入的国密密码卡对外始终保持锁定状态。", "Anti-shoulder-surfing view: body text is locally masked while embedded Vault cards show locked metadata.")}
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {snapshot.envelopeJson && (
+            <button type="button" className="st-btn" onClick={() => setShowRawJson(v => !v)}>
+              {showRawJson ? t("切换脱敏骨架视图", "Show Redacted View") : t("查看真实 SM2+SM4 密文 JSON", "Inspect Raw Cipher JSON")}
+            </button>
+          )}
+          <button type="button" className="st-btn st-primary" onClick={onExit}>
+            {t("退出透视，回到明文写作 (Ctrl+Shift+P)", "Exit Cipher Preview")}
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 12.5 }}>
+        <span className="wr-ver-pill">
+          {snapshot.isE2EE ? t("落库模式：全篇国密 E2EE", "Storage: Full E2EE") : t("落库模式：公开可编（局部加密）", "Storage: Standard + Vaults")}
+        </span>
+        <span className="wr-ver-pill">
+          {t("库内可见标题：", "Server Title: ")}<code>{snapshot.maskTitle}</code>
+        </span>
+        <span className="wr-ver-pill">
+          {t(`内嵌密码卡：${snapshot.vaultCount} 个`, `Embedded Vaults: ${snapshot.vaultCount}`)}
+        </span>
+      </div>
+
+      {showRawJson && snapshot.envelopeJson ? (
+        <pre style={{ margin: 0, padding: 16, borderRadius: 12, border: "1px solid var(--line, #e2ded6)", background: "var(--surface-soft, #f7f6f2)", fontSize: 12, lineHeight: 1.55, overflowX: "auto", maxHeight: 520, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+          {snapshot.envelopeJson}
+        </pre>
+      ) : (
+        <div style={{ padding: 18, borderRadius: 12, border: "1px solid var(--line, #e2ded6)", background: "var(--surface-soft, #faf8f4)", display: "grid", gap: 10 }}>
+          {snapshot.redactedLines.length === 0 ? (
+            <span className="st-muted">{t("（正文暂无内容）", "(Empty draft)")}</span>
+          ) : (
+            snapshot.redactedLines.map((line, i) => (
+              <div key={i} style={{ fontFamily: "var(--font-mono, monospace)", fontSize: 13, opacity: line.startsWith("🔐") ? 1 : 0.72, color: line.startsWith("🔐") ? "#1168dc" : "inherit", fontWeight: line.startsWith("🔐") ? 600 : 400 }}>
+                {line}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ModeSwitchDialog({
+  targetMode,
+  hasSavedDoc,
+  hasSavedPlaintextHistory,
+  t,
+  onConfirm,
+  onClose,
+}: {
+  targetMode: "private" | "public";
+  hasSavedDoc: boolean;
+  hasSavedPlaintextHistory: boolean;
+  t: (zh: string, en: string) => string;
+  onConfirm: (autoPurgeOnSave: boolean) => void;
+  onClose: () => void;
+}) {
+  const [autoPurge, setAutoPurge] = useState(true);
+
+  return (
+    <Modal
+      title={targetMode === "private" ? t("切换为国密私密加密 (SM2 + SM4)", "Switch to Private E2EE Mode") : t("降级为公开明文可编模式", "Switch to Standard Plaintext Mode")}
+      t={t}
+      busy={false}
+      close={onClose}
+    >
+      <div style={{ display: "grid", gap: 14 }}>
+        {targetMode === "private" ? (
+          <>
+            <p className="st-muted" style={{ margin: 0, lineHeight: 1.6 }}>
+              {t(
+                "开启后，点击保存时正文、真实标题、导语和标签全部在客户端用 SM2+SM4 加密后再上传，公开发布与服务端行级协同将自动停用。",
+                "Title, summary, tags, and body will be encrypted client-side on save. Public publishing and server row-level co-editing are disabled.",
+              )}
+            </p>
+            {hasSavedDoc && hasSavedPlaintextHistory && (
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, padding: 12, borderRadius: 10, border: "1px solid rgba(17, 104, 220, 0.25)", background: "rgba(17, 104, 220, 0.05)" }}>
+                <input type="checkbox" checked={autoPurge} onChange={e => setAutoPurge(e.target.checked)} style={{ marginTop: 3 }} />
+                <span>
+                  {t(
+                    "加密保存完成后，自动销毁数据库中此前以明文留存的历史版本快照（推荐：防止拖库通过历史记录还原明文）。",
+                    "Automatically purge old plaintext document_versions right after encrypted save succeeds (recommended).",
+                  )}
+                </span>
+              </label>
+            )}
+          </>
+        ) : (
+          <div className="wr-alert" style={{ margin: 0, lineHeight: 1.6 }}>
+            {t(
+              "安全降级提醒：切换为公开明文并点击保存后，本文真实标题与正文将以明文存回服务端数据库，并恢复支持博客公开发布、多人三路合并及默认 AI/MCP 检索。如只希望隐藏账号密码，建议保持公开模式并使用「国密密码组件」。",
+              "Security notice: saving in Standard mode stores plaintext title & body on the server and re-enables public publishing, collaborative merge, and default AI/MCP indexing.",
+            )}
+          </div>
+        )}
+        <div className="wr-modal-foot">
+          <button type="button" className="st-btn" onClick={onClose}>{t("取消", "Cancel")}</button>
+          <button type="button" className="st-btn st-primary" onClick={() => onConfirm(targetMode === "private" ? autoPurge : false)}>
+            {targetMode === "private" ? t("确认切为私密加密", "Enable Private E2EE") : t("确认切换为公开明文", "Confirm Switch to Standard")}
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

@@ -129,7 +129,15 @@ const markdownSchema = {
   },
 };
 
-const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken }: { children: string; previewToken?: string }) {
+const MarkdownRenderer = memo(function MarkdownRenderer({
+  children,
+  previewToken,
+  onUnwrapVaultBlock,
+}: {
+  children: string;
+  previewToken?: string;
+  onUnwrapVaultBlock?: (rawSource: string, plaintextMarkdown: string) => void;
+}) {
   const hasMath = /(^|[^\\])\$\$[\s\S]+?\$\$|(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$/m.test(children);
   const hasDocument = /^```xingyu-document\s*$/m.test(children);
   const baseRemarkPlugins = [remarkGfm, remarkDirective, remarkXingyuDirectives];
@@ -176,7 +184,10 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
           if (vaultEnv) {
             return (
               <Suspense fallback={<div className="st-muted">🔐 {vaultEnv.title}</div>}>
-                <MarkdownVaultBlock envelope={vaultEnv} />
+                <MarkdownVaultBlock
+                  envelope={vaultEnv}
+                  onUnwrap={onUnwrapVaultBlock ? plain => onUnwrapVaultBlock(source, plain) : undefined}
+                />
               </Suspense>
             );
           }

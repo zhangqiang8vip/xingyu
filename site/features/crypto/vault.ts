@@ -258,6 +258,23 @@ export function openVaultBlock(env: VaultBlockEnvelope, privateHex: string): Vau
   return JSON.parse(bytesToUtf8(plain)) as VaultSecretPayload;
 }
 
+/** 将解开的国密密码卡还原为标准可读 Markdown 段落，用于编辑器原地明密互转。 */
+export function vaultSecretToMarkdown(secret: VaultSecretPayload): string {
+  const lines: string[] = [];
+  if (secret.title?.trim()) lines.push(`### ${secret.title.trim()}`);
+  if (secret.username) lines.push(`- 账号：\`${secret.username}\``);
+  if (secret.password) lines.push(`- 密钥：\`${secret.password}\``);
+  if (secret.url) lines.push(`- 地址：${secret.url}`);
+  for (const f of secret.fields ?? []) {
+    if (f.label || f.value) lines.push(`- ${f.label || "字段"}：\`${f.value}\``);
+  }
+  if (secret.notes?.trim()) {
+    if (lines.length > 0) lines.push("");
+    lines.push(secret.notes.trim());
+  }
+  return lines.join("\n").trim() || secret.title || "";
+}
+
 // ============================================================
 // 2. Full Encrypted Document (`xingyu-doc-e2ee/v1`)
 // ============================================================

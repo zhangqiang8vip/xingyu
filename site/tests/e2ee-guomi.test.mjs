@@ -5,7 +5,7 @@ import { sm4EncryptAuthenticated, sm4DecryptAuthenticated, randomBytes } from ".
 import { sm2GenerateKeyPair, sm2Encrypt, sm2Decrypt, sm2ValidatePublic, sm2Fingerprint } from "../features/crypto/sm2.ts";
 import { deriveSearchSeedHex, buildBlindSearchTokens, transformOrthogonalVector } from "../features/crypto/blind_index.ts";
 import {
-  sealVaultBlock, openVaultBlock, parseVaultBlock,
+  sealVaultBlock, openVaultBlock, parseVaultBlock, vaultSecretToMarkdown,
   sealE2eeDocument, openE2eeDocument, parseE2eeDocument,
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
@@ -118,4 +118,18 @@ test("Vault block, full document E2EE, passphrase keyring, and key rotation lock
   assert.throws(() => openE2eeDocument(rotatedDocEnv, oldPair.privateHex));
   const reopenedNew = openE2eeDocument(rotatedDocEnv, newPair.privateHex);
   assert.equal(reopenedNew.title, "绝密架构备忘");
+
+  const plainMd = vaultSecretToMarkdown({
+    title: "选区密码卡",
+    username: "ops-admin",
+    password: "P@ssw0rd#2026",
+    url: "https://internal.example",
+    fields: [{ label: "TOTP", value: "123456", secret: true }],
+    notes: "仅限内网环境使用",
+  });
+  assert.match(plainMd, /^### 选区密码卡/);
+  assert.match(plainMd, /ops-admin/);
+  assert.match(plainMd, /P@ssw0rd#2026/);
+  assert.match(plainMd, /TOTP：`123456`/);
+  assert.match(plainMd, /仅限内网环境使用/);
 });
