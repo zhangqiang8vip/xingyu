@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { request, type StudioProps } from "../studio-kit";
 
 export type Translate = StudioProps["locale"]["t"];
@@ -395,6 +395,7 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
 }
 
 /** 前台可见时定时刷新并接入 SSE 实时事件流；切换房间或离开后丢弃旧读请求。 */
+const EMPTY_ROOMS: string[] = [];
 export function useRoom(room: string) {
   const [data, setData] = useState<Snapshot | undefined>(() => ROOM_SNAPSHOT_CACHE.get(room));
   const [failure, setFailure] = useState<{ room: string; reason: string }>();
@@ -494,13 +495,16 @@ export function useRoom(room: string) {
     };
   }, [room, tick]);
 
-  return {
+  // 切换房间或手动刷新时才重建 effect；必须保持引用稳定，否则 LiveRooms 的 onData effect 会陷入无限重渲染。
+  const refresh = useCallback(() => setTick(n => n + 1), []);
+  const snapshot = useMemo(() => ({
     data: data?.room === room ? data : undefined,
-    rooms: data?.rooms ?? [],
+    rooms: data?.rooms ?? EMPTY_ROOMS,
     failure: failure?.room === room ? failure.reason : "",
     live,
-    refresh: () => setTick(n => n + 1),
-  };
+    refresh,
+  }), [data, room, failure, live, refresh]);
+  return snapshot;
 }
 
 export type Post = {

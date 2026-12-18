@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildAgentFleet } from "../features/islands/rooms/protocol.ts";
 
@@ -159,4 +160,11 @@ test("real-time agent_states busy, degraded, and live_streams override fallback"
   assert.equal(byName.get("gemini")?.state, "working");
   assert.equal(byName.get("grok")?.state, "degraded");
   assert.equal(byName.get("grok")?.degradedReason, "not signed in");
+});
+
+test("useRoom snapshot keeps stable identity so LiveRooms onData effect cannot loop", () => {
+  const src = readFileSync(new URL("../features/islands/rooms/api.ts", import.meta.url), "utf8");
+  assert.match(src, /const refresh = useCallback\(\(\) => setTick\(n => n \+ 1\), \[\]\)/);
+  assert.match(src, /const snapshot = useMemo\(\(\) => \(\{[\s\S]*?\}\),\s*\[data, room, failure, live, refresh\]\)/);
+  assert.doesNotMatch(src, /refresh:\s*\(\)\s*=>\s*setTick/);
 });
