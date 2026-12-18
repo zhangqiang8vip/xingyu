@@ -240,8 +240,8 @@ export async function rekeyLocalPassphrase(
   if (!session) {
     throw new Error("请先解锁当前 SM2 私钥后再修改保护口令");
   }
-  if (!newPassphrase || newPassphrase.trim().length < 6) {
-    throw new Error("新保护口令至少需要 6 个字符");
+  if (!newPassphrase || newPassphrase.trim().length < 8) {
+    throw new Error("新保护口令至少需要 8 个字符（建议使用 12 位以上混合口令）");
   }
   const wrapped = wrapPrivateKeyWithPassphrase(session.privateHex, newPassphrase.trim(), {
     kid: session.kid,

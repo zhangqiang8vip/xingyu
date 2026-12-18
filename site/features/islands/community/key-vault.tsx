@@ -131,7 +131,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
   function handleGenerate(e: FormEvent) {
     e.preventDefault();
-    if (genPassphrase.trim().length < 6) return;
+    if (genPassphrase.trim().length < 8) return;
     action.run(async () => {
       await createAndSaveKeyPair(genPassphrase, genLabel.trim() || t("主私钥", "Primary Key"), genSyncCloud, demo);
       setGenPassphrase("");
@@ -151,7 +151,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
   function handleRekeyPassphrase(e: FormEvent) {
     e.preventDefault();
-    if (rekeyPass.trim().length < 6) return;
+    if (rekeyPass.trim().length < 8) return;
     action.run(async () => {
       await rekeyLocalPassphrase(rekeyPass, rekeySyncCloud, demo);
       setRekeyPass("");
@@ -234,7 +234,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
   function handleRotate(e: FormEvent) {
     e.preventDefault();
-    if (!session || rotPass.trim().length < 6) return;
+    if (!session || rotPass.trim().length < 8) return;
     action.run(async () => {
       if (demo) {
         await createAndSaveKeyPair(rotPass, rotLabel.trim() || session.label, rotSyncCloud, true);
@@ -355,19 +355,19 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
                     </div>
                     <div className="kv-field-row">
                       <label className="kv-field">
-                        <span>{t("新保护口令（≥ 6 位）", "New passphrase")}</span>
+                        <span>{t("新保护口令（≥ 8 位）", "New passphrase (min 8)")}</span>
                         <input
                           className="st-field"
                           type="password"
-                          minLength={6}
+                          minLength={8}
                           required
                           value={rekeyPass}
                           onChange={e => setRekeyPass(e.target.value)}
-                          placeholder={t("便于记忆的新保护口令", "New passphrase")}
+                          placeholder={t("建议 12 位以上混合口令", "12+ chars recommended")}
                         />
                       </label>
                       <div className="kv-field" style={{ justifyContent: "flex-end" }}>
-                        <button type="submit" className="st-btn st-primary" disabled={action.busy || rekeyPass.trim().length < 6}>
+                        <button type="submit" className="st-btn st-primary" disabled={action.busy || rekeyPass.trim().length < 8}>
                           {t("保存新口令", "Update Passphrase")}
                         </button>
                       </div>
@@ -461,15 +461,15 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
                         <input className="st-field" value={genLabel} onChange={e => setGenLabel(e.target.value)} required />
                       </label>
                       <label className="kv-field">
-                        <span>{t("自设保护口令（≥ 6 位）", "Passphrase (min 6)")}</span>
+                        <span>{t("自设保护口令（≥ 8 位）", "Passphrase (min 8)")}</span>
                         <input
                           className="st-field"
                           type="password"
                           value={genPassphrase}
                           onChange={e => setGenPassphrase(e.target.value)}
-                          minLength={6}
+                          minLength={8}
                           required
-                          placeholder={t("请务必牢记该口令", "Remember this passphrase")}
+                          placeholder={t("建议 12 位以上混合口令", "12+ chars recommended")}
                         />
                       </label>
                     </div>
@@ -477,7 +477,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
                       <input type="checkbox" checked={genSyncCloud} onChange={e => setGenSyncCloud(e.target.checked)} />
                       <span>{t("将口令加密后的密钥包同步至账户（无口令无法解开，方便换电脑恢复）", "Sync passphrase-wrapped backup to server")}</span>
                     </label>
-                    <button type="submit" className="st-btn st-primary" disabled={action.busy || genPassphrase.trim().length < 6}>
+                    <button type="submit" className="st-btn st-primary" disabled={action.busy || genPassphrase.trim().length < 8}>
                       {t("生成国密 SM2 公私钥对", "Generate SM2 KeyPair")}
                     </button>
                   </form>
@@ -677,8 +677,8 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
                   <input className="st-field" value={rotLabel} onChange={e => setRotLabel(e.target.value)} placeholder={t("例如：2026-Q4 更换主密钥", "2026-Q4 Key")} />
                 </label>
                 <label className="kv-field">
-                  <span>{t("新保护口令（≥ 6 位）", "New passphrase")}</span>
-                  <input className="st-field" type="password" minLength={6} required value={rotPass} onChange={e => setRotPass(e.target.value)} />
+                  <span>{t("新保护口令（≥ 8 位）", "New passphrase (min 8)")}</span>
+                  <input className="st-field" type="password" minLength={8} required value={rotPass} onChange={e => setRotPass(e.target.value)} />
                 </label>
               </div>
               <div className="kv-checks">
@@ -695,7 +695,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
                   <span>{t("同步新的口令加密密钥备份到服务器", "Sync new wrapped backup")}</span>
                 </label>
               </div>
-              <button type="submit" className="st-btn st-primary" disabled={action.busy || !session || rotPass.trim().length < 6}>
+              <button type="submit" className="st-btn st-primary" disabled={action.busy || !session || rotPass.trim().length < 8}>
                 {session ? t("一键更换密钥并重加密全部私密内容", "Rotate Key & Re-encrypt All") : t("请先在左侧解锁当前私钥后再更换", "Unlock current key first")}
               </button>
             </form>

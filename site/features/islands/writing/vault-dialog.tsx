@@ -100,8 +100,8 @@ export function KeyUnlockBox({
       if (mode === "unlock") {
         id = await unlockLocalOrCloudKey(passphrase, demo);
       } else if (mode === "create") {
-        if (passphrase.trim().length < 6) {
-          throw new Error(t("保护口令至少需要 6 位", "Passphrase must be at least 6 characters"));
+        if (passphrase.trim().length < 8) {
+          throw new Error(t("保护口令至少需要 8 位（建议 12 位以上）", "Passphrase must be at least 8 characters"));
         }
         const created = await createAndSaveKeyPair(passphrase, label.trim() || "主私钥", syncCloud, demo);
         id = created.unlocked;
@@ -154,7 +154,7 @@ export function KeyUnlockBox({
         <label className="wr-label">
           {mode === "unlock"
             ? t("保护口令", "Passphrase")
-            : t("保护口令（至少 6 位，用于封装本机私钥）", "Passphrase (min 6 chars)")}
+            : t("保护口令（至少 8 位，建议 12 位以上）", "Passphrase (min 8 chars)")}
           <input
             className="st-field"
             type="password"

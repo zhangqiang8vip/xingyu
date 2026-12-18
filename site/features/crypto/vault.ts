@@ -8,7 +8,8 @@ import { bytesToHex, bytesToUtf8, concatBytes, hexToBytes, pbkdf2Sm3, sm3, uint3
 import { randomBytes, sm4DecryptAuthenticated, sm4EncryptAuthenticated } from "./sm4.ts";
 
 export const E2EE_SUITE = "SM2-SM4-CTR-SM3" as const;
-const LOCAL_PBKDF2_ITERS = 60_000;
+const LOCAL_PBKDF2_ITERS = 120_000;
+const IDLE_LOCK_MS = 15 * 60_000;
 const DB_NAME = "xingyu-e2ee-keyring";
 const DB_VERSION = 1;
 const STORE_NAME = "keys";
@@ -587,8 +588,8 @@ export function wrapPrivateKeyWithPassphrase(
   passphrase: string,
   options: { kid?: string; label?: string; iterations?: number } = {},
 ): WrappedLocalKeyRing {
-  if (!passphrase || passphrase.length < 4) {
-    throw new Error("保护口令至少需要 4 个字符");
+  if (!passphrase || passphrase.length < 8) {
+    throw new Error("保护口令至少需要 8 个字符（建议使用 12 位以上混合口令）");
   }
   const cleanPriv = privateHex.trim().toLowerCase().replace(/^0x/, "");
   const publicKey = sm2PublicFromPrivate(cleanPriv);
@@ -719,8 +720,40 @@ export async function clearLocalWrappedKeyRing(): Promise<void> {
 }
 
 // Ephemeral in-memory keyring session across all mounted UI components (never persisted plaintext)
+// Automatically locks after 15 minutes of user inactivity to guard unattended screens.
 let activeKeySession: UnlockedKeyIdentity | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let idleListenersAttached = false;
 const sessionListeners = new Set<() => void>();
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function resetIdleTimer(): void {
+  clearIdleTimer();
+  if (!activeKeySession || typeof window === "undefined") return;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (activeKeySession) {
+      setUnlockedKeySession(null);
+    }
+  }, IDLE_LOCK_MS);
+}
+
+function attachIdleListeners(): void {
+  if (idleListenersAttached || typeof window === "undefined") return;
+  idleListenersAttached = true;
+  const onActivity = () => {
+    if (activeKeySession) resetIdleTimer();
+  };
+  window.addEventListener("pointerdown", onActivity, { passive: true });
+  window.addEventListener("keydown", onActivity, { passive: true });
+  window.addEventListener("touchstart", onActivity, { passive: true });
+}
 
 export function getUnlockedKeySession(): UnlockedKeyIdentity | null {
   return activeKeySession;
@@ -728,6 +761,12 @@ export function getUnlockedKeySession(): UnlockedKeyIdentity | null {
 
 export function setUnlockedKeySession(next: UnlockedKeyIdentity | null): void {
   activeKeySession = next;
+  if (next) {
+    attachIdleListeners();
+    resetIdleTimer();
+  } else {
+    clearIdleTimer();
+  }
   for (const fn of sessionListeners) fn();
 }
 
