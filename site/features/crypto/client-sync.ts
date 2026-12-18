@@ -231,6 +231,34 @@ export async function clearLocalKeyAndLock(): Promise<void> {
   await clearLocalWrappedKeyRing();
 }
 
+export async function rekeyLocalPassphrase(
+  newPassphrase: string,
+  syncEncryptedBackupToCloud: boolean,
+  demo = false,
+): Promise<WrappedLocalKeyRing> {
+  const session = getUnlockedKeySession();
+  if (!session) {
+    throw new Error("请先解锁当前 SM2 私钥后再修改保护口令");
+  }
+  if (!newPassphrase || newPassphrase.trim().length < 6) {
+    throw new Error("新保护口令至少需要 6 个字符");
+  }
+  const wrapped = wrapPrivateKeyWithPassphrase(session.privateHex, newPassphrase.trim(), {
+    kid: session.kid,
+    label: session.label,
+  });
+  await saveLocalWrappedKeyRing(wrapped);
+  if (!demo && syncEncryptedBackupToCloud) {
+    await registerServerE2EEKey({
+      kid: wrapped.kid,
+      label: wrapped.label,
+      public_key: wrapped.publicKey,
+      encrypted_backup: JSON.stringify(wrapped),
+    });
+  }
+  return wrapped;
+}
+
 export function splitPlaintextForSearch(title: string, summary: string, markdown: string) {
   const sanitized = markdown
     .replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {

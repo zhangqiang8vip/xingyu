@@ -10,6 +10,7 @@ import {
   fetchServerE2EEKeys,
   importPrivateKeyBackup,
   registerServerE2EEKey,
+  rekeyLocalPassphrase,
   revokeServerE2EEKey,
   rotateAllKeysAndDocuments,
   unlockLocalOrCloudKey,
@@ -28,7 +29,7 @@ import {
 } from "@/features/crypto/vault";
 import { studioUrl } from "../studio-kit";
 import { Copy } from "../tools/shared";
-import { Label, Line, useAction, type SectionProps } from "./shared";
+import { useAction, type SectionProps } from "./shared";
 
 const COLLAB_STORAGE_KEY = "xingyu:e2ee:extra-recipients";
 
@@ -58,11 +59,18 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [mcpStatus, setMcpStatus] = useState<MCPUnlockStatus>({ unlocked: false });
   const [extraRecipients, setExtraRecipients] = useState<RecipientPublicKey[]>(() => readExtraRecipients());
 
+  const [lockedTab, setLockedTab] = useState<"unlock" | "create" | "import">("unlock");
+  const [utilTab, setUtilTab] = useState<"keys" | "import" | "collab">("keys");
+
   const [genPassphrase, setGenPassphrase] = useState("");
   const [genLabel, setGenLabel] = useState(() => t("主设备 SM2 私钥", "Primary SM2 Key"));
   const [genSyncCloud, setGenSyncCloud] = useState(true);
 
   const [unlockPass, setUnlockPass] = useState("");
+  const [rekeyOpen, setRekeyOpen] = useState(false);
+  const [rekeyPass, setRekeyPass] = useState("");
+  const [rekeySyncCloud, setRekeySyncCloud] = useState(true);
+
   const [importText, setImportText] = useState("");
   const [importPass, setImportPass] = useState("");
 
@@ -95,7 +103,11 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
     let active = true;
     void loadLocalWrappedKeyRing()
       .catch(() => null)
-      .then(ring => { if (active) setLocalRing(ring); });
+      .then(ring => {
+        if (!active) return;
+        setLocalRing(ring);
+        if (!ring && demo) setLockedTab("create");
+      });
     if (!demo) {
       void Promise.all([
         fetchServerE2EEKeys("self").catch(() => []),
@@ -104,6 +116,11 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
         if (!active) return;
         setServerKeys(keys);
         setMcpStatus(mcp);
+        if (!keys.some(k => Boolean(k.encrypted_backup))) {
+          void loadLocalWrappedKeyRing().catch(() => null).then(ring => {
+            if (active && !ring) setLockedTab("create");
+          });
+        }
       });
     }
     return () => {
@@ -119,7 +136,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       await createAndSaveKeyPair(genPassphrase, genLabel.trim() || t("主私钥", "Primary Key"), genSyncCloud, demo);
       setGenPassphrase("");
       await refreshState();
-    }, t("SM2 国密公私钥已生成，私钥已用保护口令加密存放在本机，公钥已注册。", "SM2 keypair generated and registered."));
+    }, t("SM2 公私钥已生成（每次保存会用新 SM4 密钥封存内容）。", "SM2 keypair generated."));
   }
 
   function handleUnlock(e: FormEvent) {
@@ -129,7 +146,18 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       await unlockLocalOrCloudKey(unlockPass, demo);
       setUnlockPass("");
       await refreshState();
-    }, t("本机 SM2 私钥已解锁到浏览器内存。", "Private key unlocked in browser memory."));
+    }, t("SM2 私钥已解锁到浏览器内存。", "Private key unlocked."));
+  }
+
+  function handleRekeyPassphrase(e: FormEvent) {
+    e.preventDefault();
+    if (rekeyPass.trim().length < 6) return;
+    action.run(async () => {
+      await rekeyLocalPassphrase(rekeyPass, rekeySyncCloud, demo);
+      setRekeyPass("");
+      setRekeyOpen(false);
+      await refreshState();
+    }, t("已重设本地及备份保护口令，SM2 密钥不变。", "Passphrase updated cleanly."));
   }
 
   function handleImport(e: FormEvent) {
@@ -181,7 +209,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       setCollabLabel("");
       setCollabPubHex("");
       await refreshState();
-    }, t("协作者公钥已加入受信接收方清单。", "Collaborator public key added."));
+    }, t("协作者公钥已加入受信清单。", "Recipient public key added."));
   }
 
   function handleRemoveCollab(pubHex: string) {
@@ -192,16 +220,14 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
   function handleRevokeServerKey(kid: string) {
     if (!window.confirm(t(
-      `确定将密钥 ${kid} 标记为「已吊销 (revoked)」？\n吊销后新加密与 MCP 将不再使用它；如果老文档仍用它加密，请先解锁并用下方「一键轮换并重加密」迁移后再吊销。`,
-      `Revoke key ${kid}? New docs and MCP will stop using it. Rotate first if you still need to re-encrypt old docs.`,
+      `确定吊销密钥 ${kid}？新加密与 MCP 将不再使用它；若老文还用它加密，请先用「密钥更换」迁移再吊销。`,
+      `Revoke key ${kid}?`,
     ))) {
       return;
     }
     action.run(async () => {
       if (!demo) await revokeServerE2EEKey(kid);
-      if (session?.kid === kid) {
-        await clearLocalKeyAndLock();
-      }
+      if (session?.kid === kid) await clearLocalKeyAndLock();
       await refreshState();
     }, t(`密钥 ${kid} 已吊销作废。`, `Key ${kid} revoked.`));
   }
@@ -228,14 +254,12 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       setRotPass("");
       await refreshState();
       if (res.skippedDocs > 0) {
-        throw new Error(
-          t(
-            `已轮换 ${res.rotatedDocs} 篇文档，但有 ${res.skippedDocs} 篇因不属于当前私钥而跳过。`,
-            `Rotated ${res.rotatedDocs} docs; skipped ${res.skippedDocs} docs sealed for other keys.`,
-          ),
-        );
+        throw new Error(t(
+          `已轮换 ${res.rotatedDocs} 篇，跳过 ${res.skippedDocs} 篇非当前私钥文档。`,
+          `Rotated ${res.rotatedDocs}; skipped ${res.skippedDocs}.`,
+        ));
       }
-    }, t("主密钥更换完成：全部私密内容已用新公钥重加密，旧密钥已作废并已清空云端 MCP 缓存。", "Key rotated and all E2EE docs re-encrypted."));
+    }, t("主密钥更换完成：全部密文已用新公钥重加密，旧密钥已作废并清空云端缓存。", "Key rotated cleanly."));
   }
 
   function handleEnableMcp() {
@@ -251,272 +275,433 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       }
       const st = await enableMCPUnlock(mcpTtl, session);
       setMcpStatus(st);
-    }, t(`已临时授权云端 AI 内存解锁 ${mcpTtl} 分钟（只存内存，不落盘）。`, `Cloud AI RAM unlock enabled for ${mcpTtl}m.`));
+    }, t(`已临时授权云端 AI 内存解锁 ${mcpTtl} 分钟。`, `Cloud AI RAM unlock enabled for ${mcpTtl}m.`));
   }
 
   function handleDisableMcp() {
     action.run(async () => {
       if (!demo) await disableMCPUnlock();
       setMcpStatus({ unlocked: false });
-    }, t("云端 AI 临时私钥已从内存擦除，私密内容恢复 [E2EE_LOCKED]。", "Cloud AI key wiped from RAM."));
+    }, t("云端 AI 临时私钥已从内存擦除。", "Cloud AI key wiped from RAM."));
   }
 
-  return <div className="st-stack">
-    <section className="st-panel st-stack">
-      <div className="cm-between">
-        <div>
-          <h2 className="st-title">{t("国密零知识密钥环 (SM2 + SM4-CTR-SM3)", "Guomi Zero-Knowledge KeyRing")}</h2>
-          <p className="st-muted" style={{ marginTop: 4 }}>
-            {t("系统没有内置默认密钥——公私钥完全在您本机浏览器随机生成。若发现私钥泄露，可使用下方「主密钥更换与泄露应急轮换」重加密全部文稿并吊销旧密钥。", "No default key exists; your SM2 pair is randomly generated client-side. Rotate & revoke immediately below if leaked.")}
-          </p>
-        </div>
-        <span className="cm-badge">
-          {session ? t("已解锁 · RAM", "Unlocked") : localRing ? t("本机已锁", "Locked locally") : t("未配置密钥", "No key")}
-        </span>
-      </div>
+  const hasSavedBackup = Boolean(localRing || serverKeys.some(k => Boolean(k.encrypted_backup)));
 
-      {session && <div className="cm-stack">
-        <Line title={t("当前激活私钥", "Active key ID")}>
-          <code>{session.kid}</code> · <span className="st-muted">{session.label}</span>
-        </Line>
-        <Line title={t("SM2 公钥指纹", "Fingerprint")}>
-          <code>{session.fingerprint}</code>
-          <Copy value={session.publicHex} t={t} />
-        </Line>
-        <Line title={t("SM2 私钥（64位，仅存本机）", "SM2 Private Key (64-hex)")}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <code style={{ wordBreak: "break-all" }}>
-              {showPrivateHex ? session.privateHex : "•".repeat(32) + " (" + t("默认隐藏，点击右侧显示或复制", "hidden; click reveal or copy") + ")"}
-            </code>
-            <button type="button" className="st-btn" onClick={() => setShowPrivateHex(v => !v)}>
-              {showPrivateHex ? t("隐藏私钥", "Hide") : t("显示私钥", "Reveal")}
-            </button>
-            <Copy value={session.privateHex} t={t} />
-          </div>
-        </Line>
-        <Line title={t("Windows MCP 环境变量", "Windows MCP Env Var")}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <code style={{ fontSize: 12 }}>
-              {`setx XINGYU_E2EE_PRIVATE_KEY "${showPrivateHex ? session.privateHex : session.privateHex.slice(0, 8) + "••••"}"`}
-            </code>
-            <Copy value={`setx XINGYU_E2EE_PRIVATE_KEY "${session.privateHex}"`} t={t} />
-          </div>
-        </Line>
-        <p className="st-muted" style={{ margin: 0, fontSize: 12 }}>
-          {t("安全提示：64 位 SM2 私钥与 .xingyu-key.json 均等价于您全部私密文章与密码卡的最高权限，请妥善保存在本地安全环境（或 Windows 环境变量 XINGYU_E2EE_PRIVATE_KEY），切勿发送给他人或提交到 Git。", "Security note: treat your 64-hex SM2 private key as root access to all E2EE docs.")}
-        </p>
-        <div className="cm-row">
-          <button type="button" className="st-btn" onClick={() => { setShowPrivateHex(false); setUnlockedKeySession(null); }}>
-            {t("锁定内存私钥", "Lock RAM key")}
-          </button>
-          {localRing && <button type="button" className="st-btn" onClick={handleDownloadBackup}>
-            {t("导出 .xingyu-key.json 备份", "Export backup JSON")}
-          </button>}
-          <button
-            type="button"
-            className="st-btn"
-            onClick={() => action.run(() => clearLocalKeyAndLock().then(refreshState), t("本机密钥已清除。", "Local key removed."))}
-          >
-            {t("清除本机副本", "Clear local copy")}
-          </button>
-        </div>
-      </div>}
+  return (
+    <div className="st-stack">
+      {action.feedback}
 
-      {!session && (localRing || serverKeys.some(k => k.encrypted_backup)) && <form className="cm-form" onSubmit={handleUnlock}>
-        <Label title={t("使用保护口令解锁已有私钥", "Unlock local or cloud-wrapped key")}>
-          <input
-            className="st-field"
-            type="password"
-            value={unlockPass}
-            onChange={e => setUnlockPass(e.target.value)}
-            placeholder={t("输入生成密钥时设置的保护口令", "Passphrase")}
-          />
-        </Label>
-        <button type="submit" className="st-btn st-primary" disabled={action.busy || !unlockPass}>
-          {t("解锁私钥", "Unlock Key")}
-        </button>
-      </form>}
-
-      {!session && <form className="cm-form" onSubmit={handleGenerate}>
-        <Label title={t("新建 SM2 主密钥名称", "New key label")}>
-          <input className="st-field" value={genLabel} onChange={e => setGenLabel(e.target.value)} required />
-        </Label>
-        <Label title={t("保护口令（至少 6 位，用于 PBKDF2-HMAC-SM3 封装私钥）", "Passphrase (min 6 chars)")}>
-          <input
-            className="st-field"
-            type="password"
-            value={genPassphrase}
-            onChange={e => setGenPassphrase(e.target.value)}
-            minLength={6}
-            required
-            placeholder={t("用于跨设备加密恢复与本机解锁", "Used to wrap private key locally")}
-          />
-        </Label>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-          <input type="checkbox" checked={genSyncCloud} onChange={e => setGenSyncCloud(e.target.checked)} />
-          {t("将口令加密后的密钥包同步到服务器（无口令无法解密，支持跨设备恢复）", "Sync passphrase-wrapped backup to server for multi-device recovery")}
-        </label>
-        <button type="submit" className="st-btn st-primary" disabled={action.busy || genPassphrase.trim().length < 6}>
-          {t("生成国密公私钥对", "Generate SM2 KeyPair")}
-        </button>
-      </form>}
-    </section>
-
-    <section className="st-panel st-stack">
-      <div className="cm-between">
-        <div>
-          <h2 className="st-title">{t("云端 AI / MCP 临时授权（只读内存租约）", "Cloud AI / MCP Ephemeral RAM Unlock")}</h2>
-          <p className="st-muted" style={{ marginTop: 4 }}>
-            {t("默认保持严格零知识：ChatGPT 等外部 MCP 只能看到 [E2EE_LOCKED]。开启临时授权后，仅在引擎 RAM 中暂存私钥与搜索种子（不写数据库/磁盘/日志），使云端 AI 可以向量检索并读取私密文档，到期自动擦除。", "Default is locked ([E2EE_LOCKED]). Granting a RAM-only TTL lease lets MCP tools decrypt private vectors and docs during the session without persisting the key.")}
-          </p>
-        </div>
-        <span className="cm-badge">{mcpStatus.unlocked ? t("AI 可检索已解锁", "MCP Unlocked") : t("默认已锁定", "Locked")}</span>
-      </div>
-      {mcpStatus.unlocked ? (
-        <div className="cm-row">
-          <span className="st-muted">
-            {t("租约到期：", "Expires: ")}
-            <code>{mcpStatus.expires_at ? new Date(mcpStatus.expires_at).toLocaleString() : "-"}</code>
-          </span>
-          <button type="button" className="st-btn st-primary" onClick={handleDisableMcp} disabled={action.busy}>
-            {t("立即撤销并擦除内存私钥", "Lock MCP Now")}
-          </button>
-        </div>
-      ) : (
-        <div className="cm-row">
-          {[15, 30, 60].map(m => (
-            <button
-              key={m}
-              type="button"
-              className="st-btn"
-              aria-pressed={mcpTtl === m}
-              onClick={() => setMcpTtl(m as 15 | 30 | 60)}
-            >
-              {m} {t("分钟", "min")}
-            </button>
-          ))}
-          <button type="button" className="st-btn st-primary" disabled={action.busy || !session} onClick={handleEnableMcp}>
-            {session ? t("授权云端 AI 临时解密", "Enable Ephemeral MCP Unlock") : t("请先在本页解锁本机私钥", "Unlock local key first")}
-          </button>
-        </div>
-      )}
-    </section>
-
-    <section className="st-panel st-stack">
-      <h2 className="st-title">{t("导入私钥备份或协作者公钥", "Import Backup & Collaborator Keys")}</h2>
-      <form className="cm-form" onSubmit={handleImport}>
-        <Label title={t("粘贴 .xingyu-key.json 内容或 64 位 SM2 十六进制私钥", "Backup JSON or 64-hex private key")}>
-          <textarea
-            className="st-field"
-            rows={3}
-            value={importText}
-            onChange={e => setImportText(e.target.value)}
-            placeholder='{"v":1,"type":"xingyu-keyring-backup",...}'
-          />
-        </Label>
-        <Label title={t("备份解密口令（或新设定的本机锁口令）", "Backup or new passphrase")}>
-          <input className="st-field" type="password" value={importPass} onChange={e => setImportPass(e.target.value)} />
-        </Label>
-        <button type="submit" className="st-btn" disabled={action.busy || !importText.trim() || !importPass}>
-          {t("导入并解锁", "Import Key")}
-        </button>
-      </form>
-
-      <form className="cm-form" onSubmit={handleAddCollab}>
-        <Label title={t("协作者名称", "Recipient label")}>
-          <input className="st-field" value={collabLabel} onChange={e => setCollabLabel(e.target.value)} placeholder={t("例如：运维伙伴 / 备用硬件", "e.g. Ops Partner")} />
-        </Label>
-        <Label title={t("协作者 SM2 公钥（04 开头 130 位十六进制）", "SM2 Public Key (130 hex chars)")}>
-          <input className="st-field" value={collabPubHex} onChange={e => setCollabPubHex(e.target.value)} placeholder="04..." />
-        </Label>
-        <button type="submit" className="st-btn" disabled={action.busy || !collabPubHex.trim()}>
-          {t("加入受信接收方清单", "Add Recipient Key")}
-        </button>
-      </form>
-
-      {extraRecipients.length > 0 && <div className="cm-list">
-        {extraRecipients.map(r => (
-          <div key={r.publicKey} className="cm-list-item">
-            <div>
-              <strong>{r.label || r.kid}</strong>
-              <p className="st-muted"><code>{r.fingerprint}</code> · {r.publicKey.slice(0, 18)}…</p>
+      <div className="kv-grid">
+        {/* Left column: Primary KeyRing + Passphrase / Quick Actions */}
+        <div className="kv-col">
+          <section className="st-panel kv-card st-stack">
+            <div className="kv-head">
+              <div>
+                <h2 className="st-title">{t("国密零知识密钥环", "Guomi Zero-Knowledge KeyRing")}</h2>
+                <p className="kv-sub">
+                  {t(
+                    "无默认密钥：SM2 私钥随机生成于本机；每次保存自动生成全新 128 位 SM4 一次性密钥封装正文，再由 SM2 公钥锁住。",
+                    "No default key: SM2 stays client-side; each save seals prose with a fresh 128-bit SM4 DEK.",
+                  )}
+                </p>
+              </div>
+              <span className="cm-badge">
+                {session ? t("已解锁", "Unlocked") : localRing ? t("已锁", "Locked") : t("未配置", "Unset")}
+              </span>
             </div>
-            <button type="button" className="cm-action" onClick={() => handleRemoveCollab(r.publicKey)}>
-              {t("移除", "Remove")}
-            </button>
-          </div>
-        ))}
-      </div>}
 
-      {serverKeys.length > 0 && <div className="cm-list">
-        {serverKeys.map(k => (
-          <div key={k.id} className="cm-list-item">
-            <div>
-              <strong>{k.label}</strong> · <span className="cm-badge">{k.status === "active" ? t("使用中 (active)", "active") : k.status === "revoked" ? t("已吊销 (revoked)", "revoked") : t("已轮换 (rotated)", "rotated")}</span>
-              <p className="st-muted"><code>{k.kid}</code> · fp <code>{k.fingerprint}</code></p>
-            </div>
-            <div className="cm-row">
-              <Copy value={k.public_key} t={t} />
-              {k.status === "active" && (
-                <button
-                  type="button"
-                  className="cm-action"
-                  disabled={action.busy}
-                  onClick={() => handleRevokeServerKey(k.kid)}
-                >
-                  {t("吊销（作废）", "Revoke")}
+            {session ? (
+              <>
+                <div className="kv-rows">
+                  <div className="kv-row">
+                    <span className="kv-row-k">{t("当前密钥", "Active key")}</span>
+                    <div className="kv-row-v">
+                      <code>{session.kid}</code>
+                      <span className="st-muted" style={{ fontSize: 12.5 }}>{session.label}</span>
+                    </div>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-row-k">{t("SM2 指纹", "Fingerprint")}</span>
+                    <div className="kv-row-v">
+                      <code>{session.fingerprint}</code>
+                      <Copy value={session.publicHex} t={t} />
+                    </div>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-row-k">{t("64 位私钥", "Private hex")}</span>
+                    <div className="kv-row-v">
+                      <code>
+                        {showPrivateHex ? session.privateHex : `${session.privateHex.slice(0, 6)}••••••••••••${session.privateHex.slice(-4)}`}
+                      </code>
+                      <button type="button" className="st-btn kv-btn-xs" onClick={() => setShowPrivateHex(v => !v)}>
+                        {showPrivateHex ? t("隐藏", "Hide") : t("显示", "Reveal")}
+                      </button>
+                      <Copy value={session.privateHex} t={t} />
+                    </div>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-row-k">Windows MCP</span>
+                    <div className="kv-row-v">
+                      <code>{`setx XINGYU_E2EE_PRIVATE_KEY "${showPrivateHex ? session.privateHex : session.privateHex.slice(0, 8) + "••••"}"`}</code>
+                      <Copy value={`setx XINGYU_E2EE_PRIVATE_KEY "${session.privateHex}"`} t={t} />
+                    </div>
+                  </div>
+                </div>
+
+                {rekeyOpen && (
+                  <form className="kv-form" onSubmit={handleRekeyPassphrase}>
+                    <div className="kv-note">
+                      {t("当前私钥已在内存解锁，无需旧口令即可直接重设新的本地及备份保护口令（SM2 公私钥不变）。", "Reset local passphrase directly while unlocked.")}
+                    </div>
+                    <div className="kv-field-row">
+                      <label className="kv-field">
+                        <span>{t("新保护口令（≥ 6 位）", "New passphrase")}</span>
+                        <input
+                          className="st-field"
+                          type="password"
+                          minLength={6}
+                          required
+                          value={rekeyPass}
+                          onChange={e => setRekeyPass(e.target.value)}
+                          placeholder={t("便于记忆的新保护口令", "New passphrase")}
+                        />
+                      </label>
+                      <div className="kv-field" style={{ justifyContent: "flex-end" }}>
+                        <button type="submit" className="st-btn st-primary" disabled={action.busy || rekeyPass.trim().length < 6}>
+                          {t("保存新口令", "Update Passphrase")}
+                        </button>
+                      </div>
+                    </div>
+                    <label className="kv-check">
+                      <input type="checkbox" checked={rekeySyncCloud} onChange={e => setRekeySyncCloud(e.target.checked)} />
+                      <span>{t("同步更新服务器口令加密备份（跨设备恢复生效）", "Sync updated wrapped backup")}</span>
+                    </label>
+                  </form>
+                )}
+
+                <div className="kv-toolbar">
+                  <div className="kv-toolbar-left">
+                    <button type="button" className="st-btn kv-btn-xs" onClick={() => { setShowPrivateHex(false); setUnlockedKeySession(null); }}>
+                      🔒 {t("锁定", "Lock")}
+                    </button>
+                    <button type="button" className="st-btn kv-btn-xs" onClick={() => setRekeyOpen(v => !v)}>
+                      🔑 {rekeyOpen ? t("收起改口令", "Cancel") : t("重设保护口令", "Reset Passphrase")}
+                    </button>
+                    {localRing && (
+                      <button type="button" className="st-btn kv-btn-xs" onClick={handleDownloadBackup}>
+                        💾 {t("导出备份", "Export")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="st-btn kv-btn-xs"
+                      onClick={() => {
+                        if (window.confirm(t("清除本机缓存的私钥副本？（若有云端加密备份或已导出私钥，仍可找回）", "Clear local wrapped key?"))) {
+                          void action.run(() => clearLocalKeyAndLock().then(refreshState), t("已清除本机密钥副本。", "Local key removed."));
+                        }
+                      }}
+                    >
+                      {t("清除本机", "Clear local")}
+                    </button>
+                  </div>
+                  <a className="cm-action" style={{ fontSize: 12.5, minHeight: 28 }} href={studioUrl("library", demo)} data-route-transition="none">
+                    🔐 {t("存量老文加密 ↗", "Migrate docs ↗")}
+                  </a>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="kv-subtabs" role="tablist">
+                  {hasSavedBackup && (
+                    <button type="button" aria-pressed={lockedTab === "unlock"} onClick={() => setLockedTab("unlock")}>
+                      {t("口令解锁", "Unlock")}
+                    </button>
+                  )}
+                  <button type="button" aria-pressed={lockedTab === "create"} onClick={() => setLockedTab("create")}>
+                    {t("新建密钥对", "New KeyPair")}
+                  </button>
+                  <button type="button" aria-pressed={lockedTab === "import"} onClick={() => setLockedTab("import")}>
+                    {t("粘贴私钥 / 备份", "Import")}
+                  </button>
+                </div>
+
+                {lockedTab === "unlock" && hasSavedBackup && (
+                  <form className="kv-form" onSubmit={handleUnlock}>
+                    <div className="kv-field-row">
+                      <label className="kv-field">
+                        <span>{t("输入保护口令解锁", "Passphrase")}</span>
+                        <input
+                          className="st-field"
+                          type="password"
+                          value={unlockPass}
+                          onChange={e => setUnlockPass(e.target.value)}
+                          placeholder={t("创建密钥时自设的保护口令", "Your passphrase")}
+                        />
+                      </label>
+                      <div className="kv-field" style={{ justifyContent: "flex-end" }}>
+                        <button type="submit" className="st-btn st-primary" disabled={action.busy || !unlockPass}>
+                          {t("解锁私钥", "Unlock")}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="kv-note">
+                      {t(
+                        "零知识约束：服务端不存明文口令。若忘记口令：如有 64 位 SM2 私钥或 .xingyu-key.json 请切到「粘贴私钥 / 备份」直接恢复；若仅测试过暂无重要密文，切到「新建密钥对」重开即可。",
+                        "Zero-knowledge: passphrases are never stored on server. Paste 64-hex private key in Import if forgotten, or create a fresh keypair.",
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {lockedTab === "create" && (
+                  <form className="kv-form" onSubmit={handleGenerate}>
+                    <div className="kv-field-row">
+                      <label className="kv-field">
+                        <span>{t("密钥名称", "Key label")}</span>
+                        <input className="st-field" value={genLabel} onChange={e => setGenLabel(e.target.value)} required />
+                      </label>
+                      <label className="kv-field">
+                        <span>{t("自设保护口令（≥ 6 位）", "Passphrase (min 6)")}</span>
+                        <input
+                          className="st-field"
+                          type="password"
+                          value={genPassphrase}
+                          onChange={e => setGenPassphrase(e.target.value)}
+                          minLength={6}
+                          required
+                          placeholder={t("请务必牢记该口令", "Remember this passphrase")}
+                        />
+                      </label>
+                    </div>
+                    <label className="kv-check">
+                      <input type="checkbox" checked={genSyncCloud} onChange={e => setGenSyncCloud(e.target.checked)} />
+                      <span>{t("将口令加密后的密钥包同步至账户（无口令无法解开，方便换电脑恢复）", "Sync passphrase-wrapped backup to server")}</span>
+                    </label>
+                    <button type="submit" className="st-btn st-primary" disabled={action.busy || genPassphrase.trim().length < 6}>
+                      {t("生成国密 SM2 公私钥对", "Generate SM2 KeyPair")}
+                    </button>
+                  </form>
+                )}
+
+                {lockedTab === "import" && (
+                  <form className="kv-form" onSubmit={handleImport}>
+                    <label className="kv-field">
+                      <span>{t("粘贴 64 位 SM2 私钥或 .xingyu-key.json", "64-hex private key or backup JSON")}</span>
+                      <textarea
+                        className="st-field"
+                        rows={2}
+                        value={importText}
+                        onChange={e => setImportText(e.target.value)}
+                        placeholder='{"v":1,...} 或 64 位十六进制私钥'
+                      />
+                    </label>
+                    <div className="kv-field-row">
+                      <label className="kv-field">
+                        <span>{t("保护口令（JSON 用原口令，64 位私钥设新口令）", "Passphrase")}</span>
+                        <input className="st-field" type="password" value={importPass} onChange={e => setImportPass(e.target.value)} />
+                      </label>
+                      <div className="kv-field" style={{ justifyContent: "flex-end" }}>
+                        <button type="submit" className="st-btn st-primary" disabled={action.busy || !importText.trim() || !importPass}>
+                          {t("导入并解锁", "Import")}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </section>
+
+          {/* Compact tabbed utilities: Registered Keys / Import / Collaborators */}
+          <section className="st-panel kv-card st-stack">
+            <div className="kv-head">
+              <div className="kv-subtabs" role="tablist">
+                <button type="button" aria-pressed={utilTab === "keys"} onClick={() => setUtilTab("keys")}>
+                  {t(`已登记公钥 (${serverKeys.length})`, `Keys (${serverKeys.length})`)}
                 </button>
-              )}
+                <button type="button" aria-pressed={utilTab === "collab"} onClick={() => setUtilTab("collab")}>
+                  {t(`协作者 (${extraRecipients.length})`, `Recipients (${extraRecipients.length})`)}
+                </button>
+                <button type="button" aria-pressed={utilTab === "import"} onClick={() => setUtilTab("import")}>
+                  {t("导入 / 切换私钥", "Import / Switch")}
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
-      </div>}
-    </section>
 
-    <section className="st-panel st-stack">
-      <h2 className="st-title">{t("密钥更换与泄露应急轮换", "Key Replacement & Compromise Rotation")}</h2>
-      <p className="st-muted">
-        {t("发现私钥泄露或需要定期换密时：先确保当前私钥已解锁，生成新一对 SM2 密钥后，浏览器会在本地解开全部私密文章与行内/卡片密文并用新公钥重加密，同时刷新盲化向量分片，旧私钥立刻失效，无法再解最新密文。", "Unlock current key first, then generate a fresh SM2 keypair to re-seal all docs & inline secrets, refresh search vectors, and invalidate the leaked key.")}
-      </p>
-      <form className="cm-form" onSubmit={handleRotate}>
-        <Label title={t("新密钥名称", "New key label")}>
-          <input className="st-field" value={rotLabel} onChange={e => setRotLabel(e.target.value)} placeholder={t("例如：2026-Q4 更换主密钥", "2026-Q4 Primary")} />
-        </Label>
-        <Label title={t("新保护口令（至少 6 位）", "New passphrase")}>
-          <input className="st-field" type="password" minLength={6} required value={rotPass} onChange={e => setRotPass(e.target.value)} />
-        </Label>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-          <input type="checkbox" checked={rotRevokeOld} onChange={e => setRotRevokeOld(e.target.checked)} />
-          {t("按私钥泄露处理：立即将旧密钥标记为「已吊销 (revoked)」并清空云端 MCP 内存私钥（推荐）", "Mark old key as revoked and wipe Cloud MCP RAM lease")}
-        </label>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-          <input type="checkbox" checked={rotPurgeHistory} onChange={e => setRotPurgeHistory(e.target.checked)} />
-          {t("同时清空所有旧版历史版本快照与遗留明文分片（防旧密钥解开历史快照，推荐）", "Purge old document_versions history during rotation")}
-        </label>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-          <input type="checkbox" checked={rotSyncCloud} onChange={e => setRotSyncCloud(e.target.checked)} />
-          {t("同步新的口令加密密钥备份到服务器", "Sync new wrapped backup")}
-        </label>
-        <button type="submit" className="st-btn st-primary" disabled={action.busy || !session || rotPass.trim().length < 6}>
-          {session ? t("一键更换密钥并重加密全部私密内容", "Rotate Key & Re-encrypt All") : t("请先在本页顶部解锁当前私钥后再更换", "Unlock current key above first")}
-        </button>
-      </form>
-    </section>
+            {utilTab === "keys" && (
+              serverKeys.length === 0 ? (
+                <p className="kv-sub">
+                  {demo
+                    ? t("演示模式仅保存本机 IndexedDB 密钥；正式账号登录后会展示云端登记的全部 SM2 公钥与吊销记录。", "Demo mode keeps keys locally in browser IndexedDB.")
+                    : t("账户下尚未登记任何 SM2 公钥。", "No SM2 keys registered yet.")}
+                </p>
+              ) : (
+                <div className="kv-keylist">
+                  {serverKeys.map(k => (
+                    <div key={k.id} className="kv-keyitem">
+                      <div className="kv-keyitem-meta">
+                        <strong>{k.label}</strong>{" "}
+                        <span className="cm-badge" style={{ padding: "1px 8px", fontSize: 11 }}>
+                          {k.status === "active" ? t("使用中", "active") : k.status === "revoked" ? t("已吊销", "revoked") : t("已轮换", "rotated")}
+                        </span>
+                        <p><code>{k.kid}</code> · fp <code>{k.fingerprint}</code></p>
+                      </div>
+                      <div className="cm-row">
+                        <Copy value={k.public_key} t={t} />
+                        {k.status === "active" && (
+                          <button type="button" className="st-btn kv-btn-xs" disabled={action.busy} onClick={() => handleRevokeServerKey(k.kid)}>
+                            {t("吊销", "Revoke")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
 
-    <section className="st-panel st-stack">
-      <div className="cm-between">
-        <div>
-          <h2 className="st-title">{t("老数据存量加密与组件加固", "Legacy Data Encryption & Secret Scan")}</h2>
-          <p className="st-muted" style={{ marginTop: 4 }}>
-            {t("在知识库空间页点击「🔐 存量加密」，可多选历史普通文章批量转为全篇 SM2+SM4 私密文档，或自动扫描其中明文密码、Token 与数据库连接串并原地转换为交互式国密密码组件（支持同步销毁旧历史明文版本）。", "Open Library and click Encrypt Legacy to batch-seal full articles or scan credentials into interactive Vault cards.")}
-          </p>
+            {utilTab === "collab" && (
+              <div className="kv-form">
+                <form className="kv-form" onSubmit={handleAddCollab}>
+                  <div className="kv-field-row">
+                    <label className="kv-field">
+                      <span>{t("协作者名称", "Label")}</span>
+                      <input className="st-field" value={collabLabel} onChange={e => setCollabLabel(e.target.value)} placeholder={t("例如：运维伙伴", "Ops Partner")} />
+                    </label>
+                    <label className="kv-field">
+                      <span>{t("SM2 公钥 (04...130位)", "SM2 Public Key")}</span>
+                      <input className="st-field" value={collabPubHex} onChange={e => setCollabPubHex(e.target.value)} placeholder="04..." />
+                    </label>
+                  </div>
+                  <button type="submit" className="st-btn kv-btn-xs" style={{ width: "fit-content" }} disabled={action.busy || !collabPubHex.trim()}>
+                    {t("加入受信接收方", "Add Recipient")}
+                  </button>
+                </form>
+                {extraRecipients.length > 0 && (
+                  <div className="kv-keylist">
+                    {extraRecipients.map(r => (
+                      <div key={r.publicKey} className="kv-keyitem">
+                        <div className="kv-keyitem-meta">
+                          <strong>{r.label || r.kid}</strong>
+                          <p><code>{r.fingerprint}</code></p>
+                        </div>
+                        <button type="button" className="cm-action" style={{ minHeight: 26, fontSize: 12 }} onClick={() => handleRemoveCollab(r.publicKey)}>
+                          {t("移除", "Remove")}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {utilTab === "import" && (
+              <form className="kv-form" onSubmit={handleImport}>
+                <label className="kv-field">
+                  <span>{t("粘贴 .xingyu-key.json 或 64 位 SM2 私钥", "Backup JSON or 64-hex private key")}</span>
+                  <textarea className="st-field" rows={2} value={importText} onChange={e => setImportText(e.target.value)} placeholder='{"v":1,...} 或 64 位私钥' />
+                </label>
+                <div className="kv-field-row">
+                  <label className="kv-field">
+                    <span>{t("备份解密口令 / 新保护口令", "Passphrase")}</span>
+                    <input className="st-field" type="password" value={importPass} onChange={e => setImportPass(e.target.value)} />
+                  </label>
+                  <div className="kv-field" style={{ justifyContent: "flex-end" }}>
+                    <button type="submit" className="st-btn st-primary" disabled={action.busy || !importText.trim() || !importPass}>
+                      {t("导入并激活", "Import & Unlock")}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </section>
         </div>
-        <a className="st-btn st-primary" href={studioUrl("library", demo)} data-route-transition="none">
-          {t("前往知识库迁移老数据", "Open Library Migration")}
-        </a>
-      </div>
-    </section>
 
-    {action.feedback}
-  </div>;
+        {/* Right column: Cloud MCP Lease + Compromise Key Rotation */}
+        <div className="kv-col">
+          <section className="st-panel kv-card st-stack">
+            <div className="kv-head">
+              <div>
+                <h2 className="st-title">{t("云端 AI / MCP 临时授权", "Cloud AI / MCP Ephemeral Unlock")}</h2>
+                <p className="kv-sub">
+                  {t(
+                    "默认全锁定（AI 仅见 [E2EE_LOCKED]）。开启后仅在引擎 RAM 暂存私钥与搜索种子，不落盘，到期自动擦除。",
+                    "RAM-only temporary lease so remote MCP tools can search & read E2EE docs.",
+                  )}
+                </p>
+              </div>
+              <span className="cm-badge">{mcpStatus.unlocked ? t("已授权", "Unlocked") : t("已锁定", "Locked")}</span>
+            </div>
+            {mcpStatus.unlocked ? (
+              <div className="kv-pill-row">
+                <span className="kv-sub" style={{ margin: 0 }}>
+                  {t("到期：", "Expires: ")}
+                  <code>{mcpStatus.expires_at ? new Date(mcpStatus.expires_at).toLocaleString() : "-"}</code>
+                </span>
+                <button type="button" className="st-btn st-primary kv-btn-xs" onClick={handleDisableMcp} disabled={action.busy}>
+                  {t("立即撤销并擦除", "Lock Now")}
+                </button>
+              </div>
+            ) : (
+              <div className="kv-pill-row">
+                <div className="kv-subtabs">
+                  {([15, 30, 60] as const).map(m => (
+                    <button key={m} type="button" aria-pressed={mcpTtl === m} onClick={() => setMcpTtl(m)}>
+                      {m} {t("分钟", "m")}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="st-btn st-primary kv-btn-xs" disabled={action.busy || !session} onClick={handleEnableMcp}>
+                  {session ? t("授权云端 AI 解密", "Enable MCP Unlock") : t("需先解锁左侧私钥", "Unlock key first")}
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className="st-panel kv-card st-stack">
+            <div className="kv-head">
+              <div>
+                <h2 className="st-title">{t("密钥更换与泄露应急轮换", "Key Replacement & Rotation")}</h2>
+                <p className="kv-sub">
+                  {t(
+                    "生成新一对 SM2 密钥，在本地解开全部私密文章/行内密文并用新公钥重加密；泄露的旧私钥无法再解当前密文。",
+                    "Generates fresh SM2 pair, re-seals all E2EE docs & secrets, and invalidates leaked key.",
+                  )}
+                </p>
+              </div>
+            </div>
+            <form className="kv-form" onSubmit={handleRotate}>
+              <div className="kv-field-row">
+                <label className="kv-field">
+                  <span>{t("新密钥名称", "New label")}</span>
+                  <input className="st-field" value={rotLabel} onChange={e => setRotLabel(e.target.value)} placeholder={t("例如：2026-Q4 更换主密钥", "2026-Q4 Key")} />
+                </label>
+                <label className="kv-field">
+                  <span>{t("新保护口令（≥ 6 位）", "New passphrase")}</span>
+                  <input className="st-field" type="password" minLength={6} required value={rotPass} onChange={e => setRotPass(e.target.value)} />
+                </label>
+              </div>
+              <div className="kv-checks">
+                <label className="kv-check">
+                  <input type="checkbox" checked={rotRevokeOld} onChange={e => setRotRevokeOld(e.target.checked)} />
+                  <span>{t("按私钥泄露处理：吊销旧密钥 (revoked) 并清空云端 MCP 内存缓存", "Revoke old key & wipe Cloud MCP RAM")}</span>
+                </label>
+                <label className="kv-check">
+                  <input type="checkbox" checked={rotPurgeHistory} onChange={e => setRotPurgeHistory(e.target.checked)} />
+                  <span>{t("清空旧版历史快照与遗留明文分片（防旧密钥溯源历史）", "Purge old document_versions snapshots")}</span>
+                </label>
+                <label className="kv-check">
+                  <input type="checkbox" checked={rotSyncCloud} onChange={e => setRotSyncCloud(e.target.checked)} />
+                  <span>{t("同步新的口令加密密钥备份到服务器", "Sync new wrapped backup")}</span>
+                </label>
+              </div>
+              <button type="submit" className="st-btn st-primary" disabled={action.busy || !session || rotPass.trim().length < 6}>
+                {session ? t("一键更换密钥并重加密全部私密内容", "Rotate Key & Re-encrypt All") : t("请先在左侧解锁当前私钥后再更换", "Unlock current key first")}
+              </button>
+            </form>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
 }

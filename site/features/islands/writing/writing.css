@@ -1600,6 +1600,10 @@ html[data-theme="dark"] .wr-ipop {
   align-items: center;
   gap: 6px;
 }
+.wr-ipop-row .st-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .wr-ipop-input,
 .wr-ipop-textarea {
   flex: 1 1 auto;
