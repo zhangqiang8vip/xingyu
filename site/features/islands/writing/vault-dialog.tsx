@@ -5,6 +5,8 @@ import {
   createAndSaveKeyPair,
   fetchServerE2EEKeys,
   importPrivateKeyBackup,
+  loadKnownRecipients,
+  unlockKeySessionQuick,
   unlockLocalOrCloudKey,
 } from "@/features/crypto/client-sync";
 import { sm2Fingerprint } from "@/features/crypto/sm2";
@@ -12,7 +14,9 @@ import {
   getUnlockedKeySession,
   loadLocalWrappedKeyRing,
   openVaultBlock,
+  parseInlineVaultToken,
   parseVaultBlock,
+  sealInlineVaultToken,
   sealVaultBlock,
   vaultSecretToMarkdown,
   type RecipientPublicKey,
@@ -25,34 +29,7 @@ import { Icon } from "../icons";
 import { Modal } from "./common";
 
 const COLLAB_STORAGE_KEY = "xingyu:e2ee:extra-recipients";
-
-export function loadKnownRecipients(session: UnlockedKeyIdentity | null): RecipientPublicKey[] {
-  const map = new Map<string, RecipientPublicKey>();
-  if (session) {
-    map.set(session.publicHex, {
-      kid: session.kid,
-      publicKey: session.publicHex,
-      fingerprint: sm2Fingerprint(session.publicHex),
-      label: session.label || "当前主私钥",
-    });
-  }
-  if (typeof window !== "undefined") {
-    try {
-      const raw = localStorage.getItem(COLLAB_STORAGE_KEY);
-      if (raw) {
-        const list = JSON.parse(raw) as RecipientPublicKey[];
-        if (Array.isArray(list)) {
-          for (const item of list) {
-            if (item?.publicKey && !map.has(item.publicKey)) map.set(item.publicKey, item);
-          }
-        }
-      }
-    } catch {
-      // ignore invalid storage
-    }
-  }
-  return Array.from(map.values());
-}
+export { loadKnownRecipients };
 
 function generateStrongPassword(len = 20): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_=+";
@@ -723,5 +700,252 @@ export function VaultBlockEditModal({
         </form>
       )}
     </Modal>
+  );
+}
+
+export type InlineVaultTarget = {
+  rawSource: string;
+  isInline: boolean;
+  anchor: { left: number; top: number; bottom: number };
+};
+
+export function InlineVaultPopover({
+  target,
+  demo,
+  t,
+  onSaveMarkdown,
+  onUnwrapPlain,
+  onClose,
+}: {
+  target: InlineVaultTarget;
+  demo: boolean;
+  t: (zh: string, en: string) => string;
+  onSaveMarkdown: (nextMarkdown: string) => void;
+  onUnwrapPlain: (plainMarkdown: string) => void;
+  onClose: () => void;
+}) {
+  const [session, setSession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
+  const parsedEnv: VaultBlockEnvelope | null = target.isInline
+    ? parseInlineVaultToken(target.rawSource)
+    : parseVaultBlock(target.rawSource);
+
+  let initialSecret: VaultSecretPayload | null = null;
+  let openErr = "";
+  if (parsedEnv && session) {
+    try {
+      initialSecret = openVaultBlock(parsedEnv, session.privateHex);
+    } catch (e) {
+      openErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  const [passInput, setPassInput] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockErr, setUnlockErr] = useState("");
+  const [title, setTitle] = useState(() => initialSecret?.title ?? parsedEnv?.title ?? "");
+  const [username, setUsername] = useState(() => initialSecret?.username ?? "");
+  const [password, setPassword] = useState(() => initialSecret?.password ?? "");
+  const [url, setUrl] = useState(() => initialSecret?.url ?? "");
+  const [notes, setNotes] = useState(() => initialSecret?.notes ?? "");
+  const [copied, setCopied] = useState(false);
+
+  const isSimpleSingle = Boolean(
+    target.isInline ||
+    (!username && !url && !(initialSecret?.fields?.length) && !(notes && notes.includes("\n"))),
+  );
+  const simpleText = password || notes;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  function syncFromOpened(sec: VaultSecretPayload) {
+    setTitle(sec.title);
+    setUsername(sec.username ?? "");
+    setPassword(sec.password ?? "");
+    setUrl(sec.url ?? "");
+    setNotes(sec.notes ?? "");
+  }
+
+  async function handleUnlock(e: FormEvent) {
+    e.preventDefault();
+    if (!passInput.trim() || !parsedEnv) return;
+    setUnlockBusy(true);
+    setUnlockErr("");
+    try {
+      const id = await unlockKeySessionQuick(passInput, demo);
+      const opened = openVaultBlock(parsedEnv, id.privateHex);
+      setSession(id);
+      syncFromOpened(opened);
+      setPassInput("");
+    } catch (err) {
+      setUnlockErr(err instanceof Error ? err.message : t("口令错误或私钥不匹配", "Invalid passphrase or key"));
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
+
+  function handleSave(e: FormEvent) {
+    e.preventDefault();
+    if (!session || !parsedEnv) return;
+    const recipients = loadKnownRecipients(session);
+    if (target.isInline) {
+      const plain = simpleText.trim();
+      if (!plain) {
+        onUnwrapPlain("");
+        return;
+      }
+      const { markdown } = sealInlineVaultToken(plain, recipients, title.trim() || parsedEnv.title);
+      onSaveMarkdown(markdown);
+      return;
+    }
+    const cleanTitle = title.trim() || parsedEnv.title || t("加密凭据", "Secret");
+    const isProse = !username.trim() && !url.trim() && !(initialSecret?.fields?.length) && !password;
+    const nextEnv = sealVaultBlock(
+      {
+        title: cleanTitle,
+        ...(username.trim() ? { username: username.trim() } : {}),
+        ...(password ? { password } : {}),
+        ...(url.trim() ? { url: url.trim() } : {}),
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
+        ...(initialSecret?.fields?.length ? { fields: initialSecret.fields } : {}),
+      },
+      recipients,
+      { publicTitle: cleanTitle, mode: isProse ? "text" : "credentials" },
+    );
+    onSaveMarkdown("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
+  }
+
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const left = Math.max(12, Math.min(target.anchor.left, vw - 376));
+  const top = Math.max(12, Math.min(target.anchor.bottom + 8, vh - 220));
+
+  return (
+    <>
+      <div className="wr-ipop-backdrop" onMouseDown={onClose} />
+      <div
+        className="wr-ipop"
+        role="dialog"
+        aria-label={t("私密字段", "Secret")}
+        style={{ left: `${left}px`, top: `${top}px` }}
+        onMouseDown={e => e.stopPropagation()}
+      >
+        {!parsedEnv ? (
+          <p className="wr-alert" style={{ margin: 0 }}>{t("无效密文令牌", "Invalid secret token")}</p>
+        ) : !session || !initialSecret ? (
+          <form onSubmit={handleUnlock} style={{ display: "grid", gap: 6 }}>
+            <div className="wr-ipop-row">
+              <input
+                type="password"
+                className="wr-ipop-input"
+                placeholder={t("输入私钥口令（或贴入 SM2 私钥）回车查看…", "Passphrase or SM2 private hex…")}
+                value={passInput}
+                onChange={e => setPassInput(e.target.value)}
+                autoFocus
+              />
+              <button type="submit" className="st-btn st-primary" disabled={unlockBusy}>
+                {unlockBusy ? "…" : t("确认", "OK")}
+              </button>
+            </div>
+            {(unlockErr || openErr) && (
+              <span style={{ fontSize: 12, color: "#c93b3b" }}>{unlockErr || openErr}</span>
+            )}
+          </form>
+        ) : (
+          <form onSubmit={handleSave} style={{ display: "grid", gap: 8 }}>
+            {isSimpleSingle ? (
+              <input
+                type="text"
+                className="wr-ipop-input"
+                style={{ fontFamily: "var(--font-mono, monospace)" }}
+                value={simpleText}
+                onChange={e => {
+                  const v = e.target.value;
+                  if (password && !notes) setPassword(v);
+                  else setNotes(v);
+                }}
+                autoFocus
+              />
+            ) : (
+              <>
+                <input
+                  type="text"
+                  className="wr-ipop-input"
+                  placeholder={t("标签名称", "Label")}
+                  value={title}
+                  onChange={e => setTitle(e.target.value)}
+                />
+                {username !== "" && (
+                  <input
+                    type="text"
+                    className="wr-ipop-input"
+                    placeholder={t("账号", "Username")}
+                    value={username}
+                    onChange={e => setUsername(e.target.value)}
+                  />
+                )}
+                {password !== "" && (
+                  <input
+                    type="text"
+                    className="wr-ipop-input"
+                    style={{ fontFamily: "var(--font-mono, monospace)" }}
+                    placeholder={t("密码 / 密钥", "Secret")}
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                  />
+                )}
+                {(notes !== "" || !password) && (
+                  <textarea
+                    rows={3}
+                    className="wr-ipop-textarea"
+                    placeholder={t("加密正文 / 备注", "Encrypted notes")}
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                  />
+                )}
+              </>
+            )}
+            <div className="wr-ipop-actions">
+              <div className="wr-ipop-btns">
+                <button
+                  type="button"
+                  className="st-btn"
+                  onClick={() => {
+                    const textToCopy = isSimpleSingle ? simpleText : (password || notes || username);
+                    if (!textToCopy) return;
+                    void navigator.clipboard?.writeText(textToCopy);
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1400);
+                  }}
+                >
+                  {copied ? t("已复制", "Copied") : t("复制", "Copy")}
+                </button>
+                <button
+                  type="button"
+                  className="st-btn"
+                  onClick={() => {
+                    const plain = target.isInline
+                      ? simpleText
+                      : vaultSecretToMarkdown({ ...initialSecret!, title, username, password, url, notes });
+                    onUnwrapPlain(plain);
+                  }}
+                >
+                  {t("变回明文", "To Plaintext")}
+                </button>
+              </div>
+              <div className="wr-ipop-btns">
+                <button type="button" className="st-btn" onClick={onClose}>{t("隐藏", "Hide")}</button>
+                <button type="submit" className="st-btn st-primary">{t("保存", "Save")}</button>
+              </div>
+            </div>
+          </form>
+        )}
+      </div>
+    </>
   );
 }

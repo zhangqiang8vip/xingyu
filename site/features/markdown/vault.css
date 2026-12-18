@@ -1,110 +1,248 @@
-.xy-vault {
-  margin: 10px 0;
-  border: 1px solid rgba(17, 104, 220, 0.2);
+/* Seamless ("无感") inline & card-row Guomi Vault styles */
+.xy-ivault-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: baseline;
+  max-width: 100%;
+}
+
+.xy-ivault-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  margin: 0 1px;
+  border: none;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink, #141c28);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.9em;
+  line-height: 1.45;
+  letter-spacing: 0.8px;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.xy-ivault-btn:hover {
+  background: rgba(17, 104, 220, 0.11);
+  color: #0f56b3;
+}
+
+[data-theme="dark"] .xy-ivault-btn {
+  background: rgba(255, 255, 255, 0.09);
+  color: #e6edf7;
+}
+
+[data-theme="dark"] .xy-ivault-btn:hover {
+  background: rgba(96, 165, 250, 0.2);
+  color: #93c5fd;
+}
+
+.xy-ivault-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  margin: 0 1px;
+  border: none;
+  border-bottom: 1px dashed rgba(16, 145, 95, 0.55);
+  border-radius: 4px;
+  background: rgba(16, 145, 95, 0.09);
+  color: var(--ink, #141c28);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.92em;
+  line-height: 1.45;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+[data-theme="dark"] .xy-ivault-open {
+  background: rgba(16, 145, 95, 0.18);
+  color: #d1fae5;
+}
+
+.xy-ivault-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.xy-ivault-micro {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.14));
+  background: var(--paper, #ffffff);
+  color: var(--muted, #5c6a7d);
+  font-family: var(--sans, inherit);
+  font-size: 11px;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.xy-ivault-micro:hover {
+  color: var(--ink, #141c28);
+  border-color: rgba(17, 104, 220, 0.35);
+}
+
+[data-theme="dark"] .xy-ivault-micro {
+  background: rgba(255, 255, 255, 0.07);
+  color: #cbd5e1;
+}
+
+.xy-ivault-pop {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 260px;
+  max-width: min(360px, 86vw);
+  padding: 8px 9px;
   border-radius: 10px;
-  background: rgba(17, 104, 220, 0.035);
-  padding: 8px 12px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.16));
+  background: var(--paper, #ffffff);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  font-family: var(--sans, inherit);
 }
 
-[data-theme="dark"] .xy-vault {
-  background: rgba(56, 139, 253, 0.08);
-  border-color: rgba(110, 168, 254, 0.26);
+[data-theme="dark"] .xy-ivault-pop {
+  background: #172030;
+  border-color: rgba(148, 163, 184, 0.25);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
 }
 
-.xy-vault.is-unlocked {
-  border-color: rgba(16, 145, 95, 0.28);
-  background: rgba(16, 145, 95, 0.04);
+.xy-ivault-pop-form {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
 }
 
-[data-theme="dark"] .xy-vault.is-unlocked {
-  background: rgba(16, 145, 95, 0.1);
+.xy-ivault-pop-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.18));
+  background: var(--paper, #fff);
+  color: var(--ink, #141c28);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.xy-ivault-pop-input:focus {
+  border-color: #1168dc;
+}
+
+[data-theme="dark"] .xy-ivault-pop-input {
+  background: rgba(15, 23, 42, 0.65);
+  color: #f1f5f9;
+}
+
+.xy-ivault-pop-go {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: none;
+  background: #1168dc;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.xy-ivault-pop-err {
+  font-size: 11.5px;
+  color: #c93b3b;
+}
+
+.xy-ivault-pop-hint {
+  font-size: 11px;
+  color: var(--muted, #5c6a7d);
+}
+
+/* Fenced xingyu-vault block: whisper-quiet by default, expands neatly when active */
+.xy-vault {
+  position: relative;
+  margin: 5px 0;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+}
+
+.xy-vault.is-expanded {
+  margin: 8px 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.025);
+}
+
+[data-theme="dark"] .xy-vault.is-expanded {
+  border-color: rgba(148, 163, 184, 0.2);
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .xy-vault-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .xy-vault-bar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex: 1 1 220px;
+  flex-wrap: wrap;
 }
 
-.xy-vault-lock-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: rgba(17, 104, 220, 0.1);
-  font-size: 13px;
-  flex-shrink: 0;
-}
-
-.xy-vault.is-unlocked .xy-vault-lock-icon {
-  background: rgba(16, 145, 95, 0.14);
-}
-
-.xy-vault-title {
-  font-size: 13px;
-  font-weight: 600;
+.xy-vault-label {
+  font-size: 13.5px;
+  font-weight: 500;
   color: var(--ink, #141c28);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.xy-vault-dots {
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 13px;
-  letter-spacing: 1px;
-  color: var(--muted, #5c6a7d);
-  user-select: none;
-}
-
-.xy-vault-inline-val {
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 12.5px;
-  color: var(--ink, #141c28);
-  background: rgba(15, 23, 42, 0.04);
-  padding: 2px 7px;
-  border-radius: 6px;
-  word-break: break-all;
-}
-
-[data-theme="dark"] .xy-vault-inline-val {
-  background: rgba(255, 255, 255, 0.08);
 }
 
 .xy-vault-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
 .xy-vault-btn,
 .xy-vault-mini-btn {
-  padding: 3px 9px;
-  border-radius: 7px;
+  padding: 2px 8px;
+  border-radius: 6px;
   border: 1px solid var(--line, rgba(15, 23, 42, 0.14));
   background: var(--paper, #fff);
-  color: var(--ink, #141c28);
+  color: var(--muted, #5c6a7d);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
 }
 
+.xy-vault-btn:hover,
+.xy-vault-mini-btn:hover {
+  color: var(--ink, #141c28);
+}
+
 [data-theme="dark"] .xy-vault-btn,
 [data-theme="dark"] .xy-vault-mini-btn {
   background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
 }
 
 .xy-vault .xy-vault-btn.is-primary {
@@ -112,10 +250,6 @@
   border-color: #1168dc;
   color: #ffffff;
   font-weight: 600;
-}
-
-.xy-vault-btn.is-subtle {
-  opacity: 0.78;
 }
 
 .xy-vault-form {
@@ -147,15 +281,15 @@
 }
 
 .xy-vault-err {
-  margin: 6px 0 0;
+  margin: 5px 0 0;
   font-size: 12px;
   color: #c93b3b;
 }
 
 .xy-vault-open-body {
-  margin-top: 8px;
+  margin-top: 7px;
+  padding-top: 7px;
   border-top: 1px dashed var(--line, rgba(15, 23, 42, 0.12));
-  padding-top: 8px;
 }
 
 .xy-vault-rows {
@@ -166,7 +300,7 @@
 
 .xy-vault-row {
   display: grid;
-  grid-template-columns: 92px 1fr auto;
+  grid-template-columns: 88px 1fr auto;
   align-items: center;
   gap: 8px;
   padding: 4px 8px;
@@ -198,8 +332,8 @@
 
 .xy-vault-prose {
   margin: 0;
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
   border-left: 2.5px solid #10915f;
   background: rgba(16, 145, 95, 0.06);
   color: var(--ink, #141c28);

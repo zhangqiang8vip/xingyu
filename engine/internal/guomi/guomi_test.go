@@ -73,6 +73,16 @@ func TestSM2AndSM4EnvelopeRoundtrip(t *testing.T) {
 	if cnt != 1 || !containsSubstr(unwrapped, "secret") {
 		t.Fatalf("DecryptMarkdownVaults failed (cnt=%d): %s", cnt, unwrapped)
 	}
+
+	_, inlineJSON, err := SealVaultEnvelope(VaultPayload{Title: "API Key", Notes: "sk-inline-test-999"}, "sm2-test", pub, "ops", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlineMD := "密钥：`xyv1:" + base64.RawURLEncoding.EncodeToString([]byte(inlineJSON)) + "`，不要泄露"
+	unwrappedInline, cntInline := DecryptMarkdownVaults(inlineMD, priv)
+	if cntInline != 1 || unwrappedInline != "密钥：sk-inline-test-999，不要泄露" {
+		t.Fatalf("inline DecryptMarkdownVaults failed (cnt=%d): %s", cntInline, unwrappedInline)
+	}
 }
 
 func containsSubstr(s, sub string) bool {

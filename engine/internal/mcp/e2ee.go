@@ -100,6 +100,7 @@ func (s *Server) ResolveMCPKeyForEncrypt(ctx context.Context, pc *domain.Princip
 }
 
 var mcpVaultStripPattern = regexp.MustCompile("(?s)```xingyu-vault\\s*\\n(.*?)```")
+var mcpVaultInlinePattern = regexp.MustCompile("`xyv1:([A-Za-z0-9_-]+)`")
 
 func splitMarkdownForBlindIndex(title, summary, md string) []string {
 	clean := mcpVaultStripPattern.ReplaceAllStringFunc(md, func(full string) string {
@@ -113,6 +114,19 @@ func splitMarkdownForBlindIndex(title, summary, md string) []string {
 		}
 		if json.Unmarshal([]byte(m[1]), &hdr) == nil {
 			return strings.TrimSpace(hdr.Title + " " + hdr.Hint)
+		}
+		return "加密凭据"
+	})
+	clean = mcpVaultInlinePattern.ReplaceAllStringFunc(clean, func(full string) string {
+		rawJSON, ok := guomi.ParseInlineVaultToken(full)
+		if !ok {
+			return "加密凭据"
+		}
+		var hdr struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal([]byte(rawJSON), &hdr) == nil && strings.TrimSpace(hdr.Title) != "" {
+			return strings.TrimSpace(hdr.Title)
 		}
 		return "加密凭据"
 	})

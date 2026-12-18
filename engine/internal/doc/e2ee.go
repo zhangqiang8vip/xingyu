@@ -174,7 +174,7 @@ func (s *Service) PurgePlaintextHistory(ctx context.Context, pc *domain.Principa
 	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "editor"); err != nil {
 		return 0, err
 	}
-	hasVault := strings.Contains(contentMD, "```"+"xingyu-vault")
+	hasVault := strings.Contains(contentMD, "```"+"xingyu-vault") || strings.Contains(contentMD, "`xyv1:")
 	if !e2eeEnabled && !hasVault {
 		return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "only e2ee_enabled or vault-embedded documents can purge plaintext history", nil)
 	}
@@ -218,7 +218,7 @@ func (s *Service) ListVaultDocuments(ctx context.Context, pc *domain.PrincipalCo
 	}
 	out := make([]Document, 0)
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "SELECT id, tenant_id, workspace_id, space_id, slug, title, summary, ownership_type, owner_principal_id, head_version, head_version_id, content_markdown, content_sha256, tags, e2ee_enabled, e2ee_kid, e2ee_alg, lifecycle_status, security_epoch, created_at, updated_at FROM documents WHERE space_id = ANY($1::uuid[]) AND deleted_at IS NULL AND lifecycle_status = 'active' AND (e2ee_enabled = TRUE OR content_markdown LIKE '%```xingyu-vault%') ORDER BY updated_at DESC LIMIT 200", readable)
+		rows, err := tx.Query(ctx, "SELECT id, tenant_id, workspace_id, space_id, slug, title, summary, ownership_type, owner_principal_id, head_version, head_version_id, content_markdown, content_sha256, tags, e2ee_enabled, e2ee_kid, e2ee_alg, lifecycle_status, security_epoch, created_at, updated_at FROM documents WHERE space_id = ANY($1::uuid[]) AND deleted_at IS NULL AND lifecycle_status = 'active' AND (e2ee_enabled = TRUE OR content_markdown LIKE '%```xingyu-vault%' OR content_markdown LIKE '%`xyv1:%') ORDER BY updated_at DESC LIMIT 200", readable)
 		if err != nil {
 			return err
 		}

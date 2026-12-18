@@ -12,6 +12,7 @@ import {
   openE2eeChunk,
   openE2eeDocument,
   parseE2eeDocument,
+  parseInlineVaultToken,
   rotateEmbeddedVaultBlocks,
   saveLocalWrappedKeyRing,
   sealE2eeChunk,
@@ -167,20 +168,76 @@ export async function importPrivateKeyBackup(
   return unlocked;
 }
 
+const COLLAB_STORAGE_KEY = "xingyu:e2ee:extra-recipients";
+
+export function loadKnownRecipients(session: UnlockedKeyIdentity | null): RecipientPublicKey[] {
+  const map = new Map<string, RecipientPublicKey>();
+  if (session) {
+    map.set(session.publicHex, {
+      kid: session.kid,
+      publicKey: session.publicHex,
+      fingerprint: sm2Fingerprint(session.publicHex),
+      label: session.label || "当前主私钥",
+    });
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(COLLAB_STORAGE_KEY);
+      if (raw) {
+        const list = JSON.parse(raw) as RecipientPublicKey[];
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (item?.publicKey && !map.has(item.publicKey)) map.set(item.publicKey, item);
+          }
+        }
+      }
+    } catch {
+      // ignore invalid storage
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Quick interactive unlock used right inside inline secret clicks:
+ * accepts either the local/cloud backup passphrase OR a pasted 64-hex SM2 private key.
+ */
+export async function unlockKeySessionQuick(
+  passphraseOrPrivateHex: string,
+  demo = false,
+): Promise<UnlockedKeyIdentity> {
+  const clean = passphraseOrPrivateHex.trim();
+  if (!clean) {
+    throw new Error("请输入私钥口令或粘贴 SM2 私钥");
+  }
+  const maybeHex = clean.replace(/^0x/i, "");
+  if (/^[0-9a-fA-F]{64}$/.test(maybeHex)) {
+    const unlocked = createKeyIdentityFromPrivateHex(maybeHex);
+    setUnlockedKeySession(unlocked);
+    return unlocked;
+  }
+  return unlockLocalOrCloudKey(clean, demo);
+}
+
 export async function clearLocalKeyAndLock(): Promise<void> {
   setUnlockedKeySession(null);
   await clearLocalWrappedKeyRing();
 }
 
 export function splitPlaintextForSearch(title: string, summary: string, markdown: string) {
-  const sanitized = markdown.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
-    try {
-      const parsed = JSON.parse(body.trim()) as { title?: string; hint?: string };
-      return [parsed.title || "加密凭据", parsed.hint || ""].filter(Boolean).join(" · ");
-    } catch {
-      return "加密凭据";
-    }
-  });
+  const sanitized = markdown
+    .replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
+      try {
+        const parsed = JSON.parse(body.trim()) as { title?: string; hint?: string };
+        return [parsed.title || "加密凭据", parsed.hint || ""].filter(Boolean).join(" · ");
+      } catch {
+        return "加密凭据";
+      }
+    })
+    .replace(/`xyv1:([A-Za-z0-9_-]+)`/g, full => {
+      const parsed = parseInlineVaultToken(full);
+      return parsed?.title || "加密凭据";
+    });
   const lines = sanitized.split(/\r?\n/);
   const slices: Array<{ start_line: number; end_line: number; ast_path: string; text: string }> = [];
   let buf: string[] = [];

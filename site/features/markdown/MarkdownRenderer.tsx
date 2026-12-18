@@ -19,6 +19,7 @@ import type { VaultBlockEnvelope } from "../crypto/vault";
 
 const MarkdownMathView = lazy(() => import("./MarkdownMathView"));
 const MarkdownVaultBlock = lazy(() => import("./MarkdownVaultBlock"));
+const InlineVaultChip = lazy(() => import("./MarkdownVaultBlock").then(m => ({ default: m.InlineVaultChip })));
 
 function parseVaultEnvelopeHeader(source: string): VaultBlockEnvelope | null {
   try {
@@ -132,11 +133,13 @@ const markdownSchema = {
 const MarkdownRenderer = memo(function MarkdownRenderer({
   children,
   previewToken,
+  demo = false,
   onUnwrapVaultBlock,
   onUpdateVaultBlock,
 }: {
   children: string;
   previewToken?: string;
+  demo?: boolean;
   onUnwrapVaultBlock?: (rawSource: string, plaintextMarkdown: string) => void;
   onUpdateVaultBlock?: (rawSource: string, nextFenceMarkdown: string) => void;
 }) {
@@ -188,6 +191,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
               <Suspense fallback={<div className="st-muted">🔐 {vaultEnv.title}</div>}>
                 <MarkdownVaultBlock
                   envelope={vaultEnv}
+                  demo={demo}
                   onUnwrap={onUnwrapVaultBlock ? plain => onUnwrapVaultBlock(source, plain) : undefined}
                   onUpdate={onUpdateVaultBlock ? nextFence => onUpdateVaultBlock(source, nextFence) : undefined}
                 />
@@ -211,6 +215,21 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
       code({ className, children: codeChildren, ...props }) {
         const language = /language-(\S+)/.exec(className || "")?.[1];
         if (language === "mermaid") return <MarkdownMermaid chart={String(codeChildren).replace(/\n$/, "")} />;
+        if (!className) {
+          const rawInline = readNodeText(codeChildren).trim();
+          if (rawInline.startsWith("xyv1:") && !rawInline.includes("\n")) {
+            return (
+              <Suspense fallback={<span className="xy-ivault-btn">••••••••••••</span>}>
+                <InlineVaultChip
+                  rawToken={rawInline}
+                  demo={demo}
+                  onUnwrap={onUnwrapVaultBlock ? plain => onUnwrapVaultBlock(`\`${rawInline}\``, plain) : undefined}
+                  onUpdate={onUpdateVaultBlock ? nextMd => onUpdateVaultBlock(`\`${rawInline}\``, nextMd) : undefined}
+                />
+              </Suspense>
+            );
+          }
+        }
         return <code className={className} {...props}>{codeChildren}</code>;
       },
       details({ children: detailChildren, ...props }) {

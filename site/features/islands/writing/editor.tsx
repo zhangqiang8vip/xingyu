@@ -5,9 +5,12 @@ import { syncBlindedSearchIndex } from "@/features/crypto/client-sync";
 import {
   E2EE_SUITE,
   getUnlockedKeySession,
+  markdownContainsVault,
   openE2eeDocument,
   parseE2eeDocument,
+  parseInlineVaultToken,
   sealE2eeDocument,
+  sealInlineVaultToken,
   sealVaultBlock,
   subscribeKeySession,
   type DocumentSecretPayload,
@@ -25,7 +28,7 @@ import { Modal, Pending, useRead, useTask } from "./common";
 import type { Draft, Space } from "./demo";
 import { PublishDialog } from "./publish";
 import { HistoryDialog, ReviewDialog } from "./review";
-import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog, VaultBlockEditModal, CipherPreviewPanel, ModeSwitchDialog, type CipherSnapshot } from "./vault-dialog";
+import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog, InlineVaultPopover, CipherPreviewPanel, ModeSwitchDialog, type CipherSnapshot, type InlineVaultTarget } from "./vault-dialog";
 import { LegacyEncryptDialog } from "./legacy-encrypt-dialog";
 import type { VditorSurfaceHandle } from "./vditor-surface";
 
@@ -284,7 +287,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [tagList, setTagList] = useState<string[]>(() => initialState.baseline.tags);
   const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
-  const [editingVaultSource, setEditingVaultSource] = useState<string | null>(null);
+  const [editingVaultTarget, setEditingVaultTarget] = useState<InlineVaultTarget | null>(null);
   const [scanLegacyOpen, setScanLegacyOpen] = useState(false);
   const [selectionToSeal, setSelectionToSeal] = useState<string | null>(null);
   const [cipherPreview, setCipherPreview] = useState<CipherSnapshot | null>(null);
@@ -574,6 +577,11 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           return "\n__VAULT_CARD__:加密凭据\n";
         }
       })
+      .replace(/`xyv1:([A-Za-z0-9_-]+)`/g, full => {
+        vaultCount++;
+        const parsed = parseInlineVaultToken(full);
+        return ` 🔐[${parsed?.title || "••••••••"}] `;
+      })
       .split(/\r?\n/);
 
     const redactedLines: string[] = [];
@@ -622,33 +630,41 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   function applySelectionEncryption(pickedRaw: string, activeKey: UnlockedKeyIdentity) {
     const picked = pickedRaw.trim();
     if (!picked) return;
-    const firstLine = picked.split(/\r?\n/).find(l => l.trim())?.trim() ?? "";
-    const stripped = firstLine.replace(/^#+\s*/, "").replace(/[`*_~>]/g, "").trim();
-    const autoTitle = stripped
-      ? (stripped.length > 18 ? stripped.slice(0, 18) + "…" : stripped)
-      : t("私密选区", "Sealed Text");
-    const envelope = sealVaultBlock(
-      { title: autoTitle, notes: picked },
-      loadKnownRecipients(activeKey),
-      { publicTitle: autoTitle, hint: t(`${picked.length} 字符选区密文`, `${picked.length} chars encrypted`), mode: "text" },
-    );
-    const snippet = "```xingyu-vault\n" + JSON.stringify(envelope, null, 2) + "\n```";
-    if (mode !== "preview" && surfaceRef.current?.replaceSelection(snippet)) {
-      setNotice(t(`🔐 已原地加密选区（${picked.length} 字），零弹窗完成`, `🔐 Encrypted selection in-place (${picked.length} chars)`));
+    const isSingleLine = !/[\r\n]/.test(picked) && picked.length <= 512;
+    const recipients = loadKnownRecipients(activeKey);
+    let snippet: string;
+    if (isSingleLine) {
+      snippet = sealInlineVaultToken(picked, recipients, picked.slice(0, 18)).markdown;
+    } else {
+      const firstLine = picked.split(/\r?\n/).find(l => l.trim())?.trim() ?? "";
+      const stripped = firstLine.replace(/^#+\s*/, "").replace(/[`*_~>]/g, "").trim();
+      const autoTitle = stripped
+        ? (stripped.length > 18 ? stripped.slice(0, 18) + "…" : stripped)
+        : t("私密选区", "Sealed Text");
+      const envelope = sealVaultBlock(
+        { title: autoTitle, notes: picked },
+        recipients,
+        { publicTitle: autoTitle, hint: t(`${picked.length} 字符选区密文`, `${picked.length} chars encrypted`), mode: "text" },
+      );
+      snippet = "```xingyu-vault\n" + JSON.stringify(envelope, null, 2) + "\n```";
+    }
+    if (mode !== "preview" && surfaceRef.current?.replaceSelection(snippet, isSingleLine)) {
+      setNotice(t(`🔐 已原地隐藏为密文（${picked.length} 字），点击 ••••• 可直接输入口令还原`, `🔐 Sealed selection (${picked.length} chars)`));
       return;
     }
     const idx = text.indexOf(pickedRaw);
     const matchIdx = idx >= 0 ? idx : text.indexOf(picked);
     const matchLen = idx >= 0 ? pickedRaw.length : picked.length;
     if (matchIdx >= 0) {
-      const nextText = text.slice(0, matchIdx) + "\n" + snippet + "\n" + text.slice(matchIdx + matchLen);
+      const wrapped = isSingleLine ? snippet : "\n" + snippet + "\n";
+      const nextText = text.slice(0, matchIdx) + wrapped + text.slice(matchIdx + matchLen);
       setText(nextText);
       surfaceRef.current?.setMarkdown(nextText);
-      setNotice(t(`🔐 已原地加密选区（${picked.length} 字）`, `🔐 Encrypted selection in-place (${picked.length} chars)`));
+      setNotice(t(`🔐 已原地隐藏为密文（${picked.length} 字）`, `🔐 Encrypted selection (${picked.length} chars)`));
       return;
     }
     insertRawSnippet(snippet);
-    setNotice(t("🔐 已将选区内容封装为国密段落卡并插入文稿", "🔐 Selection sealed and inserted"));
+    setNotice(t("🔐 已将选区内容加密并插入文稿", "🔐 Selection sealed and inserted"));
   }
 
   function handleEncryptSelection() {
@@ -694,48 +710,52 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     }
   }
 
-  function handleUpdateVaultBlock(rawSource: string, nextFenceMarkdown: string) {
-    if (!sealedUnlocked) return;
+  function replaceVaultSnippetInDraft(rawSource: string, replacementMarkdown: string): boolean {
     const targetTrimmed = rawSource.trim();
+    if (targetTrimmed.startsWith("`xyv1:") || targetTrimmed.startsWith("xyv1:")) {
+      const tokenWithTicks = targetTrimmed.startsWith("`") ? targetTrimmed : `\`${targetTrimmed}\``;
+      const idx = text.indexOf(tokenWithTicks);
+      if (idx >= 0) {
+        const nextText = text.slice(0, idx) + replacementMarkdown + text.slice(idx + tokenWithTicks.length);
+        setText(nextText);
+        surfaceRef.current?.setMarkdown(nextText);
+        return true;
+      }
+    }
     let replaced = false;
     const nextText = text.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (full, inner: string) => {
       if (!replaced && inner.trim() === targetTrimmed) {
         replaced = true;
-        return nextFenceMarkdown;
+        return replacementMarkdown;
       }
       return full;
     });
-    if (!replaced) {
-      setNotice(t("未能定位该密码卡源码范围，请尝试分屏模式编辑。", "Could not locate vault block."));
-      return;
-    }
+    if (!replaced) return false;
     setText(nextText);
     surfaceRef.current?.setMarkdown(nextText);
-    setNotice(t("🔐 已更新密码卡密文（保存后落库）", "🔐 Vault block updated"));
+    return true;
+  }
+
+  function handleUpdateVaultBlock(rawSource: string, nextFenceMarkdown: string) {
+    if (!sealedUnlocked) return;
+    if (!replaceVaultSnippetInDraft(rawSource, nextFenceMarkdown)) {
+      setNotice(t("未能定位该密文位置，请尝试分屏模式编辑。", "Could not locate vault block."));
+      return;
+    }
+    setNotice(t("🔐 已更新密文（保存后落库）", "🔐 Secret updated"));
   }
 
   function handleUnwrapVaultBlock(rawSource: string, plaintextMarkdown: string) {
     if (!sealedUnlocked) return;
-    const targetTrimmed = rawSource.trim();
-    let replaced = false;
-    const nextText = text.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (full, inner: string) => {
-      if (!replaced && inner.trim() === targetTrimmed) {
-        replaced = true;
-        return plaintextMarkdown;
-      }
-      return full;
-    });
-    if (!replaced) {
-      setNotice(t("未能定位该密码卡源码范围，请尝试源码分屏模式手动编辑。", "Could not locate vault block span."));
+    if (!replaceVaultSnippetInDraft(rawSource, plaintextMarkdown)) {
+      setNotice(t("未能定位该密文位置，请尝试源码分屏模式手动编辑。", "Could not locate vault block span."));
       return;
     }
-    setText(nextText);
-    surfaceRef.current?.setMarkdown(nextText);
-    setNotice(t("🔓 已将密码卡原地拆回普通明文段落（保存后生效）", "🔓 Vault block unwrapped to plaintext paragraph"));
+    setNotice(t("🔓 已原地变回普通明文（保存后生效）", "🔓 Converted back to plaintext"));
   }
 
   function handlePurgeHistory() {
-    const canPurge = Boolean(saved && (saved.e2ee_enabled || saved.content_markdown?.includes("```xingyu-vault")));
+    const canPurge = Boolean(saved && (saved.e2ee_enabled || markdownContainsVault(saved.content_markdown || "")));
     if (!canPurge || !saved) return;
     if (!window.confirm(t("确定清空此文档的所有旧版本历史记录与遗留明文分片吗？此操作不可撤销。", "Purge all historical document_versions for this doc?"))) {
       return;
@@ -796,7 +816,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
 
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!(event.metaKey || event.ctrlKey)) return;
-    const modalOpen = Boolean(dialog || vaultModalOpen || editingVaultSource || scanLegacyOpen || modeSwitchTarget || unlockModalMode);
+    const modalOpen = Boolean(dialog || vaultModalOpen || editingVaultTarget || scanLegacyOpen || modeSwitchTarget || unlockModalMode);
     const lower = event.key.toLowerCase();
     if (lower === "s") {
       event.preventDefault();
@@ -906,7 +926,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             🔐 {t("私密 · 仅私钥", "Private · E2EE")}
           </button>
         </div>
-        {(saved?.e2ee_enabled || saved?.content_markdown?.includes("```xingyu-vault")) && sealedUnlocked && (
+        {(saved?.e2ee_enabled || markdownContainsVault(saved?.content_markdown || "")) && sealedUnlocked && (
           <button
             type="button"
             className="st-btn"
@@ -1136,7 +1156,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                   )}
                   onChange={setText}
                   onUploadError={msg => setNotice(msg)}
-                  onEditVaultSource={raw => setEditingVaultSource(raw)}
+                  onEditVaultSource={target => setEditingVaultTarget(target)}
                 />
               </Suspense>
             )}
@@ -1145,6 +1165,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                 {preview ? (
                   <Suspense fallback="…">
                     <Markdown
+                      demo={demo}
                       onUnwrapVaultBlock={handleUnwrapVaultBlock}
                       onUpdateVaultBlock={handleUpdateVaultBlock}
                     >
@@ -1225,22 +1246,22 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     </div>
     )}
 
-    {editingVaultSource && (
-      <VaultBlockEditModal
-        rawJsonSource={editingVaultSource}
+    {editingVaultTarget && (
+      <InlineVaultPopover
+        target={editingVaultTarget}
         demo={demo}
         t={t}
-        onSaveFence={nextFence => {
-          const orig = editingVaultSource;
-          setEditingVaultSource(null);
-          handleUpdateVaultBlock(orig, nextFence);
+        onSaveMarkdown={nextMd => {
+          const orig = editingVaultTarget.rawSource;
+          setEditingVaultTarget(null);
+          handleUpdateVaultBlock(orig, nextMd);
         }}
         onUnwrapPlain={plainMd => {
-          const orig = editingVaultSource;
-          setEditingVaultSource(null);
+          const orig = editingVaultTarget.rawSource;
+          setEditingVaultTarget(null);
           handleUnwrapVaultBlock(orig, plainMd);
         }}
-        onClose={() => setEditingVaultSource(null)}
+        onClose={() => setEditingVaultTarget(null)}
       />
     )}
     {scanLegacyOpen && (

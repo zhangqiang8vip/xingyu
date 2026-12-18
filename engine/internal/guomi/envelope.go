@@ -234,10 +234,24 @@ func OpenVaultEnvelope(raw, privHex string) (*VaultPayload, error) {
 }
 
 var vaultFencePattern = regexp.MustCompile("(?s)```xingyu-vault\\s*\\n(.*?)```")
+var vaultInlinePattern = regexp.MustCompile("`xyv1:([A-Za-z0-9_-]+)`")
 
-// DecryptMarkdownVaults unwraps inline xingyu-vault fenced blocks inside standard/decrypted markdown when authorized.
+// ParseInlineVaultToken decodes a base64url inline `xyv1:` token JSON body.
+func ParseInlineVaultToken(raw string) (string, bool) {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "`")
+	if !strings.HasPrefix(trimmed, "xyv1:") {
+		return "", false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(trimmed, "xyv1:"))
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// DecryptMarkdownVaults unwraps inline xingyu-vault fenced blocks and xyv1 inline chips inside markdown when authorized.
 func DecryptMarkdownVaults(markdown, privHex string) (string, int) {
-	if strings.TrimSpace(privHex) == "" || !strings.Contains(markdown, "xingyu-vault") {
+	if strings.TrimSpace(privHex) == "" || (!strings.Contains(markdown, "xingyu-vault") && !strings.Contains(markdown, "`xyv1:")) {
 		return markdown, 0
 	}
 	count := 0
@@ -253,6 +267,24 @@ func DecryptMarkdownVaults(markdown, privHex string) (string, int) {
 		count++
 		b, _ := json.MarshalIndent(opened, "", "  ")
 		return "\n[DECRYPTED_VAULT: " + opened.Title + "]\n```json\n" + string(b) + "\n```\n"
+	})
+	out = vaultInlinePattern.ReplaceAllStringFunc(out, func(full string) string {
+		rawJSON, ok := ParseInlineVaultToken(full)
+		if !ok {
+			return full
+		}
+		opened, err := OpenVaultEnvelope(rawJSON, privHex)
+		if err != nil {
+			return full
+		}
+		count++
+		if opened.Notes != "" {
+			return opened.Notes
+		}
+		if opened.Password != "" {
+			return opened.Password
+		}
+		return opened.Title
 	})
 	return out, count
 }

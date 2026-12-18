@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { searchE2eeDocuments } from "@/features/crypto/client-sync";
-import { getUnlockedKeySession, openE2eeDocument, parseE2eeDocument, subscribeKeySession, type UnlockedKeyIdentity } from "@/features/crypto/vault";
+import { getUnlockedKeySession, openE2eeDocument, parseE2eeDocument, parseInlineVaultToken, subscribeKeySession, type UnlockedKeyIdentity } from "@/features/crypto/vault";
 import { Icon } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
 import { SelectMenu } from "./ui-kit";
@@ -12,15 +12,20 @@ import { KeyUnlockBox } from "./writing/vault-dialog";
 type Hit = { document_id: string; space_id: string; title: string; snippet: string; encrypted?: boolean };
 
 function formatSearchSnippet(raw: string): string {
-  const cleaned = raw.replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
-    try {
-      const parsed = JSON.parse(body.trim()) as { title?: string; hint?: string };
-      const label = parsed.title?.trim() || "加密凭据";
-      return parsed.hint?.trim() ? `[🔐 国密密码卡 · ${label}（${parsed.hint.trim()}）]` : `[🔐 国密密码卡 · ${label}]`;
-    } catch {
-      return "[🔐 国密密码卡]";
-    }
-  });
+  const cleaned = raw
+    .replace(/```xingyu-vault\s*\n([\s\S]*?)```/g, (_m, body: string) => {
+      try {
+        const parsed = JSON.parse(body.trim()) as { title?: string; hint?: string };
+        const label = parsed.title?.trim() || "加密凭据";
+        return parsed.hint?.trim() ? `[🔐 ${label}（${parsed.hint.trim()}）]` : `[🔐 ${label}]`;
+      } catch {
+        return "[🔐 加密凭据]";
+      }
+    })
+    .replace(/`xyv1:([A-Za-z0-9_-]+)`/g, full => {
+      const parsed = parseInlineVaultToken(full);
+      return parsed?.title?.trim() ? `[🔐 ${parsed.title.trim()}]` : "••••••••";
+    });
   return cleaned.replace(/\s+/g, " ").trim().slice(0, 180);
 }
 

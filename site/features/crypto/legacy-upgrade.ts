@@ -1,4 +1,4 @@
-import { sealVaultBlock, type RecipientPublicKey, type VaultSecretPayload } from "./vault.ts";
+import { sealVaultBlock, wrapInlineVaultMarkdown, type RecipientPublicKey, type VaultSecretPayload } from "./vault.ts";
 
 export type SensitiveFinding = {
   id: string;
@@ -84,7 +84,7 @@ export function scanLegacySensitiveSegments(markdown: string): SensitiveFinding[
       continue;
     }
 
-    if (!trimmed) continue;
+    if (!trimmed || trimmed.includes("`xyv1:")) continue;
 
     // Database connection URLs with credentials
     const dsnMatch = /\b((?:postgres|postgresql|mysql|redis|mongodb(?:\+srv)?):\/\/[^\s`'"<>]+:[^\s`'"<>]+@[^\s`'"<>]+)/i.exec(rawLine);
@@ -132,7 +132,7 @@ export function scanLegacySensitiveSegments(markdown: string): SensitiveFinding[
     if (kvMatch) {
       const keyLabel = kvMatch[1]!.replace(/[`*]/g, "").trim();
       const rawVal = kvMatch[2]!.replace(/^`|`$/g, "").trim();
-      if (rawVal.length >= 4 && !/^\*+$|^•+$|^(example|placeholder|your[-_])/i.test(rawVal)) {
+      if (rawVal.length >= 4 && !/^\*+$|^•+$|^(example|placeholder|your[-_])/i.test(rawVal) && !rawVal.startsWith("xyv1:")) {
         const startOffset = lineOffsets[i]!;
         const endOffset = startOffset + rawLine.length;
         findings.push({
@@ -175,6 +175,25 @@ export function replaceFindingsWithVaultBlocks(
   let sealedCount = 0;
 
   for (const f of chosen) {
+    const slice = updated.slice(f.startOffset, f.endOffset);
+    if (slice !== f.rawText) continue;
+    const inlineSecret = f.kind === "credentials" ? f.suggestedPayload.password : undefined;
+    if (inlineSecret && !/[\r\n]/.test(f.rawText)) {
+      const secretIdx = f.rawText.indexOf(inlineSecret);
+      if (secretIdx >= 0) {
+        const env = sealVaultBlock(
+          { title: f.suggestedPayload.title, notes: inlineSecret },
+          recipients,
+          { publicTitle: f.suggestedPayload.title, mode: "text" },
+        );
+        const tokenMd = wrapInlineVaultMarkdown(env);
+        const before = f.rawText.slice(0, secretIdx).replace(/`$/, "");
+        const after = f.rawText.slice(secretIdx + inlineSecret.length).replace(/^`/, "");
+        updated = updated.slice(0, f.startOffset) + before + tokenMd + after + updated.slice(f.endOffset);
+        sealedCount++;
+        continue;
+      }
+    }
     const env = sealVaultBlock(
       f.suggestedPayload,
       recipients,
@@ -185,11 +204,8 @@ export function replaceFindingsWithVaultBlocks(
       },
     );
     const fence = "```xingyu-vault\n" + JSON.stringify(env, null, 2) + "\n```";
-    const slice = updated.slice(f.startOffset, f.endOffset);
-    if (slice === f.rawText) {
-      updated = updated.slice(0, f.startOffset) + fence + updated.slice(f.endOffset);
-      sealedCount++;
-    }
+    updated = updated.slice(0, f.startOffset) + fence + updated.slice(f.endOffset);
+    sealedCount++;
   }
 
   return { markdown: updated, sealedCount };

@@ -7,7 +7,7 @@ import { EDITOR_BLOCKS } from "./blocks-catalog";
 
 export type VditorSurfaceHandle = {
   insertBlock: (snippet: string) => void;
-  replaceSelection: (snippet: string) => boolean;
+  replaceSelection: (snippet: string, inline?: boolean) => boolean;
   setMarkdown: (next: string) => void;
   getSelection: () => string;
   focus: () => void;
@@ -77,7 +77,7 @@ export default function VditorSurface({
   placeholder: string;
   onChange: (next: string) => void;
   onUploadError?: (msg: string) => void;
-  onEditVaultSource?: (rawJsonSource: string) => void;
+  onEditVaultSource?: (target: { rawSource: string; isInline: boolean; anchor: { left: number; top: number; bottom: number } }) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Vditor | null>(null);
@@ -111,14 +111,14 @@ export default function VditorSurface({
         onChangeRef.current(updated);
       }
     },
-    replaceSelection(snippet: string) {
+    replaceSelection(snippet: string, inline = false) {
       const editor = editorRef.current;
       if (!editor || !readyRef.current) return false;
       const sel = editor.getSelection() ?? "";
       if (!sel.trim()) return false;
       editor.focus();
       editor.deleteValue();
-      const clean = snippet.startsWith("\n") ? snippet : "\n" + snippet + "\n";
+      const clean = inline ? snippet : (snippet.startsWith("\n") ? snippet : "\n" + snippet + "\n");
       editor.insertValue(clean, true);
       const updated = editor.getValue();
       latestValueRef.current = updated;
@@ -220,6 +220,46 @@ export default function VditorSurface({
     let vaultRaf = 0;
     const syncVaultPills = () => {
       if (disposed || !hostRef.current) return;
+      // 1. Inline seamless tokens (`xyv1:...`) inside paragraphs/lists
+      const inlineNodes = hostRef.current.querySelectorAll<HTMLElement>('.vditor-ir__node[data-type="code"]');
+      inlineNodes.forEach(node => {
+        const codeEl = node.querySelector<HTMLElement>(":scope > code") || node.querySelector<HTMLElement>("code");
+        if (!codeEl) return;
+        const rawCode = (codeEl.textContent ?? "").trim();
+        if (!rawCode.startsWith("xyv1:")) return;
+        const markdownToken = "`" + rawCode + "`";
+        node.setAttribute("data-xingyu-inline-vault", "1");
+        let dotsBtn = node.querySelector<HTMLButtonElement>(":scope > .wr-ir-ivault");
+        if (!dotsBtn) {
+          dotsBtn = document.createElement("button");
+          dotsBtn.type = "button";
+          dotsBtn.className = "wr-ir-ivault";
+          dotsBtn.setAttribute("contenteditable", "false");
+          dotsBtn.textContent = "••••••••••••";
+          dotsBtn.title = lang === "zh" ? "点击输入口令 / 变回明文" : "Click to unlock or reveal";
+          dotsBtn.addEventListener("mousedown", e => {
+            e.preventDefault();
+            e.stopPropagation();
+          });
+          dotsBtn.addEventListener("click", e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const r = dotsBtn!.getBoundingClientRect();
+            const latestRaw = dotsBtn!.getAttribute("data-raw") || markdownToken;
+            onEditVaultSourceRef.current?.({
+              rawSource: latestRaw,
+              isInline: true,
+              anchor: { left: r.left, top: r.top, bottom: r.bottom },
+            });
+          });
+          node.appendChild(dotsBtn);
+        }
+        if (dotsBtn.getAttribute("data-raw") !== markdownToken) {
+          dotsBtn.setAttribute("data-raw", markdownToken);
+        }
+      });
+
+      // 2. Fenced xingyu-vault code blocks -> quiet single-line `🔑 标题：••••••••••••`
       const nodes = hostRef.current.querySelectorAll<HTMLElement>('.vditor-ir__node[data-type="code-block"]');
       nodes.forEach(node => {
         const previewEl = node.querySelector<HTMLElement>(".vditor-ir__preview");
@@ -229,7 +269,7 @@ export default function VditorSurface({
         const isVault = codeEl.classList.contains("language-xingyu-vault") ||
           (rawText.startsWith("{") && (rawText.includes('"type": "xingyu-vault"') || rawText.includes('"type":"xingyu-vault"')));
         if (!isVault) return;
-        let cardTitle = lang === "zh" ? "加密片段" : "Encrypted item";
+        let cardTitle = lang === "zh" ? "加密字段" : "Encrypted item";
         try {
           const parsed = JSON.parse(rawText) as { title?: string };
           if (parsed?.title?.trim()) cardTitle = parsed.title.trim();
@@ -241,39 +281,35 @@ export default function VditorSurface({
         if (!pill) {
           pill = document.createElement("div");
           pill.className = "wr-ir-vault-pill";
-          const left = document.createElement("span");
-          left.className = "wr-ir-vault-left";
-          const icon = document.createElement("span");
-          icon.textContent = "🔒";
-          const titleSpan = document.createElement("strong");
+          const titleSpan = document.createElement("span");
           titleSpan.className = "wr-ir-vault-title";
-          const dots = document.createElement("span");
-          dots.className = "wr-ir-vault-dots";
-          dots.textContent = "••••••••••••";
-          left.appendChild(icon);
-          left.appendChild(titleSpan);
-          left.appendChild(dots);
-
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "wr-ir-vault-btn";
-          btn.textContent = lang === "zh" ? "查看 / 编辑" : "View / Edit";
-          btn.addEventListener("mousedown", e => {
+          const dotsBtn = document.createElement("button");
+          dotsBtn.type = "button";
+          dotsBtn.className = "wr-ir-ivault";
+          dotsBtn.textContent = "••••••••••••";
+          dotsBtn.title = lang === "zh" ? "点击输入口令 / 变回明文" : "Click to unlock or reveal";
+          dotsBtn.addEventListener("mousedown", e => {
             e.preventDefault();
             e.stopPropagation();
           });
-          btn.addEventListener("click", e => {
+          dotsBtn.addEventListener("click", e => {
             e.preventDefault();
             e.stopPropagation();
+            const r = dotsBtn.getBoundingClientRect();
             const latestRaw = pill?.getAttribute("data-raw") || rawText;
-            onEditVaultSourceRef.current?.(latestRaw);
+            onEditVaultSourceRef.current?.({
+              rawSource: latestRaw,
+              isInline: false,
+              anchor: { left: r.left, top: r.top, bottom: r.bottom },
+            });
           });
-          pill.appendChild(left);
-          pill.appendChild(btn);
+          pill.appendChild(titleSpan);
+          pill.appendChild(dotsBtn);
           previewEl.appendChild(pill);
         }
         const titleEl = pill.querySelector<HTMLElement>(".wr-ir-vault-title");
-        if (titleEl && titleEl.textContent !== cardTitle) titleEl.textContent = cardTitle;
+        const nextLabel = `🔑 ${cardTitle}：`;
+        if (titleEl && titleEl.textContent !== nextLabel) titleEl.textContent = nextLabel;
         if (pill.getAttribute("data-raw") !== rawText) pill.setAttribute("data-raw", rawText);
       });
     };

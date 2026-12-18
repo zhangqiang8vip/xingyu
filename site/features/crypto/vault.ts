@@ -255,6 +255,54 @@ export function parseVaultBlock(source: string): VaultBlockEnvelope | null {
   }
 }
 
+export const INLINE_VAULT_PREFIX = "xyv1:" as const;
+export const INLINE_VAULT_MARKDOWN_RE = /`xyv1:([A-Za-z0-9_-]+)`/g;
+
+export function encodeInlineVaultToken(env: VaultBlockEnvelope): string {
+  const b64 = bytesToBase64(utf8ToBytes(JSON.stringify(env)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return `${INLINE_VAULT_PREFIX}${b64}`;
+}
+
+export function wrapInlineVaultMarkdown(env: VaultBlockEnvelope): string {
+  return `\`${encodeInlineVaultToken(env)}\``;
+}
+
+export function parseInlineVaultToken(raw: string): VaultBlockEnvelope | null {
+  const trimmed = raw.trim().replace(/^`|`$/g, "");
+  if (!trimmed.startsWith(INLINE_VAULT_PREFIX)) return null;
+  const payload = trimmed.slice(INLINE_VAULT_PREFIX.length);
+  if (!payload || /[^A-Za-z0-9_-]/.test(payload)) return null;
+  try {
+    const padded = payload.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (payload.length % 4)) % 4);
+    const json = bytesToUtf8(base64ToBytes(padded));
+    return parseVaultBlock(json);
+  } catch {
+    return null;
+  }
+}
+
+export function sealInlineVaultToken(
+  plainText: string,
+  recipients: readonly RecipientPublicKey[],
+  title?: string,
+): { envelope: VaultBlockEnvelope; token: string; markdown: string } {
+  const cleanTitle = (title || plainText.trim().slice(0, 18) || "私密字段").trim();
+  const envelope = sealVaultBlock(
+    { title: cleanTitle, notes: plainText },
+    recipients,
+    { publicTitle: cleanTitle, mode: "text" },
+  );
+  const token = encodeInlineVaultToken(envelope);
+  return { envelope, token, markdown: `\`${token}\`` };
+}
+
+export function markdownContainsVault(markdown: string): boolean {
+  return markdown.includes("```xingyu-vault") || markdown.includes("`xyv1:");
+}
+
 export function openVaultBlock(env: VaultBlockEnvelope, privateHex: string): VaultSecretPayload {
   const plain = openWithPrivateKey("xingyu-vault/v1", env.kid, env.iv, env.tag, env.ct, env.recipients, privateHex);
   return JSON.parse(bytesToUtf8(plain)) as VaultSecretPayload;
@@ -381,15 +429,28 @@ export function rotateEmbeddedVaultBlocks(
   let changed = false;
   let rotatedCount = 0;
   const re = /```xingyu-vault\s*\r?\n([\s\S]*?)\r?\n```/g;
-  const next = markdown.replace(re, (full, body: string) => {
+  let next = markdown.replace(re, (full, body: string) => {
     const env = parseVaultBlock(body);
     if (!env) return full;
     try {
       const secret = openVaultBlock(env, oldPrivateHex);
-      const resealed = sealVaultBlock(secret, newRecipients, { publicTitle: env.title, hint: env.hint });
+      const resealed = sealVaultBlock(secret, newRecipients, { publicTitle: env.title, hint: env.hint, mode: env.mode });
       changed = true;
       rotatedCount += 1;
       return "```xingyu-vault\n" + JSON.stringify(resealed, null, 2) + "\n```";
+    } catch {
+      return full;
+    }
+  });
+  next = next.replace(/`xyv1:([A-Za-z0-9_-]+)`/g, full => {
+    const env = parseInlineVaultToken(full);
+    if (!env) return full;
+    try {
+      const secret = openVaultBlock(env, oldPrivateHex);
+      const resealed = sealVaultBlock(secret, newRecipients, { publicTitle: env.title, hint: env.hint, mode: env.mode });
+      changed = true;
+      rotatedCount += 1;
+      return wrapInlineVaultMarkdown(resealed);
     } catch {
       return full;
     }

@@ -6,6 +6,7 @@ import { sm2GenerateKeyPair, sm2Encrypt, sm2Decrypt, sm2ValidatePublic, sm2Finge
 import { deriveSearchSeedHex, buildBlindSearchTokens, transformOrthogonalVector } from "../features/crypto/blind_index.ts";
 import {
   sealVaultBlock, openVaultBlock, parseVaultBlock, vaultSecretToMarkdown,
+  sealInlineVaultToken, parseInlineVaultToken,
   sealE2eeDocument, openE2eeDocument, parseE2eeDocument,
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
@@ -160,6 +161,25 @@ test("Legacy secret scanner identifies DSN, tokens, passwords and converts into 
   assert.ok(!markdown.includes("SuperDbPass99"));
   assert.ok(!markdown.includes("sk-proj-abcdef1234567890abcdef12"));
   assert.ok(!markdown.includes("MyAdminPass#2026"));
+  assert.ok(markdown.includes("管理员密码：`xyv1:"));
   assert.ok(markdown.includes("普通说明段落不会误伤。"));
   assert.equal(scanLegacySensitiveSegments(markdown).length, 0);
+
+  // Inline xyv1 token roundtrip + key rotation
+  const inlineSealed = sealInlineVaultToken("RootSecret!99", rec, "数据库密码");
+  assert.match(inlineSealed.markdown, /^`xyv1:[A-Za-z0-9_-]+`$/);
+  const parsedInline = parseInlineVaultToken(inlineSealed.markdown);
+  assert.ok(parsedInline);
+  assert.equal(openVaultBlock(parsedInline, kp.privateHex).notes, "RootSecret!99");
+  const kpNew = sm2GenerateKeyPair();
+  const rotatedInline = rotateEmbeddedVaultBlocks(`密钥：${inlineSealed.markdown}，记住`, kp.privateHex, [{
+    kid: "new-inline",
+    publicKey: kpNew.publicHex,
+    fingerprint: sm2Fingerprint(kpNew.publicHex),
+  }]);
+  assert.equal(rotatedInline.rotatedCount, 1);
+  const reopenedRotated = parseInlineVaultToken(rotatedInline.markdown.match(/`xyv1:[A-Za-z0-9_-]+`/)?.[0] || "");
+  assert.ok(reopenedRotated);
+  assert.equal(openVaultBlock(reopenedRotated, kpNew.privateHex).notes, "RootSecret!99");
+  assert.throws(() => openVaultBlock(reopenedRotated, kp.privateHex));
 });
