@@ -758,21 +758,7 @@ def cmd_discuss(args: argparse.Namespace) -> int:
         print("Error: PAT not configured. Run `xingyu.py init` or set XINGYU_PAT.", file=sys.stderr)
         return 2
 
-    timeout_sec = int(args.timeout or 0)
-    if timeout_sec <= 0:
-        high_effort = False
-        default_models = cfg.get("default_models") or {}
-        for item in participants:
-            try:
-                spec = xy_orch.parse_participant_spec(item, default_models=default_models)
-                eff = spec.get("effort", "")
-                mdl_low = (spec.get("model") or "").lower()
-                if eff in {"high", "xhigh", "max"} or mdl_low.endswith(("-high", "-xhigh")):
-                    high_effort = True
-                    break
-            except ValueError:
-                pass
-        timeout_sec = 360 if high_effort else 240
+    timeout_sec = max(0, int(args.timeout or 0))
 
     existing_sp = (cfg.get("project_spaces") or {}).get(room) or {}
     ensure_spaces = bool(cfg.get("auto_knowledge", True)) and not args.no_knowledge
@@ -1118,7 +1104,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dc.add_argument("--round", dest="round_label", default="Round 1", help="Round label (e.g. 'Round 1', 'Round 2 Cross-Check')")
     p_dc.add_argument("--context-file", default="", help="Optional UTF-8 file with prior round conclusions or shared context")
     p_dc.add_argument("--dir", default="", help="Optional existing working directory (omit for pre-repo discussions)")
-    p_dc.add_argument("--timeout", type=int, default=0, help="Per-agent CLI timeout in seconds (0 = auto: 360s for high/xhigh/max effort, else 240s)")
+    p_dc.add_argument("--timeout", type=int, default=0, help="Optional per-agent timeout in seconds (0 = wait until agent finishes; event-driven)")
     p_dc.add_argument("--no-knowledge", action="store_true", help="Skip auto-creating Tier-1/Tier-2 project knowledge spaces")
     p_dc.add_argument("--no-raw", action="store_true", help="Skip recording per-agent Tier-2 raw discussion notes")
     p_dc.add_argument("--url", default="")

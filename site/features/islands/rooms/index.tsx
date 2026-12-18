@@ -1227,6 +1227,19 @@ export default function Rooms(props: StudioProps) {
                   {lanes.map(lane => {
                     const isFolded = Boolean(foldedLanes[lane.key]);
                     const committed = Boolean(lane.latestCommit);
+                    const laneIsWorking = Boolean(
+                      (data.live_streams ?? []).some(
+                        st =>
+                          st.room.toLowerCase() === lane.room.toLowerCase() &&
+                          (st.session || "default").toLowerCase() === lane.session.toLowerCase(),
+                      ) ||
+                        fleet.some(
+                          p =>
+                            p.state === "working" &&
+                            p.activeRoom?.toLowerCase() === lane.room.toLowerCase() &&
+                            (!p.activeSession || p.activeSession.toLowerCase() === lane.session.toLowerCase()),
+                        ),
+                    );
                     return (
                       <article className="rm-session-card" key={lane.key}>
                         <button
@@ -1246,16 +1259,20 @@ export default function Rooms(props: StudioProps) {
                             className={
                               lane.hasOpenQuestion
                                 ? "rm-side-badge is-warn"
-                                : committed
-                                  ? "rm-side-badge is-ok"
-                                  : "rm-side-badge is-work"
+                                : laneIsWorking
+                                  ? "rm-side-badge is-work"
+                                  : committed
+                                    ? "rm-side-badge is-ok"
+                                    : "rm-side-muted"
                             }
                           >
                             {lane.hasOpenQuestion
                               ? t("待确认", "Choice")
-                              : committed
-                                ? `git:${lane.latestCommit!.slice(0, 7)}`
-                                : t("执行中", "Active")}
+                              : laneIsWorking
+                                ? t("执行中", "Active")
+                                : committed
+                                  ? `git:${lane.latestCommit!.slice(0, 7)}`
+                                  : t("已完成", "Done")}
                           </span>
                         </button>
                         {!isFolded && (
