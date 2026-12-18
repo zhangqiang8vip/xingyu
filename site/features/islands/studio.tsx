@@ -8,6 +8,7 @@ import { Sidebar, Topbar, viewTitle } from "./studio-navigation";
 import { CommandPalette } from "./studio-command";
 import { StudioReader } from "./studio-reader";
 import { useRegisterAskContext } from "./global-ask/context-bus";
+import { setE2eeAccountScope } from "@/features/crypto/vault";
 import Home, { seedHomeDesk } from "./studio-home";
 import { seedRoomOverview } from "./rooms/api";
 import "./studio.css";
@@ -44,6 +45,12 @@ export default function Studio({ demo, language, view: initialView, account, ini
   const locale = useLanguage(language);
   const { t } = locale;
   const user = account ?? { name: t("林屿","Lin Yu"), email:"linyu@xingyu.space", role:"admin", id:"usr_01j8xingyu9k" };
+  // Bind browser-local E2EE namespaces (IndexedDB keyring + collaborator list) to the signed-in
+  // account before any child island mounts. Demo mode gets its own isolated `demo` namespace.
+  // Switching principals in-place clears in-memory leases automatically (see setE2eeAccountScope).
+  if (typeof window !== "undefined") {
+    setE2eeAccountScope(demo ? "demo" : user.id);
+  }
   if (initialHome && !demo) {
     seedHomeDesk(`${user.id}:${language}`, initialHome);
   }

@@ -7,6 +7,7 @@ import {
   clearLocalWrappedKeyRing,
   createKeyIdentityFromPrivateHex,
   generateFreshKeyPairWithPassphrase,
+  getE2eeAccountScope,
   getUnlockedKeySession,
   loadLocalWrappedKeyRing,
   openE2eeChunk,
@@ -17,6 +18,7 @@ import {
   saveLocalWrappedKeyRing,
   sealE2eeChunk,
   sealE2eeDocument,
+  setE2eeAccountScope,
   setUnlockedKeySession,
   unwrapPrivateKeyWithPassphrase,
   wrapPrivateKeyWithPassphrase,
@@ -25,6 +27,39 @@ import {
   type UnlockedKeyIdentity,
   type WrappedLocalKeyRing,
 } from "./vault.ts";
+
+let principalScopePromise: Promise<string> | null = null;
+
+/**
+ * Guarantees the local E2EE storage namespace matches the active account.
+ * - Studio binds the scope synchronously from `account.id` (or `demo` for `?demo=1`).
+ * - Other pages (e.g. public article readers) resolve the signed-in principal lazily via /api/v1/me.
+ * - Signed-out visitors stay in the isolated `guest` namespace.
+ */
+export async function ensureE2eeAccountScope(demo = false): Promise<string> {
+  if (demo) {
+    setE2eeAccountScope("demo");
+    return "demo";
+  }
+  const bound = getE2eeAccountScope();
+  if (bound) return bound;
+  if (!principalScopePromise) {
+    principalScopePromise = (async () => {
+      try {
+        const me = await request<{ ActorID?: string; user_id?: string }>("/api/v1/me");
+        const id = (me?.ActorID || me?.user_id || "").trim();
+        if (id) {
+          setE2eeAccountScope(id);
+          return id;
+        }
+      } catch {
+        // Not signed in or engine unavailable: keep using the isolated guest namespace.
+      }
+      return "guest";
+    })().finally(() => { principalScopePromise = null; });
+  }
+  return principalScopePromise;
+}
 
 export type ServerE2EEKey = {
   id: string;
@@ -102,6 +137,7 @@ export async function createAndSaveKeyPair(
   syncEncryptedBackupToCloud: boolean,
   demo = false,
 ): Promise<{ wrapped: WrappedLocalKeyRing; unlocked: UnlockedKeyIdentity }> {
+  await ensureE2eeAccountScope(demo);
   const { wrapped, unlocked } = generateFreshKeyPairWithPassphrase(passphrase, label);
   await saveLocalWrappedKeyRing(wrapped);
   setUnlockedKeySession(unlocked);
@@ -133,6 +169,7 @@ function tryUnwrapWithPassphrase(wrapped: WrappedLocalKeyRing, passphrase: strin
 }
 
 export async function unlockLocalOrCloudKey(passphrase: string, demo = false): Promise<UnlockedKeyIdentity> {
+  await ensureE2eeAccountScope(demo);
   const checkedKeys: string[] = [];
   const local = await loadLocalWrappedKeyRing();
   if (local) {
@@ -194,6 +231,7 @@ export async function importPrivateKeyBackup(
       label: unlocked.label,
     });
   }
+  await ensureE2eeAccountScope(demo);
   await saveLocalWrappedKeyRing(wrapped);
   setUnlockedKeySession(unlocked);
   if (!demo) {
@@ -207,7 +245,33 @@ export async function importPrivateKeyBackup(
   return unlocked;
 }
 
-const COLLAB_STORAGE_KEY = "xingyu:e2ee:extra-recipients";
+const COLLAB_STORAGE_PREFIX = "xingyu:e2ee:extra-recipients:";
+
+function collabStorageKey(scope?: string | null): string {
+  const resolved = scope === undefined ? getE2eeAccountScope() : scope;
+  return COLLAB_STORAGE_PREFIX + ((resolved ?? "").trim() || "guest");
+}
+
+export function loadExtraRecipients(scope?: string | null): RecipientPublicKey[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(collabStorageKey(scope));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as RecipientPublicKey[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveExtraRecipients(list: RecipientPublicKey[], scope?: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(collabStorageKey(scope), JSON.stringify(list));
+  } catch {
+    // ignore quota / privacy-mode failures
+  }
+}
 
 export function loadKnownRecipients(session: UnlockedKeyIdentity | null): RecipientPublicKey[] {
   const map = new Map<string, RecipientPublicKey>();
@@ -219,20 +283,8 @@ export function loadKnownRecipients(session: UnlockedKeyIdentity | null): Recipi
       label: session.label || "当前主私钥",
     });
   }
-  if (typeof window !== "undefined") {
-    try {
-      const raw = localStorage.getItem(COLLAB_STORAGE_KEY);
-      if (raw) {
-        const list = JSON.parse(raw) as RecipientPublicKey[];
-        if (Array.isArray(list)) {
-          for (const item of list) {
-            if (item?.publicKey && !map.has(item.publicKey)) map.set(item.publicKey, item);
-          }
-        }
-      }
-    } catch {
-      // ignore invalid storage
-    }
+  for (const item of loadExtraRecipients()) {
+    if (item?.publicKey && !map.has(item.publicKey)) map.set(item.publicKey, item);
   }
   return Array.from(map.values());
 }
@@ -260,6 +312,7 @@ export async function unlockKeySessionQuick(
 
 export async function clearLocalKeyAndLock(): Promise<void> {
   setUnlockedKeySession(null);
+  await ensureE2eeAccountScope();
   await clearLocalWrappedKeyRing();
 }
 
@@ -275,6 +328,7 @@ export async function rekeyLocalPassphrase(
   if (!newPassphrase || newPassphrase.trim().length < 8) {
     throw new Error("新保护口令至少需要 8 个字符（建议使用 12 位以上混合口令）");
   }
+  await ensureE2eeAccountScope(demo);
   const wrapped = wrapPrivateKeyWithPassphrase(session.privateHex, newPassphrase.trim(), {
     kid: session.kid,
     label: session.label,
@@ -474,6 +528,7 @@ export async function rotateAllKeysAndDocuments(options: {
   if (!current) {
     throw new Error("轮换密钥前，请先使用当前私钥解锁");
   }
+  await ensureE2eeAccountScope();
   const { wrapped: newWrapped, unlocked: newUnlocked } = generateFreshKeyPairWithPassphrase(
     options.newPassphrase,
     options.label || current.label || "主私钥",

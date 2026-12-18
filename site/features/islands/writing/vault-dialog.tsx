@@ -35,7 +35,6 @@ import {
 import { Icon } from "../icons";
 import { Modal } from "./common";
 
-const COLLAB_STORAGE_KEY = "xingyu:e2ee:extra-recipients";
 export { loadKnownRecipients };
 
 function generateStrongPassword(len = 20): string {

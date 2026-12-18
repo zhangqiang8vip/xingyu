@@ -10,7 +10,8 @@ import {
   sealVaultBlockWithPin, sealInlineVaultTokenWithPin,
   isPinLockedPayload, unlockPinLockedPayload,
   registerSm2Lease, registerPinLease, tryOpenVaultEnvelopeWithLeases,
-  setUnlockedKeySession,
+  setUnlockedKeySession, getUnlockedKeySession,
+  getE2eeAccountScope, setE2eeAccountScope, keyringRecordId,
   sealE2eeDocument, openE2eeDocument, parseE2eeDocument,
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
@@ -261,5 +262,40 @@ test("Per-key independent 5-min leases auto-unlock matching blocks and expire in
   // After another 1400ms: kp2 expires too
   await new Promise(r => setTimeout(r, 1400));
   assert.equal(tryOpenVaultEnvelopeWithLeases(docB1).state, "locked-sm2");
+  setUnlockedKeySession(null);
+});
+
+test("Per-account E2EE scope: keyring namespace & in-memory lease wipe on account switch", () => {
+  setUnlockedKeySession(null);
+  setE2eeAccountScope("user-a");
+  assert.equal(getE2eeAccountScope(), "user-a");
+  assert.equal(keyringRecordId(), "keyring:user-a");
+  assert.equal(keyringRecordId("user-b"), "keyring:user-b");
+  assert.equal(keyringRecordId("demo"), "keyring:demo");
+  assert.equal(keyringRecordId(""), "keyring:guest");
+  assert.equal(keyringRecordId(null), "keyring:guest");
+
+  const kp = sm2GenerateKeyPair();
+  const rec = [{ kid: "k", publicKey: kp.publicHex, fingerprint: sm2Fingerprint(kp.publicHex) }];
+  const env = parseInlineVaultToken(sealInlineVaultToken("scoped-secret", rec, "Scoped").markdown);
+  registerSm2Lease({ kid: "k", label: "K", publicHex: kp.publicHex, privateHex: kp.privateHex, fingerprint: sm2Fingerprint(kp.publicHex) }, 5000);
+  assert.equal(tryOpenVaultEnvelopeWithLeases(env).state, "unlocked");
+
+  // Re-binding the same account keeps the 5-minute lease alive
+  setE2eeAccountScope("user-a");
+  assert.equal(tryOpenVaultEnvelopeWithLeases(env).state, "unlocked");
+
+  // Switching principals in-place must immediately wipe the previous account's RAM leases
+  setE2eeAccountScope("user-b");
+  assert.equal(getUnlockedKeySession(), null);
+  assert.equal(tryOpenVaultEnvelopeWithLeases(env).state, "locked-sm2");
+
+  // Demo is its own isolated namespace; logging out resets scope without touching persisted keyrings
+  setE2eeAccountScope("demo");
+  assert.equal(keyringRecordId(), "keyring:demo");
+  assert.equal(keyringRecordId("user-c"), "keyring:user-c");
+  setE2eeAccountScope(null);
+  assert.equal(getE2eeAccountScope(), null);
+  assert.equal(keyringRecordId(), "keyring:guest");
   setUnlockedKeySession(null);
 });

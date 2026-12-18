@@ -4,6 +4,7 @@ import { Preferences, type Locale } from "./chrome";
 import { IslandAvatar, useUserAvatarSeed } from "./avatar";
 import { Icon, Wordmark, type SymbolName } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
+import { setE2eeAccountScope } from "@/features/crypto/vault";
 import { readSample } from "./community/shared";
 
 function prefetchView(view: string) {
@@ -54,6 +55,9 @@ function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
         if (!response.ok) throw new Error();
       } catch { setBusy(false); setFailed(true); return; }
     }
+    // Sign-out / account switch: drop all in-memory SM2 & PIN leases (5-min unlock state)
+    // immediately. Each account's encrypted keyring in IndexedDB is intentionally preserved.
+    setE2eeAccountScope(null);
     location.replace("/studio");
   }
   return <details data-dismiss-outside="" className="is-pop st-profile">

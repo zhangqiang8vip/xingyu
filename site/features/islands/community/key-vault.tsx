@@ -9,10 +9,12 @@ import {
   fetchMCPUnlockStatus,
   fetchServerE2EEKeys,
   importPrivateKeyBackup,
+  loadExtraRecipients,
   registerServerE2EEKey,
   rekeyLocalPassphrase,
   revokeServerE2EEKey,
   rotateAllKeysAndDocuments,
+  saveExtraRecipients,
   unlockLocalOrCloudKey,
   type MCPUnlockStatus,
   type ServerE2EEKey,
@@ -31,25 +33,6 @@ import { studioUrl } from "../studio-kit";
 import { Copy } from "../tools/shared";
 import { useAction, type SectionProps } from "./shared";
 
-const COLLAB_STORAGE_KEY = "xingyu:e2ee:extra-recipients";
-
-function readExtraRecipients(): RecipientPublicKey[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(COLLAB_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as RecipientPublicKey[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function writeExtraRecipients(list: RecipientPublicKey[]) {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(COLLAB_STORAGE_KEY, JSON.stringify(list));
-}
-
 export function SecurityKeys({ demo, locale }: SectionProps) {
   const { t } = locale;
   const action = useAction(locale);
@@ -57,7 +40,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [localRing, setLocalRing] = useState<WrappedLocalKeyRing | null>(null);
   const [serverKeys, setServerKeys] = useState<ServerE2EEKey[]>([]);
   const [mcpStatus, setMcpStatus] = useState<MCPUnlockStatus>({ unlocked: false });
-  const [extraRecipients, setExtraRecipients] = useState<RecipientPublicKey[]>(() => readExtraRecipients());
+  const [extraRecipients, setExtraRecipients] = useState<RecipientPublicKey[]>(() => loadExtraRecipients());
 
   const [lockedTab, setLockedTab] = useState<"unlock" | "create" | "import">("unlock");
   const [utilTab, setUtilTab] = useState<"keys" | "import" | "collab">("keys");
@@ -216,7 +199,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       }
       const merged = [next, ...extraRecipients.filter(r => r.publicKey !== next.publicKey)];
       setExtraRecipients(merged);
-      writeExtraRecipients(merged);
+      saveExtraRecipients(merged);
       setCollabLabel("");
       setCollabPubHex("");
       await refreshState();
@@ -226,7 +209,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   function handleRemoveCollab(pubHex: string) {
     const merged = extraRecipients.filter(r => r.publicKey !== pubHex);
     setExtraRecipients(merged);
-    writeExtraRecipients(merged);
+    saveExtraRecipients(merged);
   }
 
   function handleRevokeServerKey(kid: string) {

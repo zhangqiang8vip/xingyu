@@ -13,7 +13,12 @@ export const KEY_LEASE_TTL_MS = 5 * 60_000;
 const DB_NAME = "xingyu-e2ee-keyring";
 const DB_VERSION = 1;
 const STORE_NAME = "keys";
-const KEY_RECORD_ID = "primary-keyring";
+const KEY_RECORD_PREFIX = "keyring:";
+const GUEST_SCOPE = "guest";
+
+// Active account namespace for browser-local E2EE data. Bound synchronously by the
+// Studio shell before any island mounts; null means "not resolved yet".
+let activeAccountScope: string | null = null;
 
 export type E2eeRecipient = {
   kid: string;
@@ -682,22 +687,70 @@ function idbOpen(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveLocalWrappedKeyRing(wrapped: WrappedLocalKeyRing): Promise<void> {
+function normalizeAccountScope(scope: string | null | undefined): string {
+  const clean = typeof scope === "string" ? scope.trim() : "";
+  return clean || GUEST_SCOPE;
+}
+
+/** Raw active account scope (null when not bound yet). */
+export function getE2eeAccountScope(): string | null {
+  return activeAccountScope;
+}
+
+/** Per-account IndexedDB record id: `keyring:<principalId>`; demo mode uses `keyring:demo`. */
+export function keyringRecordId(scope?: string | null): string {
+  const resolved = scope === undefined ? activeAccountScope : scope;
+  return KEY_RECORD_PREFIX + normalizeAccountScope(resolved);
+}
+
+/** Wipes every in-memory SM2/PIN lease without touching any persisted keyring. */
+export function clearE2eeMemoryLeases(): void {
+  const hadActive = sm2Leases.size > 0 || pinLeases.size > 0 || activeKeyFingerprint !== null;
+  for (const entry of sm2Leases.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  for (const entry of pinLeases.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  sm2Leases.clear();
+  pinLeases.clear();
+  activeKeyFingerprint = null;
+  if (hadActive) {
+    if (typeof queueMicrotask === "function") queueMicrotask(notifyLeaseListeners);
+    else notifyLeaseListeners();
+  }
+}
+
+/**
+ * Binds local E2EE namespaces to the active account. Switching accounts in-place
+ * (or resetting to null on logout) immediately drops all in-memory 5-minute leases,
+ * while each account's persisted IndexedDB keyring record stays intact for later unlock.
+ */
+export function setE2eeAccountScope(scope: string | null): void {
+  const next = scope === null ? null : normalizeAccountScope(scope);
+  if (next === activeAccountScope) return;
+  activeAccountScope = next;
+  clearE2eeMemoryLeases();
+}
+
+export async function saveLocalWrappedKeyRing(wrapped: WrappedLocalKeyRing, scope?: string | null): Promise<void> {
+  const recordId = keyringRecordId(scope);
   const db = await idbOpen();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(wrapped, KEY_RECORD_ID);
+    tx.objectStore(STORE_NAME).put(wrapped, recordId);
     tx.oncomplete = () => { db.close(); resolve(); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("indexeddb_write_failed")); };
   });
 }
 
-export async function loadLocalWrappedKeyRing(): Promise<WrappedLocalKeyRing | null> {
+export async function loadLocalWrappedKeyRing(scope?: string | null): Promise<WrappedLocalKeyRing | null> {
+  const recordId = keyringRecordId(scope);
   try {
     const db = await idbOpen();
     return await new Promise<WrappedLocalKeyRing | null>(resolve => {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(KEY_RECORD_ID);
+      const req = tx.objectStore(STORE_NAME).get(recordId);
       req.onsuccess = () => resolve((req.result as WrappedLocalKeyRing) ?? null);
       req.onerror = () => resolve(null);
       tx.oncomplete = () => db.close();
@@ -707,12 +760,13 @@ export async function loadLocalWrappedKeyRing(): Promise<WrappedLocalKeyRing | n
   }
 }
 
-export async function clearLocalWrappedKeyRing(): Promise<void> {
+export async function clearLocalWrappedKeyRing(scope?: string | null): Promise<void> {
+  const recordId = keyringRecordId(scope);
   try {
     const db = await idbOpen();
     await new Promise<void>(resolve => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).delete(KEY_RECORD_ID);
+      tx.objectStore(STORE_NAME).delete(recordId);
       tx.oncomplete = () => { db.close(); resolve(); };
       tx.onerror = () => { db.close(); resolve(); };
     });
