@@ -235,7 +235,7 @@ export default function VditorSurface({
           dotsBtn.type = "button";
           dotsBtn.className = "wr-ir-ivault";
           dotsBtn.setAttribute("contenteditable", "false");
-          dotsBtn.textContent = "••••••••••••";
+          dotsBtn.setAttribute("aria-label", lang === "zh" ? "加密字段，点击查看" : "Encrypted secret");
           dotsBtn.title = lang === "zh" ? "点击输入口令 / 变回明文" : "Click to unlock or reveal";
           dotsBtn.addEventListener("mousedown", e => {
             e.preventDefault();
@@ -286,7 +286,7 @@ export default function VditorSurface({
           const dotsBtn = document.createElement("button");
           dotsBtn.type = "button";
           dotsBtn.className = "wr-ir-ivault";
-          dotsBtn.textContent = "••••••••••••";
+          dotsBtn.setAttribute("aria-label", lang === "zh" ? "加密字段，点击查看" : "Encrypted secret");
           dotsBtn.title = lang === "zh" ? "点击输入口令 / 变回明文" : "Click to unlock or reveal";
           dotsBtn.addEventListener("mousedown", e => {
             e.preventDefault();

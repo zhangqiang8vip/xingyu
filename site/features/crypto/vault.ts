@@ -289,7 +289,7 @@ export function sealInlineVaultToken(
   recipients: readonly RecipientPublicKey[],
   title?: string,
 ): { envelope: VaultBlockEnvelope; token: string; markdown: string } {
-  const cleanTitle = (title || plainText.trim().slice(0, 18) || "私密字段").trim();
+  const cleanTitle = (title || "私密字段").trim();
   const envelope = sealVaultBlock(
     { title: cleanTitle, notes: plainText },
     recipients,

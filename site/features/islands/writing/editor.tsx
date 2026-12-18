@@ -634,7 +634,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     const recipients = loadKnownRecipients(activeKey);
     let snippet: string;
     if (isSingleLine) {
-      snippet = sealInlineVaultToken(picked, recipients, picked.slice(0, 18)).markdown;
+      snippet = sealInlineVaultToken(picked, recipients, t("私密字段", "Secret")).markdown;
     } else {
       const firstLine = picked.split(/\r?\n/).find(l => l.trim())?.trim() ?? "";
       const stripped = firstLine.replace(/^#+\s*/, "").replace(/[`*_~>]/g, "").trim();

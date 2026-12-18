@@ -799,7 +799,7 @@ export function InlineVaultPopover({
         onUnwrapPlain("");
         return;
       }
-      const { markdown } = sealInlineVaultToken(plain, recipients, title.trim() || parsedEnv.title);
+      const { markdown } = sealInlineVaultToken(plain, recipients, t("私密字段", "Secret"));
       onSaveMarkdown(markdown);
       return;
     }

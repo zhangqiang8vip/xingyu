@@ -1,5 +1,5 @@
 import type { Root } from "mdast";
-import { isValidElement, lazy, memo, Suspense, type ReactNode } from "react";
+import { isValidElement, lazy, memo, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -145,13 +145,19 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
 }) {
   const hasMath = /(^|[^\\])\$\$[\s\S]+?\$\$|(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$/m.test(children);
   const hasDocument = /^```xingyu-document\s*$/m.test(children);
-  const baseRemarkPlugins = [remarkGfm, remarkDirective, remarkXingyuDirectives];
-  const baseRehypePlugins: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
-    rehypeRaw,
-    [rehypeSanitize, markdownSchema],
-    rehypeCoreHighlight,
-  ];
-  const sharedComponents: Parameters<typeof ReactMarkdown>[0]["components"] = {
+  const baseRemarkPlugins = useMemo(() => [remarkGfm, remarkDirective, remarkXingyuDirectives], []);
+  const baseRehypePlugins = useMemo<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]>(
+    () => [rehypeRaw, [rehypeSanitize, markdownSchema], rehypeCoreHighlight],
+    [],
+  );
+  const vaultOpsRef = useRef({ onUnwrapVaultBlock, onUpdateVaultBlock });
+  useEffect(() => {
+    vaultOpsRef.current = { onUnwrapVaultBlock, onUpdateVaultBlock };
+  }, [onUnwrapVaultBlock, onUpdateVaultBlock]);
+  const hasUnwrap = Boolean(onUnwrapVaultBlock);
+  const hasUpdate = Boolean(onUpdateVaultBlock);
+
+  const sharedComponents = useMemo<Parameters<typeof ReactMarkdown>[0]["components"]>(() => ({
       a({ href, title, children: linkChildren, ...props }) {
         const attachment = attachmentDetails(href, title, linkChildren);
         if (!attachment) return <a href={href} title={title} {...props}>{linkChildren}</a>;
@@ -192,8 +198,8 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
                 <MarkdownVaultBlock
                   envelope={vaultEnv}
                   demo={demo}
-                  onUnwrap={onUnwrapVaultBlock ? plain => onUnwrapVaultBlock(source, plain) : undefined}
-                  onUpdate={onUpdateVaultBlock ? nextFence => onUpdateVaultBlock(source, nextFence) : undefined}
+                  onUnwrap={hasUnwrap ? plain => vaultOpsRef.current.onUnwrapVaultBlock?.(source, plain) : undefined}
+                  onUpdate={hasUpdate ? nextFence => vaultOpsRef.current.onUpdateVaultBlock?.(source, nextFence) : undefined}
                 />
               </Suspense>
             );
@@ -223,8 +229,8 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
                 <InlineVaultChip
                   rawToken={rawInline}
                   demo={demo}
-                  onUnwrap={onUnwrapVaultBlock ? plain => onUnwrapVaultBlock(`\`${rawInline}\``, plain) : undefined}
-                  onUpdate={onUpdateVaultBlock ? nextMd => onUpdateVaultBlock(`\`${rawInline}\``, nextMd) : undefined}
+                  onUnwrap={hasUnwrap ? plain => vaultOpsRef.current.onUnwrapVaultBlock?.(`\`${rawInline}\``, plain) : undefined}
+                  onUpdate={hasUpdate ? nextMd => vaultOpsRef.current.onUpdateVaultBlock?.(`\`${rawInline}\``, nextMd) : undefined}
                 />
               </Suspense>
             );
@@ -240,7 +246,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
         const title = String((props as Record<string, unknown>)["data-title"] || (props as Record<string, unknown>).dataTitle || "说明");
         return <aside {...props}><strong>{title}</strong>{asideChildren}</aside>;
       },
-  };
+  }), [demo, hasUnwrap, hasUpdate, previewToken]);
 
   const plainView = (
     <ReactMarkdown
