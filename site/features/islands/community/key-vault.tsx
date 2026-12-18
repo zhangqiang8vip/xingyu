@@ -65,6 +65,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [genPassphrase, setGenPassphrase] = useState("");
   const [genLabel, setGenLabel] = useState(() => t("主设备 SM2 私钥", "Primary SM2 Key"));
   const [genSyncCloud, setGenSyncCloud] = useState(true);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
 
   const [unlockPass, setUnlockPass] = useState("");
   const [rekeyOpen, setRekeyOpen] = useState(false);
@@ -132,9 +133,19 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   function handleGenerate(e: FormEvent) {
     e.preventDefault();
     if (genPassphrase.trim().length < 8) return;
+    if (hasExistingKey) {
+      if (!confirmOverwrite) return;
+      if (!window.confirm(t(
+        "确定新建全新 SM2 密钥对并覆盖本机默认密钥？\n\n新建后无法用新密钥解开旧数据；如需保留历史数据并换密，请取消后先「口令解锁」，再用右侧「密钥更换与泄露应急轮换」。",
+        "Create a brand-new SM2 key and overwrite the local default key? Old encrypted data will NOT be readable with the new key.",
+      ))) {
+        return;
+      }
+    }
     action.run(async () => {
       await createAndSaveKeyPair(genPassphrase, genLabel.trim() || t("主私钥", "Primary Key"), genSyncCloud, demo);
       setGenPassphrase("");
+      setConfirmOverwrite(false);
       await refreshState();
     }, t("SM2 公私钥已生成（每次保存会用新 SM4 密钥封存内容）。", "SM2 keypair generated."));
   }
@@ -286,6 +297,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   }
 
   const hasSavedBackup = Boolean(localRing || serverKeys.some(k => Boolean(k.encrypted_backup)));
+  const hasExistingKey = Boolean(hasSavedBackup || serverKeys.some(k => k.status === "active"));
 
   return (
     <div className="st-stack">
@@ -455,6 +467,14 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
                 {lockedTab === "create" && (
                   <form className="kv-form" onSubmit={handleGenerate}>
+                    {hasExistingKey && (
+                      <div className="kv-note" style={{ color: "var(--cm-warn)", border: "1px solid color-mix(in srgb, var(--cm-warn) 35%, transparent)" }}>
+                        {t(
+                          "⚠️ 检测到您已有 SM2 密钥！新建不会读取旧数据，也会覆盖本机默认密钥，旧密文将无法用新密钥解开。若想更换密钥并保留历史数据，请先切到「口令解锁」，再使用右侧「密钥更换与泄露应急轮换」。",
+                          "⚠️ Existing SM2 key detected. Creating a new key overwrites the local default key and CANNOT decrypt old data. Unlock first and use Rotate instead to preserve data.",
+                        )}
+                      </div>
+                    )}
                     <div className="kv-field-row">
                       <label className="kv-field">
                         <span>{t("密钥名称", "Key label")}</span>
@@ -477,7 +497,17 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
                       <input type="checkbox" checked={genSyncCloud} onChange={e => setGenSyncCloud(e.target.checked)} />
                       <span>{t("将口令加密后的密钥包同步至账户（无口令无法解开，方便换电脑恢复）", "Sync passphrase-wrapped backup to server")}</span>
                     </label>
-                    <button type="submit" className="st-btn st-primary" disabled={action.busy || genPassphrase.trim().length < 8}>
+                    {hasExistingKey && (
+                      <label className="kv-check" style={{ color: "var(--cm-warn)" }}>
+                        <input type="checkbox" checked={confirmOverwrite} onChange={e => setConfirmOverwrite(e.target.checked)} />
+                        <span>{t("我已知晓新建无法解开旧密文，确认覆盖本机默认密钥", "I understand the new key cannot decrypt old data")}</span>
+                      </label>
+                    )}
+                    <button
+                      type="submit"
+                      className="st-btn st-primary"
+                      disabled={action.busy || genPassphrase.trim().length < 8 || (hasExistingKey && !confirmOverwrite)}
+                    >
                       {t("生成国密 SM2 公私钥对", "Generate SM2 KeyPair")}
                     </button>
                   </form>

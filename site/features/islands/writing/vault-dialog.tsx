@@ -105,6 +105,12 @@ export function KeyUnlockBox({
         if (passphrase.trim().length < 8) {
           throw new Error(t("保护口令至少需要 8 位（建议 12 位以上）", "Passphrase must be at least 8 characters"));
         }
+        if (hasLocal === true && !window.confirm(t(
+          "检测到已有 SM2 密钥，确定新建并覆盖本机默认密钥？旧密文将无法用新密钥解开。",
+          "Existing SM2 key found. Overwrite local key with a new one?",
+        ))) {
+          return;
+        }
         const created = await createAndSaveKeyPair(passphrase, label.trim() || "主私钥", syncCloud, demo);
         id = created.unlocked;
       } else {
@@ -141,6 +147,14 @@ export function KeyUnlockBox({
       </div>
 
       <form onSubmit={e => void submit(e)} style={{ display: "grid", gap: 10 }}>
+        {mode === "create" && hasLocal === true && (
+          <p className="wr-alert" style={{ margin: 0, fontSize: 12.5 }}>
+            {t(
+              "⚠️ 检测到您已有 SM2 密钥！新建会覆盖本机默认密钥，旧密文将无法用新密钥解开。想保留旧数据请先「口令解锁」，或到「设置 → 安全密钥」做轮换。",
+              "⚠️ Existing SM2 key detected. Creating a new key overwrites the local default key and cannot decrypt old data.",
+            )}
+          </p>
+        )}
         {mode === "create" && (
           <label className="wr-label">
             {t("密钥名称", "Key label")}
