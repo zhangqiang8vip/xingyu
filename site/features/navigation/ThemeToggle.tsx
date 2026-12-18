@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 type ThemeMode = "light" | "system" | "dark";
 
@@ -32,14 +32,14 @@ export function useThemeMode() {
   }, [getSnapshot]);
   const mode = useSyncExternalStore<ThemeMode>(subscribe, getSnapshot, () => "system");
 
-  const choose = (next: ThemeMode) => {
+  const choose = useCallback((next: ThemeMode) => {
     applyTheme(next);
     localStorage.setItem("xingyu-theme-mode", next);
     localStorage.removeItem("xingyu-theme");
     window.dispatchEvent(new CustomEvent("xingyu:theme-change", { detail:next }));
-  };
+  }, []);
 
-  return { mode, choose };
+  return useMemo(() => ({ mode, choose }), [mode, choose]);
 }
 
 export default function ThemeToggle() {

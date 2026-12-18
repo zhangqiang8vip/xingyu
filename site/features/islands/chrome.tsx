@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useThemeMode } from "@/features/navigation/ThemeToggle";
 import { IslandAvatar } from "./avatar";
 import { Icon, Wordmark } from "./icons";
@@ -15,12 +15,14 @@ export function useLanguage(initial: Language) {
     root.lang = lang === "zh" ? "zh-CN" : "en";
     return () => { root.lang = previous; };
   }, [lang]);
-  function changeLanguage() {
+  const changeLanguage = useCallback(() => {
     const next = lang === "zh" ? "en" : "zh";
     document.cookie = "xingyu-language=" + next + "; Path=/; SameSite=Lax; Max-Age=31536000";
     setLang(next);
-  }
-  return { lang, changeLanguage, t: (zh: string, en: string) => lang === "zh" ? zh : en };
+  }, [lang]);
+  // 返回值保持稳定，避免调用方把 t / locale 放进 effect 依赖后每次渲染都重跑。
+  const t = useCallback((zh: string, en: string) => lang === "zh" ? zh : en, [lang]);
+  return useMemo(() => ({ lang, changeLanguage, t }), [lang, changeLanguage, t]);
 }
 export type Locale = ReturnType<typeof useLanguage>;
 

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatLongDate, formatPublicationYear, isEditableTarget } from "@/app/content-utils";
 import { Header, Footer, Portrait, useLanguage, type Locale } from "./chrome";
 import { IslandAvatar } from "./avatar";
@@ -127,14 +127,14 @@ function useBookmarks(blog: Publication) {
     try { return localStorage.getItem(key) || "[]"; } catch { return "[]"; }
   }, () => "[]");
   const [failed, setFailed] = useState(false);
-  const saved = savedEntries(raw);
-  const toggle = (slug: string) => {
+  const saved = useMemo(() => savedEntries(raw), [raw]);
+  const toggle = useCallback((slug: string) => {
     try {
       localStorage.setItem(key, JSON.stringify(saved.includes(slug) ? saved.filter(s => s !== slug) : [...saved, slug]));
       window.dispatchEvent(new Event("xingyu:bookmark"));
       setFailed(false);
     } catch { setFailed(true); }
-  };
+  }, [key, saved]);
   return { saved, failed, toggle };
 }
 

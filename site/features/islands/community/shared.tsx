@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { EngineError, request, type StudioProps } from "../studio-kit";
 import { SelectMenu } from "../ui-kit";
 import type { Locale } from "../chrome";
@@ -21,7 +21,7 @@ export function useResource<T>({ locale: { t }, demo }: SectionProps, path: stri
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<{ key: string; data?: T; error?: string }>();
   const key = (demo ? "preview:" : "live:") + path + ":" + revision;
-  const refresh = () => setRevision(rev => rev + 1);
+  const refresh = useCallback(() => setRevision(rev => rev + 1), []);
   useEffect(() => {
     const controller = new AbortController();
     const read = demo ? Promise.resolve().then(() => readSample<T>(path)) :
@@ -40,11 +40,11 @@ export function useResource<T>({ locale: { t }, demo }: SectionProps, path: stri
   const status = !loaded && (snapshot?.key === key && snapshot.error
     ? <div className="cm-error" role="alert">{snapshot.error}<button type="button" className="cm-action" onClick={refresh}>{t("重试", "Retry")}</button></div>
     : <p className="cm-loading" role="status">{t("正在读取…", "Loading…")}</p>);
-  function updatePreview(next: T) {
+  const updatePreview = useCallback((next: T) => {
     if (!demo) throw new Error("Preview data only");
     writeSample(path, next);
     setSnapshot({ key, data: next });
-  }
+  }, [demo, path, key]);
   return { data, status, refresh, updatePreview };
 }
 
@@ -53,7 +53,7 @@ export function useAction({ t }: Locale) {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
-  async function run(action: () => Promise<void>, success?: string) {
+  const run = useCallback(async (action: () => Promise<void>, success?: string) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -67,7 +67,7 @@ export function useAction({ t }: Locale) {
       setBusy(false);
       lock.current = false;
     }
-  }
+  }, [t]);
   const feedback = notice && <p className={notice.error ? "cm-error" : "cm-success"} role={notice.error ? "alert" : "status"}>{notice.text}</p>;
   return { run, busy, feedback };
 }

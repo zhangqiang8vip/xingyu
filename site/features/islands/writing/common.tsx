@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../icons";
 import { EngineError } from "../studio-kit";
 import type { Writer } from "./api";
@@ -15,7 +15,7 @@ export function useTask(t: Translate) {
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function run(work: () => Promise<void>) {
+  const run = useCallback(async (work: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -30,8 +30,9 @@ export function useTask(t: Translate) {
       lock.current = false;
       setBusy(false);
     }
-  }
-  return { run, busy, error, clear: () => setError("") };
+  }, [t]);
+  const clear = useCallback(() => setError(""), []);
+  return { run, busy, error, clear };
 }
 
 /** 读取随空间或文档切换的资源；旧请求返回时不得改写当前视图。 */
@@ -47,10 +48,12 @@ export function useRead<T>(load: () => Promise<T>) {
     return () => { active = false; };
   }, [load, attempt]);
   const current = result?.load === load ? result : undefined;
+  const setData = useCallback((data: T) => set({ data, load }), [load]);
+  const retry = useCallback(() => { set(undefined); setAttempt(n => n + 1); }, []);
   return {
     data: current?.data, error: current?.error,
-    setData: (data: T) => set({ data, load }),
-    retry: () => { set(undefined); setAttempt(n => n + 1); },
+    setData,
+    retry,
   };
 }
 
