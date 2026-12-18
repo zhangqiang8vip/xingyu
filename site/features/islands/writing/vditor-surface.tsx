@@ -223,7 +223,7 @@ export default function VditorSurface({
       const nodes = hostRef.current.querySelectorAll<HTMLElement>('.vditor-ir__node[data-type="code-block"]');
       nodes.forEach(node => {
         const previewEl = node.querySelector<HTMLElement>(".vditor-ir__preview");
-        const codeEl = previewEl?.querySelector<HTMLElement>("pre > code");
+        const codeEl = previewEl?.querySelector<HTMLElement>("code");
         if (!previewEl || !codeEl) return;
         const rawText = (codeEl.textContent ?? "").trim();
         const isVault = codeEl.classList.contains("language-xingyu-vault") ||

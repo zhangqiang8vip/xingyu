@@ -1502,13 +1502,16 @@ html[data-theme=dark] .wr-block-glyph[data-cat="xingyu"] { color: #6ee7b7; }
 }
 
 /* Compact inline password pill for xingyu-vault inside Vditor IR canvas */
-.wr-vditor-host [data-xingyu-vault-node="1"] .vditor-ir__preview > pre {
+.wr-vditor-host [data-xingyu-vault-node="1"] .vditor-ir__preview > pre,
+.wr-vditor-host [data-xingyu-vault-node="1"] .vditor-ir__preview > code {
   display: none !important;
 }
 .wr-vditor-host [data-xingyu-vault-node="1"] .vditor-ir__preview {
   padding: 0 !important;
   margin: 4px 0 !important;
   background: transparent !important;
+  border: 0 !important;
+  white-space: normal !important;
 }
 .wr-vditor-host [data-xingyu-vault-node="1"].vditor-ir__node--expand .vditor-ir__marker--pre {
   max-height: 64px;
