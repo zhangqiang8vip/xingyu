@@ -12,6 +12,7 @@ import {
   sealE2eeDocument,
   sealInlineVaultToken,
   sealVaultBlock,
+  setUnlockedKeySession,
   subscribeKeySession,
   type DocumentSecretPayload,
   type UnlockedKeyIdentity,
@@ -1234,6 +1235,20 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
               ? `🔑 SM2: ${keySession.fingerprint.slice(0, 8)}`
               : `🔒 ${t("管理 SM2 私钥", "SM2 Key Setup")}`}
           </a>
+          {keySession && (
+            <button
+              type="button"
+              className="st-btn"
+              style={{ padding: "1px 8px", fontSize: 11.5, marginLeft: 4 }}
+              onClick={() => {
+                setUnlockedKeySession(null);
+                setNotice(t("🔒 已锁定本页主私钥，再点密文需输入口令", "🔒 SM2 session key locked"));
+              }}
+              title={t("立即锁定内存中的主私钥，防止他人查看页面密文", "Lock active SM2 session key in memory")}
+            >
+              {t("🔒 锁定", "Lock")}
+            </button>
+          )}
           {notice && <><i>·</i><span className="wr-foot-notice" role="status">{notice}</span></>}
         </div>
         <div className="wr-foot-hints" aria-hidden="true">

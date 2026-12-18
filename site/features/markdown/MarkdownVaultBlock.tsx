@@ -4,10 +4,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { loadKnownRecipients, unlockKeySessionQuick } from "../crypto/client-sync";
 import {
   getUnlockedKeySession,
+  isPassphraseVault,
   openVaultBlock,
+  openVaultBlockWithPassphrase,
   parseInlineVaultToken,
   sealInlineVaultToken,
+  sealInlineVaultTokenWithPassphrase,
   sealVaultBlock,
+  sealVaultBlockWithPassphrase,
   setUnlockedKeySession,
   subscribeKeySession,
   vaultSecretToMarkdown,
@@ -54,7 +58,7 @@ function useCopiedFlag(): [string | null, (key: string, text: string) => void] {
 
 /**
  * Seamless inline secret chip (`••••••••••••`) rendered right inside flowing prose.
- * Only uses inline HTML (`span`, `button`, `input`, `form`) so it stays 100% valid inside `<p>` / `<li>` / `<td>`.
+ * Supports BOTH account SM2 master key AND per-secret independent passphrases (`PBKDF2-HMAC-SM3 + SM4-CTR-SM3`).
  */
 export function InlineVaultChip({
   rawToken,
@@ -73,7 +77,10 @@ export function InlineVaultChip({
   const [popMode, setPopMode] = useState<"closed" | "unlock" | "edit">("closed");
   const [revealed, setRevealed] = useState(false);
   const [passInput, setPassInput] = useState("");
+  const [passOpened, setPassOpened] = useState<VaultSecretPayload | null>(null);
+  const [verifiedPass, setVerifiedPass] = useState("");
   const [editValue, setEditValue] = useState("");
+  const [editCustomPass, setEditCustomPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, copy] = useCopiedFlag();
@@ -83,14 +90,18 @@ export function InlineVaultChip({
     setError(null);
   });
 
-  const opened = useMemo<VaultSecretPayload | null>(() => {
-    if (!env || !keySession) return null;
+  const usesCustomPass = Boolean(env && isPassphraseVault(env));
+
+  const sessionOpened = useMemo<VaultSecretPayload | null>(() => {
+    if (!env || usesCustomPass || !keySession) return null;
     try {
       return openVaultBlock(env, keySession.privateHex);
     } catch {
       return null;
     }
-  }, [env, keySession]);
+  }, [env, usesCustomPass, keySession]);
+
+  const opened = usesCustomPass ? passOpened : sessionOpened;
 
   if (!env) {
     return <code>{rawToken}</code>;
@@ -106,27 +117,38 @@ export function InlineVaultChip({
     setBusy(true);
     setError(null);
     try {
-      const id = await unlockKeySessionQuick(passInput, demo);
-      openVaultBlock(env, id.privateHex);
+      if (usesCustomPass) {
+        const dec = openVaultBlockWithPassphrase(env, passInput);
+        setPassOpened(dec);
+        setVerifiedPass(passInput);
+      } else {
+        const id = await unlockKeySessionQuick(passInput, demo);
+        openVaultBlock(env, id.privateHex);
+      }
       setPassInput("");
       setPopMode("closed");
       setRevealed(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "口令错误或当前私钥无法解开此密文");
+      setError(err instanceof Error ? err.message : "口令错误或无法解开此密文");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function handleHide() {
+    setRevealed(false);
+    setPopMode("closed");
+    if (usesCustomPass) {
+      setPassOpened(null);
+      setVerifiedPass("");
     }
   }
 
   function handleChipClick() {
     setError(null);
     if (opened) {
-      if (revealed) {
-        setRevealed(false);
-        setPopMode("closed");
-      } else {
-        setRevealed(true);
-      }
+      if (revealed) handleHide();
+      else setRevealed(true);
       return;
     }
     setPopMode(prev => (prev === "unlock" ? "closed" : "unlock"));
@@ -134,21 +156,38 @@ export function InlineVaultChip({
 
   function openInlineEdit() {
     setEditValue(plainValue);
+    setEditCustomPass(verifiedPass);
     setError(null);
     setPopMode("edit");
   }
 
   function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!keySession || !env || !onUpdate) return;
+    if (!env || !onUpdate) return;
     const nextPlain = editValue.trim();
     if (!nextPlain) {
       setError("内容不能为空（要恢复请点“变回明文”）");
       return;
     }
+    const customPass = editCustomPass.trim();
+    if (customPass) {
+      const { markdown } = sealInlineVaultTokenWithPassphrase(nextPlain, customPass, env.title);
+      onUpdate(markdown);
+      setPopMode("closed");
+      setPassOpened(null);
+      setVerifiedPass("");
+      setRevealed(false);
+      return;
+    }
+    if (!keySession) {
+      setError("未解锁主私钥：请保留或填写独立口令");
+      return;
+    }
     const { markdown } = sealInlineVaultToken(nextPlain, loadKnownRecipients(keySession), env.title);
     onUpdate(markdown);
     setPopMode("closed");
+    setPassOpened(null);
+    setVerifiedPass("");
     setRevealed(true);
   }
 
@@ -170,7 +209,7 @@ export function InlineVaultChip({
             </button>
             {onUpdate && (
               <button type="button" className="xy-ivault-micro" onClick={openInlineEdit}>
-                改写
+                改写/设口令
               </button>
             )}
             {onUnwrap && (
@@ -178,9 +217,19 @@ export function InlineVaultChip({
                 变回明文
               </button>
             )}
-            <button type="button" className="xy-ivault-micro" onClick={() => { setRevealed(false); setPopMode("closed"); }}>
+            <button type="button" className="xy-ivault-micro" onClick={handleHide}>
               隐藏
             </button>
+            {!usesCustomPass && keySession && (
+              <button
+                type="button"
+                className="xy-ivault-micro"
+                onClick={() => { setUnlockedKeySession(null); handleHide(); }}
+                title="锁定主私钥后，再点任意密文都需要重新验口令"
+              >
+                🔒 锁主私钥
+              </button>
+            )}
           </span>
         </>
       ) : (
@@ -188,7 +237,7 @@ export function InlineVaultChip({
           type="button"
           className="xy-ivault-btn"
           onClick={handleChipClick}
-          title={`${env.title || "私密内容"} · 点击输入口令或查看`}
+          title={usesCustomPass ? "已设独立口令 · 点击输入密码查看" : "点击输入口令或查看"}
           aria-label={`加密内容 ${env.title || ""}，点击查看`}
         >
           ••••••••••••
@@ -196,12 +245,12 @@ export function InlineVaultChip({
       )}
 
       {popMode === "unlock" && (
-        <span className="xy-ivault-pop" role="dialog" aria-label="输入私钥口令">
+        <span className="xy-ivault-pop" role="dialog" aria-label="输入解锁口令">
           <form className="xy-ivault-pop-form" onSubmit={handleQuickUnlock}>
             <input
               type="password"
               className="xy-ivault-pop-input"
-              placeholder="输入私钥口令或贴入私钥…"
+              placeholder={usesCustomPass ? "输入这条密文的独立口令…" : "输入私钥口令或贴入 SM2 私钥…"}
               value={passInput}
               onChange={e => setPassInput(e.target.value)}
               autoFocus
@@ -210,22 +259,34 @@ export function InlineVaultChip({
               {busy ? "…" : "确认"}
             </button>
           </form>
-          <span className="xy-ivault-pop-hint">回车即可原地变回明文查看</span>
+          <span className="xy-ivault-pop-hint">
+            {usesCustomPass ? "此密文使用独立口令（与主私钥隔离），回车查看" : "回车即可原地变回明文查看"}
+          </span>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
         </span>
       )}
 
       {popMode === "edit" && (
         <span className="xy-ivault-pop" role="dialog" aria-label="编辑加密内容">
-          <form className="xy-ivault-pop-form" onSubmit={handleSaveEdit}>
+          <form onSubmit={handleSaveEdit} style={{ display: "grid", gap: "6px", width: "100%" }}>
             <input
               type="text"
               className="xy-ivault-pop-input"
+              placeholder="密文内容"
               value={editValue}
               onChange={e => setEditValue(e.target.value)}
               autoFocus
             />
-            <button type="submit" className="xy-ivault-pop-go">保存</button>
+            <span className="xy-ivault-pop-form">
+              <input
+                type="password"
+                className="xy-ivault-pop-input"
+                placeholder="独立口令（可选，留空用主私钥）"
+                value={editCustomPass}
+                onChange={e => setEditCustomPass(e.target.value)}
+              />
+              <button type="submit" className="xy-ivault-pop-go">保存</button>
+            </span>
           </form>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
         </span>
@@ -236,7 +297,7 @@ export function InlineVaultChip({
 
 /**
  * Fenced `xingyu-vault` block rendered whisper-quietly (`🔑 标题：••••••••••••`)
- * until clicked, matching the inline seamless experience while preserving multi-field card edits.
+ * supporting BOTH SM2 master key AND independent per-secret passphrases.
  */
 export function MarkdownVaultBlock({
   envelope,
@@ -253,11 +314,14 @@ export function MarkdownVaultBlock({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [popOpen, setPopOpen] = useState(false);
   const [passInput, setPassInput] = useState("");
+  const [passOpened, setPassOpened] = useState<VaultSecretPayload | null>(null);
+  const [verifiedPass, setVerifiedPass] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<VaultSecretPayload | null>(null);
+  const [editCustomPass, setEditCustomPass] = useState("");
   const [copiedKey, copy] = useCopiedFlag();
 
   useOutsideDismiss(popOpen, wrapRef, () => {
@@ -265,14 +329,18 @@ export function MarkdownVaultBlock({
     setError(null);
   });
 
-  const opened = useMemo<VaultSecretPayload | null>(() => {
-    if (!keySession) return null;
+  const usesCustomPass = isPassphraseVault(envelope);
+
+  const sessionOpened = useMemo<VaultSecretPayload | null>(() => {
+    if (usesCustomPass || !keySession) return null;
     try {
       return openVaultBlock(envelope, keySession.privateHex);
     } catch {
       return null;
     }
-  }, [envelope, keySession]);
+  }, [envelope, usesCustomPass, keySession]);
+
+  const opened = usesCustomPass ? passOpened : sessionOpened;
 
   const isMultiField = Boolean(
     opened && (
@@ -292,22 +360,38 @@ export function MarkdownVaultBlock({
     setBusy(true);
     setError(null);
     try {
-      const id = await unlockKeySessionQuick(passInput, demo);
-      openVaultBlock(envelope, id.privateHex);
+      if (usesCustomPass) {
+        const dec = openVaultBlockWithPassphrase(envelope, passInput);
+        setPassOpened(dec);
+        setVerifiedPass(passInput);
+      } else {
+        const id = await unlockKeySessionQuick(passInput, demo);
+        openVaultBlock(envelope, id.privateHex);
+      }
       setPassInput("");
       setPopOpen(false);
       setRevealed(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "口令错误或当前私钥无法解开此密文");
+      setError(err instanceof Error ? err.message : "口令错误或无法解开此密文");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function handleHide() {
+    setRevealed(false);
+    setEditing(false);
+    if (usesCustomPass) {
+      setPassOpened(null);
+      setVerifiedPass("");
     }
   }
 
   function handleDotsClick() {
     setError(null);
     if (opened) {
-      setRevealed(v => !v);
+      if (revealed) handleHide();
+      else setRevealed(true);
       return;
     }
     setPopOpen(v => !v);
@@ -323,13 +407,14 @@ export function MarkdownVaultBlock({
       notes: opened.notes || "",
       fields: opened.fields ? [...opened.fields] : [],
     });
+    setEditCustomPass(verifiedPass);
     setEditing(true);
     setRevealed(true);
   }
 
   function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editDraft || !keySession || !onUpdate) return;
+    if (!editDraft || !onUpdate) return;
     const cleanPayload: VaultSecretPayload = {
       title: editDraft.title.trim() || envelope.title || "加密凭据",
       ...(editDraft.username?.trim() ? { username: editDraft.username.trim() } : {}),
@@ -338,13 +423,31 @@ export function MarkdownVaultBlock({
       ...(editDraft.notes?.trim() ? { notes: editDraft.notes.trim() } : {}),
       ...(editDraft.fields && editDraft.fields.length > 0 ? { fields: editDraft.fields } : {}),
     };
+    const nextMode = cleanPayload.username || cleanPayload.password || cleanPayload.url ? "credentials" : "text";
+    const customPass = editCustomPass.trim();
+    if (customPass) {
+      const nextEnv = sealVaultBlockWithPassphrase(cleanPayload, customPass, {
+        publicTitle: cleanPayload.title,
+        hint: envelope.hint,
+        mode: nextMode,
+      });
+      onUpdate("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
+      handleHide();
+      return;
+    }
+    if (!keySession) {
+      setError("未解锁主私钥：请保留或填写独立口令");
+      return;
+    }
     const nextEnv = sealVaultBlock(cleanPayload, loadKnownRecipients(keySession), {
       publicTitle: cleanPayload.title,
       hint: envelope.hint,
-      mode: cleanPayload.username || cleanPayload.password || cleanPayload.url ? "credentials" : "text",
+      mode: nextMode,
     });
     onUpdate("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
     setEditing(false);
+    setPassOpened(null);
+    setVerifiedPass("");
   }
 
   const expanded = Boolean(editing || (revealed && opened && isMultiField));
@@ -358,7 +461,7 @@ export function MarkdownVaultBlock({
             <button
               type="button"
               className="xy-ivault-open"
-              onClick={() => setRevealed(false)}
+              onClick={handleHide}
               title="点击重新隐藏为密文"
             >
               {singleInlineValue}
@@ -368,7 +471,7 @@ export function MarkdownVaultBlock({
               type="button"
               className="xy-ivault-btn"
               onClick={handleDotsClick}
-              title={opened ? "点击显隐明文" : "点击输入口令解开此内容"}
+              title={usesCustomPass ? "独立口令密文 · 点击输入密码" : opened ? "点击显隐明文" : "点击输入口令解开"}
             >
               ••••••••••••
             </button>
@@ -384,7 +487,7 @@ export function MarkdownVaultBlock({
             )}
             {onUpdate && !editing && (
               <button type="button" className="xy-vault-btn" onClick={startEdit}>
-                改写
+                改写/设口令
               </button>
             )}
             {onUnwrap && (
@@ -392,27 +495,29 @@ export function MarkdownVaultBlock({
                 变回明文
               </button>
             )}
-            <button
-              type="button"
-              className="xy-vault-btn"
-              onClick={() => {
-                setRevealed(false);
-                setEditing(false);
-              }}
-            >
+            <button type="button" className="xy-vault-btn" onClick={handleHide}>
               隐藏
             </button>
+            {!usesCustomPass && keySession && (
+              <button
+                type="button"
+                className="xy-vault-btn"
+                onClick={() => { setUnlockedKeySession(null); handleHide(); }}
+              >
+                🔒 锁主私钥
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {popOpen && !opened && (
-        <span className="xy-ivault-pop" role="dialog" aria-label="输入私钥口令">
+        <span className="xy-ivault-pop" role="dialog" aria-label="输入解锁口令">
           <form className="xy-ivault-pop-form" onSubmit={handleUnlockSubmit}>
             <input
               type="password"
               className="xy-ivault-pop-input"
-              placeholder="输入私钥口令或贴入私钥…"
+              placeholder={usesCustomPass ? "输入这条密文的独立口令…" : "输入私钥口令或贴入私钥…"}
               value={passInput}
               onChange={e => setPassInput(e.target.value)}
               autoFocus
@@ -421,7 +526,9 @@ export function MarkdownVaultBlock({
               {busy ? "…" : "确认"}
             </button>
           </form>
-          <span className="xy-ivault-pop-hint">回车即可变回明文</span>
+          <span className="xy-ivault-pop-hint">
+            {usesCustomPass ? "此密文使用独立口令，回车解锁" : "回车即可变回明文"}
+          </span>
           {error && <span className="xy-ivault-pop-err">{error}</span>}
         </span>
       )}
@@ -458,18 +565,15 @@ export function MarkdownVaultBlock({
             value={editDraft.notes ?? ""}
             onChange={e => setEditDraft(d => (d ? { ...d, notes: e.target.value } : d))}
           />
+          <input
+            type="password"
+            placeholder="独立口令（可选，设后每条独立密码、每次都要验密；留空用主私钥）"
+            value={editCustomPass}
+            onChange={e => setEditCustomPass(e.target.value)}
+          />
           <div className="xy-vault-actions">
             <button type="submit" className="xy-vault-btn is-primary">保存密文</button>
             <button type="button" className="xy-vault-btn" onClick={() => setEditing(false)}>取消</button>
-            {keySession && (
-              <button
-                type="button"
-                className="xy-vault-btn"
-                onClick={() => { setUnlockedKeySession(null); setEditing(false); setRevealed(false); }}
-              >
-                彻底上锁
-              </button>
-            )}
           </div>
         </form>
       )}

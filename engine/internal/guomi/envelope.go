@@ -71,6 +71,12 @@ type VaultPayload struct {
 	Fields   []VaultField `json:"fields,omitempty"`
 }
 
+type VaultKDF struct {
+	Alg        string `json:"alg"`
+	Salt       string `json:"salt"`
+	Iterations int    `json:"iterations"`
+}
+
 type VaultEnvelope struct {
 	V          int         `json:"v"`
 	Type       string      `json:"type"`
@@ -83,6 +89,7 @@ type VaultEnvelope struct {
 	Tag        string      `json:"tag"`
 	CT         string      `json:"ct"`
 	Recipients []Recipient `json:"recipients"`
+	KDF        *VaultKDF   `json:"kdf,omitempty"`
 }
 
 func sealEnvelopeBytes(aadKind, kid, pubHex string, plain []byte) (ivHex, tagHex, ctB64 string, rec Recipient, normKID string, fp string, err error) {

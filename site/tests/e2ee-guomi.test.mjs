@@ -7,6 +7,8 @@ import { deriveSearchSeedHex, buildBlindSearchTokens, transformOrthogonalVector 
 import {
   sealVaultBlock, openVaultBlock, parseVaultBlock, vaultSecretToMarkdown,
   sealInlineVaultToken, parseInlineVaultToken,
+  sealVaultBlockWithPassphrase, openVaultBlockWithPassphrase,
+  sealInlineVaultTokenWithPassphrase, isPassphraseVault,
   sealE2eeDocument, openE2eeDocument, parseE2eeDocument,
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
@@ -182,4 +184,16 @@ test("Legacy secret scanner identifies DSN, tokens, passwords and converts into 
   assert.ok(reopenedRotated);
   assert.equal(openVaultBlock(reopenedRotated, kpNew.privateHex).notes, "RootSecret!99");
   assert.throws(() => openVaultBlock(reopenedRotated, kp.privateHex));
+
+  // Per-secret independent passphrase (isolated from SM2 master key)
+  const customPassInline = sealInlineVaultTokenWithPassphrase("IndependentSecret#88", "MyUniquePin!2026", "独立密文");
+  const parsedCustom = parseInlineVaultToken(customPassInline.markdown);
+  assert.ok(parsedCustom && isPassphraseVault(parsedCustom));
+  assert.throws(() => openVaultBlock(parsedCustom, kpNew.privateHex));
+  assert.throws(() => openVaultBlockWithPassphrase(parsedCustom, "WrongPin"));
+  assert.equal(openVaultBlockWithPassphrase(parsedCustom, "MyUniquePin!2026").notes, "IndependentSecret#88");
+
+  const customBlock = sealVaultBlockWithPassphrase({ title: "孤立凭据", password: "BlockPin#99" }, "PerCardPass#1", { mode: "credentials" });
+  assert.equal(isPassphraseVault(customBlock), true);
+  assert.equal(openVaultBlockWithPassphrase(customBlock, "PerCardPass#1").password, "BlockPin#99");
 });

@@ -12,12 +12,17 @@ import {
 import { sm2Fingerprint } from "@/features/crypto/sm2";
 import {
   getUnlockedKeySession,
+  isPassphraseVault,
   loadLocalWrappedKeyRing,
   openVaultBlock,
+  openVaultBlockWithPassphrase,
   parseInlineVaultToken,
   parseVaultBlock,
   sealInlineVaultToken,
+  sealInlineVaultTokenWithPassphrase,
   sealVaultBlock,
+  sealVaultBlockWithPassphrase,
+  setUnlockedKeySession,
   vaultSecretToMarkdown,
   type RecipientPublicKey,
   type UnlockedKeyIdentity,
@@ -729,9 +734,11 @@ export function InlineVaultPopover({
     ? parseInlineVaultToken(target.rawSource)
     : parseVaultBlock(target.rawSource);
 
+  const usesCustomPass = Boolean(parsedEnv && isPassphraseVault(parsedEnv));
+
   let initialSecret: VaultSecretPayload | null = null;
   let openErr = "";
-  if (parsedEnv && session) {
+  if (parsedEnv && !usesCustomPass && session) {
     try {
       initialSecret = openVaultBlock(parsedEnv, session.privateHex);
     } catch (e) {
@@ -740,6 +747,9 @@ export function InlineVaultPopover({
   }
 
   const [passInput, setPassInput] = useState("");
+  const [passOpened, setPassOpened] = useState<VaultSecretPayload | null>(null);
+  const [verifiedPass, setVerifiedPass] = useState("");
+  const [customPassInput, setCustomPassInput] = useState("");
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockErr, setUnlockErr] = useState("");
   const [title, setTitle] = useState(() => initialSecret?.title ?? parsedEnv?.title ?? "");
@@ -749,9 +759,11 @@ export function InlineVaultPopover({
   const [notes, setNotes] = useState(() => initialSecret?.notes ?? "");
   const [copied, setCopied] = useState(false);
 
+  const activeSecret = usesCustomPass ? passOpened : initialSecret;
+
   const isSimpleSingle = Boolean(
     target.isInline ||
-    (!username && !url && !(initialSecret?.fields?.length) && !(notes && notes.includes("\n"))),
+    (!username && !url && !(activeSecret?.fields?.length) && !(notes && notes.includes("\n"))),
   );
   const simpleText = password || notes;
 
@@ -777,10 +789,18 @@ export function InlineVaultPopover({
     setUnlockBusy(true);
     setUnlockErr("");
     try {
-      const id = await unlockKeySessionQuick(passInput, demo);
-      const opened = openVaultBlock(parsedEnv, id.privateHex);
-      setSession(id);
-      syncFromOpened(opened);
+      if (usesCustomPass) {
+        const opened = openVaultBlockWithPassphrase(parsedEnv, passInput);
+        setPassOpened(opened);
+        setVerifiedPass(passInput);
+        setCustomPassInput(passInput);
+        syncFromOpened(opened);
+      } else {
+        const id = await unlockKeySessionQuick(passInput, demo);
+        const opened = openVaultBlock(parsedEnv, id.privateHex);
+        setSession(id);
+        syncFromOpened(opened);
+      }
       setPassInput("");
     } catch (err) {
       setUnlockErr(err instanceof Error ? err.message : t("口令错误或私钥不匹配", "Invalid passphrase or key"));
@@ -791,39 +811,59 @@ export function InlineVaultPopover({
 
   function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!session || !parsedEnv) return;
-    const recipients = loadKnownRecipients(session);
+    if (!parsedEnv) return;
+    const customPass = customPassInput.trim();
     if (target.isInline) {
       const plain = simpleText.trim();
       if (!plain) {
         onUnwrapPlain("");
         return;
       }
-      const { markdown } = sealInlineVaultToken(plain, recipients, t("私密字段", "Secret"));
+      if (customPass) {
+        onSaveMarkdown(sealInlineVaultTokenWithPassphrase(plain, customPass, t("私密字段", "Secret")).markdown);
+        return;
+      }
+      if (!session) {
+        setUnlockErr(t("主私钥已锁定：请填写独立口令或先解锁主私钥", "Set an independent passphrase or unlock SM2 key"));
+        return;
+      }
+      const { markdown } = sealInlineVaultToken(plain, loadKnownRecipients(session), t("私密字段", "Secret"));
       onSaveMarkdown(markdown);
       return;
     }
     const cleanTitle = title.trim() || parsedEnv.title || t("加密凭据", "Secret");
-    const isProse = !username.trim() && !url.trim() && !(initialSecret?.fields?.length) && !password;
-    const nextEnv = sealVaultBlock(
-      {
-        title: cleanTitle,
-        ...(username.trim() ? { username: username.trim() } : {}),
-        ...(password ? { password } : {}),
-        ...(url.trim() ? { url: url.trim() } : {}),
-        ...(notes.trim() ? { notes: notes.trim() } : {}),
-        ...(initialSecret?.fields?.length ? { fields: initialSecret.fields } : {}),
-      },
-      recipients,
-      { publicTitle: cleanTitle, mode: isProse ? "text" : "credentials" },
-    );
+    const isProse = !username.trim() && !url.trim() && !(activeSecret?.fields?.length) && !password;
+    const cleanPayload: VaultSecretPayload = {
+      title: cleanTitle,
+      ...(username.trim() ? { username: username.trim() } : {}),
+      ...(password ? { password } : {}),
+      ...(url.trim() ? { url: url.trim() } : {}),
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+      ...(activeSecret?.fields?.length ? { fields: activeSecret.fields } : {}),
+    };
+    if (customPass) {
+      const nextEnv = sealVaultBlockWithPassphrase(cleanPayload, customPass, {
+        publicTitle: cleanTitle,
+        mode: isProse ? "text" : "credentials",
+      });
+      onSaveMarkdown("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
+      return;
+    }
+    if (!session) {
+      setUnlockErr(t("主私钥已锁定：请填写独立口令或先解锁主私钥", "Set an independent passphrase or unlock SM2 key"));
+      return;
+    }
+    const nextEnv = sealVaultBlock(cleanPayload, loadKnownRecipients(session), {
+      publicTitle: cleanTitle,
+      mode: isProse ? "text" : "credentials",
+    });
     onSaveMarkdown("```xingyu-vault\n" + JSON.stringify(nextEnv, null, 2) + "\n```");
   }
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const left = Math.max(12, Math.min(target.anchor.left, vw - 376));
-  const top = Math.max(12, Math.min(target.anchor.bottom + 8, vh - 220));
+  const top = Math.max(12, Math.min(target.anchor.bottom + 8, vh - 260));
 
   return (
     <>
@@ -837,13 +877,15 @@ export function InlineVaultPopover({
       >
         {!parsedEnv ? (
           <p className="wr-alert" style={{ margin: 0 }}>{t("无效密文令牌", "Invalid secret token")}</p>
-        ) : !session || !initialSecret ? (
+        ) : !activeSecret ? (
           <form onSubmit={handleUnlock} style={{ display: "grid", gap: 6 }}>
             <div className="wr-ipop-row">
               <input
                 type="password"
                 className="wr-ipop-input"
-                placeholder={t("输入私钥口令（或贴入 SM2 私钥）回车查看…", "Passphrase or SM2 private hex…")}
+                placeholder={usesCustomPass
+                  ? t("输入此密文的独立口令，回车查看…", "Passphrase for this secret…")
+                  : t("输入私钥口令（或贴入 SM2 私钥）回车查看…", "Passphrase or SM2 private hex…")}
                 value={passInput}
                 onChange={e => setPassInput(e.target.value)}
                 autoFocus
@@ -852,12 +894,34 @@ export function InlineVaultPopover({
                 {unlockBusy ? "…" : t("确认", "OK")}
               </button>
             </div>
+            <span style={{ fontSize: 11.5, color: "var(--faint)" }}>
+              {usesCustomPass
+                ? t("已启用独立口令保护（每条不同密码，与主私钥隔离）", "Protected by its own passphrase")
+                : t("验证通过后即可查看、设独立口令或变回明文", "Verify to reveal, edit, or restore plaintext")}
+            </span>
             {(unlockErr || openErr) && (
               <span style={{ fontSize: 12, color: "#c93b3b" }}>{unlockErr || openErr}</span>
             )}
           </form>
         ) : (
           <form onSubmit={handleSave} style={{ display: "grid", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 11.5, color: "var(--faint)" }}>
+              <span>
+                {usesCustomPass
+                  ? t("🔑 独立口令已验证", "🔑 Custom passphrase verified")
+                  : t(`🔓 本标签页主私钥已解锁 (${session?.fingerprint.slice(0, 8)})`, `🔓 SM2 key active (${session?.fingerprint.slice(0, 8)})`)}
+              </span>
+              {!usesCustomPass && session && (
+                <button
+                  type="button"
+                  className="st-btn"
+                  style={{ padding: "1px 7px", fontSize: 11 }}
+                  onClick={() => { setUnlockedKeySession(null); setSession(null); }}
+                >
+                  🔒 {t("锁上主私钥", "Lock key")}
+                </button>
+              )}
+            </div>
             {isSimpleSingle ? (
               <input
                 type="text"
@@ -910,6 +974,17 @@ export function InlineVaultPopover({
                 )}
               </>
             )}
+            <input
+              type="password"
+              className="wr-ipop-input"
+              style={{ fontSize: 12 }}
+              placeholder={verifiedPass
+                ? t("独立口令（留空则切回主私钥）", "Custom passphrase (clear to use SM2 key)")
+                : t("设独立口令（可选，设后此条每次点开都要验密码）", "Optional per-secret passphrase")}
+              value={customPassInput}
+              onChange={e => setCustomPassInput(e.target.value)}
+            />
+            {unlockErr && <span style={{ fontSize: 12, color: "#c93b3b" }}>{unlockErr}</span>}
             <div className="wr-ipop-actions">
               <div className="wr-ipop-btns">
                 <button
@@ -931,7 +1006,7 @@ export function InlineVaultPopover({
                   onClick={() => {
                     const plain = target.isInline
                       ? simpleText
-                      : vaultSecretToMarkdown({ ...initialSecret!, title, username, password, url, notes });
+                      : vaultSecretToMarkdown({ ...activeSecret!, title, username, password, url, notes });
                     onUnwrapPlain(plain);
                   }}
                 >

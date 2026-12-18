@@ -211,8 +211,50 @@ export default function VditorSurface({
       });
     };
 
+    const vaultHitFromEvent = (target: EventTarget | null) => {
+      const el = target instanceof Element ? target : null;
+      if (!el) return null;
+      const inlineNode = el.closest<HTMLElement>("[data-xingyu-inline-vault='1']");
+      if (inlineNode) {
+        const btn = inlineNode.querySelector<HTMLElement>(":scope > .wr-ir-ivault") || inlineNode;
+        const codeText = (inlineNode.querySelector<HTMLElement>("code")?.textContent ?? "").trim();
+        const rawSource = codeText.startsWith("xyv1:") ? `\`${codeText}\`` : (btn.getAttribute("data-raw") || "");
+        return rawSource ? { isInline: true, rawSource, anchorEl: btn } : null;
+      }
+      const pill = el.closest<HTMLElement>("[data-xingyu-vault-node='1'] .wr-ir-vault-pill");
+      if (pill) {
+        const node = pill.closest<HTMLElement>("[data-xingyu-vault-node='1']");
+        const codeText = (node?.querySelector<HTMLElement>(".vditor-ir__preview code")?.textContent ?? "").trim();
+        const rawSource = codeText.startsWith("{") ? codeText : (pill.getAttribute("data-raw") || "");
+        const anchorEl = pill.querySelector<HTMLElement>(".wr-ir-ivault") || pill;
+        return rawSource ? { isInline: false, rawSource, anchorEl } : null;
+      }
+      return null;
+    };
+
+    const handleVaultMouseDownCapture = (event: MouseEvent) => {
+      if (!vaultHitFromEvent(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    const handleVaultClickCapture = (event: MouseEvent) => {
+      const hit = vaultHitFromEvent(event.target);
+      if (!hit) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const r = hit.anchorEl.getBoundingClientRect();
+      onEditVaultSourceRef.current?.({
+        rawSource: hit.rawSource,
+        isInline: hit.isInline,
+        anchor: { left: r.left, top: r.top, bottom: r.bottom },
+      });
+    };
+
     document.addEventListener("load", configureVditorMermaid, true);
     host.addEventListener("keydown", keepHintVisible, true);
+    host.addEventListener("mousedown", handleVaultMouseDownCapture, true);
+    host.addEventListener("click", handleVaultClickCapture, true);
     const themeObserver = new MutationObserver(() => applyTheme(editorRef.current));
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     applyTheme(null);
@@ -437,6 +479,7 @@ export default function VditorSurface({
         input: nextValue => {
           latestValueRef.current = nextValue;
           onChangeRef.current(nextValue);
+          scheduleVaultSync();
         },
         after: () => {
           if (disposed || !instance) return;
@@ -459,6 +502,8 @@ export default function VditorSurface({
       themeObserver.disconnect();
       document.removeEventListener("load", configureVditorMermaid, true);
       host.removeEventListener("keydown", keepHintVisible, true);
+      host.removeEventListener("mousedown", handleVaultMouseDownCapture, true);
+      host.removeEventListener("click", handleVaultClickCapture, true);
       if (instance && readyRef.current && (instance as Vditor & { vditor?: { element?: HTMLElement } }).vditor?.element) {
         instance.destroy();
       }

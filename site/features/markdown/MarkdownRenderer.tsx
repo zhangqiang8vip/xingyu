@@ -15,31 +15,10 @@ import { parseXingyuBlock } from "../document-blocks/schema";
 import XingyuDocumentView from "../document-blocks/XingyuDocumentView";
 import XingyuDocumentStyles from "../document-blocks/XingyuDocumentStyles";
 import { parseXingyuDocument } from "../document-blocks/xingyu-document";
-import type { VaultBlockEnvelope } from "../crypto/vault";
+import { parseVaultBlock } from "../crypto/vault";
+import MarkdownVaultBlock, { InlineVaultChip } from "./MarkdownVaultBlock";
 
 const MarkdownMathView = lazy(() => import("./MarkdownMathView"));
-const MarkdownVaultBlock = lazy(() => import("./MarkdownVaultBlock"));
-const InlineVaultChip = lazy(() => import("./MarkdownVaultBlock").then(m => ({ default: m.InlineVaultChip })));
-
-function parseVaultEnvelopeHeader(source: string): VaultBlockEnvelope | null {
-  try {
-    const p = JSON.parse(source.trim()) as Partial<VaultBlockEnvelope>;
-    if (
-      p?.v === 1 &&
-      p.type === "xingyu-vault" &&
-      p.suite === "SM2-SM4-CTR-SM3" &&
-      typeof p.kid === "string" &&
-      typeof p.iv === "string" &&
-      typeof p.tag === "string" &&
-      typeof p.ct === "string" &&
-      Array.isArray(p.recipients) &&
-      p.recipients.length > 0
-    ) {
-      return p as VaultBlockEnvelope;
-    }
-  } catch { /* fallback to code block */ }
-  return null;
-}
 
 const calloutNames = new Set(["tip", "note", "warning", "quote"]);
 const calloutLabels: Record<string, string> = { tip: "提示", note: "笔记", warning: "注意", quote: "摘录" };
@@ -191,17 +170,15 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
           // Malformed/unknown documents remain visible as ordinary fenced code.
         }
         if (language === "xingyu-vault") {
-          const vaultEnv = parseVaultEnvelopeHeader(source);
+          const vaultEnv = parseVaultBlock(source);
           if (vaultEnv) {
             return (
-              <Suspense fallback={<div className="st-muted">🔐 {vaultEnv.title}</div>}>
-                <MarkdownVaultBlock
-                  envelope={vaultEnv}
-                  demo={demo}
-                  onUnwrap={hasUnwrap ? plain => vaultOpsRef.current.onUnwrapVaultBlock?.(source, plain) : undefined}
-                  onUpdate={hasUpdate ? nextFence => vaultOpsRef.current.onUpdateVaultBlock?.(source, nextFence) : undefined}
-                />
-              </Suspense>
+              <MarkdownVaultBlock
+                envelope={vaultEnv}
+                demo={demo}
+                onUnwrap={hasUnwrap ? plain => vaultOpsRef.current.onUnwrapVaultBlock?.(source, plain) : undefined}
+                onUpdate={hasUpdate ? nextFence => vaultOpsRef.current.onUpdateVaultBlock?.(source, nextFence) : undefined}
+              />
             );
           }
         }
@@ -225,14 +202,12 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
           const rawInline = readNodeText(codeChildren).trim();
           if (rawInline.startsWith("xyv1:") && !rawInline.includes("\n")) {
             return (
-              <Suspense fallback={<span className="xy-ivault-btn">••••••••••••</span>}>
-                <InlineVaultChip
-                  rawToken={rawInline}
-                  demo={demo}
-                  onUnwrap={hasUnwrap ? plain => vaultOpsRef.current.onUnwrapVaultBlock?.(`\`${rawInline}\``, plain) : undefined}
-                  onUpdate={hasUpdate ? nextMd => vaultOpsRef.current.onUpdateVaultBlock?.(`\`${rawInline}\``, nextMd) : undefined}
-                />
-              </Suspense>
+              <InlineVaultChip
+                rawToken={rawInline}
+                demo={demo}
+                onUnwrap={hasUnwrap ? plain => vaultOpsRef.current.onUnwrapVaultBlock?.(`\`${rawInline}\``, plain) : undefined}
+                onUpdate={hasUpdate ? nextMd => vaultOpsRef.current.onUpdateVaultBlock?.(`\`${rawInline}\``, nextMd) : undefined}
+              />
             );
           }
         }
