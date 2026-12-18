@@ -322,6 +322,71 @@ class TestXingyuStream(unittest.TestCase):
             self.assertTrue(xs.has_clean_terminal_result(out3))
             self.assertEqual(xr.parse_cli_json_output(out3)[0], "EARLY_DONE_OK")
 
+    def test_zero_timeout_waits_for_completion_or_abort_event_only(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            snap_dir = Path(td) / "live"
+
+            # 1. timeout_sec=0 模式下，哪怕静默思考超过旧阈值也不会超时，直到进程正常结束
+            silent_then_done = (
+                "import json, time\n"
+                "time.sleep(0.45)\n"
+                "print(json.dumps({'type':'result','is_error':False,'result':'ZERO_TIMEOUT_DONE'}), flush=True)\n"
+            )
+            p1 = subprocess.Popen(
+                [sys.executable, "-c", silent_then_done],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            out1, _ = xs.run_streaming_subprocess(
+                p1,
+                agent="grok",
+                room="demo",
+                session_name="no-timeout",
+                timeout_sec=0,
+                emit_terminal=False,
+                snapshots_dir=snap_dir,
+            )
+            self.assertEqual(xr.parse_cli_json_output(out1)[0], "ZERO_TIMEOUT_DONE")
+
+            # 2. abort_check_fn 事件触发后立即中止
+            aborted = threading.Event()
+            threading.Timer(0.15, aborted.set).start()
+            p2 = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(15)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            t0 = time.monotonic()
+            xs.run_streaming_subprocess(
+                p2,
+                agent="grok",
+                room="demo",
+                session_name="abort-ev",
+                timeout_sec=0,
+                abort_check_fn=aborted.is_set,
+                emit_terminal=False,
+                snapshots_dir=snap_dir,
+            )
+            self.assertLess(time.monotonic() - t0, 3.5)
+
+        # 3. grok 流式参数携带 --include-partial-messages，且 timeout=0 时 agy 不注入 --print-timeout
+        with mock.patch.object(xr, "resolve_agent_argv0", side_effect=lambda a: [a]):
+            grok_cmd = xr.build_official_cli_cmd("grok", "solve", None, "grok-4.7@high", 0, True)
+            self.assertIn("--output-format", grok_cmd)
+            self.assertIn("streaming-messages-json", grok_cmd)
+            self.assertIn("--include-partial-messages", grok_cmd)
+
+            agy_cmd = xr.build_official_cli_cmd("agy", "solve", None, "gemini-pro-orchestrator@high", 0, True)
+            self.assertNotIn("--print-timeout", agy_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

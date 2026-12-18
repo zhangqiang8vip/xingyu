@@ -196,7 +196,7 @@ def run_bounded_pipeline(
     auto_curate: bool = False,
     curator_agent: str = "codex",
     node_id: str = "",
-    timeout_sec: int = 300,
+    timeout_sec: int = 0,
     # Injectable hooks for deterministic unit testing
     invoke_author_fn: Callable[..., dict[str, Any]] | None = None,
     review_fn: Callable[..., dict[str, Any]] | None = None,
@@ -240,7 +240,8 @@ def run_bounded_pipeline(
         if test_cmd.strip():
             tp = subprocess.run(
                 test_cmd, cwd=str(work_dir), shell=True, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=(timeout_sec if timeout_sec > 0 else None),
             )
             comb = ((tp.stdout or "") + "\n" + (tp.stderr or "")).strip()
             test_res = {"ran": True, "ok": tp.returncode == 0, "exit_code": tp.returncode, "tail": comb[-1200:]}
@@ -266,7 +267,7 @@ def run_bounded_pipeline(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_sec + 20,
+            timeout=(timeout_sec + 20 if timeout_sec > 0 else None),
         )
         rv_text, _ = xy_relay.parse_cli_json_output(proc.stdout or "")
         if xy_relay.is_human_only_agent(chosen_reviewer):
@@ -419,7 +420,7 @@ def run_parallel_workstreams(
     curator_agent: str = "codex",
     node_id: str = "",
     default_models: dict[str, str] | None = None,
-    timeout_sec: int = 480,
+    timeout_sec: int = 0,
     # Injectable hooks for deterministic unit testing
     invoke_stream_fn: Callable[[dict[str, Any], Path, str], dict[str, Any]] | None = None,
     merge_fn: Callable[..., dict[str, Any]] = xy_mg.squash_merge_branch,
@@ -536,7 +537,8 @@ def run_parallel_workstreams(
         else:
             tp = subprocess.run(
                 test_cmd, cwd=str(repo_dir), shell=True, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_sec,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=(timeout_sec if timeout_sec > 0 else None),
             )
             comb = ((tp.stdout or "") + "\n" + (tp.stderr or "")).strip()
             test_res = {"ran": True, "ok": tp.returncode == 0, "exit_code": tp.returncode, "tail": comb[-1200:]}
@@ -725,7 +727,7 @@ def run_roundtable_discussion(
     session_title: str = "",
     round_label: str = "Round 1",
     prior_context: str = "",
-    timeout_sec: int = 300,
+    timeout_sec: int = 0,
     max_post_chars: int = 3600,
     default_models: dict[str, str] | None = None,
     ensure_spaces: bool = True,

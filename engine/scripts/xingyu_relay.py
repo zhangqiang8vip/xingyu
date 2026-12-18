@@ -455,7 +455,9 @@ def build_official_cli_cmd(
             cmd += ["--model", m]
         if eff:
             cmd += ["--effort", eff]
-        cmd += ["--print", prompt, "--output-format", "stream-json" if stream else "json", "--print-timeout", f"{timeout}s"]
+        cmd += ["--print", prompt, "--output-format", "stream-json" if stream else "json"]
+        if int(timeout or 0) > 0:
+            cmd += ["--print-timeout", f"{int(timeout)}s"]
         if safe:
             cmd += ["--sandbox", "--mode", "auto", "--dangerously-skip-permissions"]
         elif auto_approve:
@@ -483,7 +485,7 @@ def build_official_cli_cmd(
         return cmd
     if agent == "claude-us":
         clean_prompt = sanitize_human_prompt_for_claude_us(prompt)
-        clamped_timeout = max(15, min(int(timeout or 180), 300))
+        clamped_timeout = 1800 if int(timeout or 0) <= 0 else max(15, min(int(timeout), 300))
         cmd = [*base, "--json", "--timeout", str(clamped_timeout)]
         if not native_session or fork_session:
             cmd.append("-n")
@@ -518,7 +520,10 @@ def build_official_cli_cmd(
             cmd += ["--permission-mode", "plan", "--always-approve", "--disallowed-tools", "use_tool,ask_user_question"]
         elif auto_approve:
             cmd += ["--permission-mode", "bypassPermissions", "--always-approve"]
-        cmd += ["--single", prompt, "--output-format", "streaming-messages-json" if stream else "json"]
+        if stream:
+            cmd += ["--single", prompt, "--output-format", "streaming-messages-json", "--include-partial-messages"]
+        else:
+            cmd += ["--single", prompt, "--output-format", "json"]
         return cmd
     if agent == "gemini":
         cmd = [*base, "-p", prompt, "--output-format", "stream-json" if stream else "json", "--skip-trust"]
@@ -1110,7 +1115,8 @@ def invoke_native_agent(
             work_dir=cwd,
             repo_root=repo_root,
             stdin_text=wrapped_prompt if use_stdin_prompt else None,
-            timeout_sec=timeout_sec + 30,
+            timeout_sec=(int(timeout_sec) + 30 if int(timeout_sec or 0) > 0 else 0),
+            abort_check_fn=(lambda: xy_rewind.is_task_aborted(task_id)) if task_id else None,
             mcp_url=url,
             pat=pat,
             claude_us_url=(os.environ.get("CLAUDE_US_URL") or CLAUDE_US_DEFAULT_URL).strip(),
@@ -1464,7 +1470,7 @@ def main() -> int:
     p.add_argument("--safe", action="store_true", help="Use read-only/sandbox/plan CLI flags")
     p.add_argument("--workers", type=int, default=3, help="Max concurrent native CLI workers")
     p.add_argument("--interval", type=float, default=3.0, help="Polling interval in seconds")
-    p.add_argument("--timeout", type=int, default=420, help="Per-task CLI idle timeout in seconds (extends automatically while streaming output)")
+    p.add_argument("--timeout", type=int, default=0, help="Optional CLI idle timeout in seconds (0 = event-driven, wait until task completes)")
     p.add_argument("--once", action="store_true", help="Poll once, wait for claimed tasks, then exit")
     args = p.parse_args()
 

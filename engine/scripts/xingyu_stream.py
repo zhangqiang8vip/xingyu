@@ -840,10 +840,11 @@ def run_streaming_subprocess(
     work_dir: Path | None = None,
     repo_root: Path | None = None,
     stdin_text: str | None = None,
-    timeout_sec: float = 180.0,
+    timeout_sec: float | None = 0.0,
     idle_timeout_sec: float | None = None,
     hard_timeout_sec: float | None = None,
     post_result_grace_sec: float = 15.0,
+    abort_check_fn: Callable[[], bool] | None = None,
     mcp_url: str = "",
     pat: str = "",
     claude_us_url: str = "http://127.0.0.1:18765",
@@ -854,28 +855,31 @@ def run_streaming_subprocess(
     """
     以非阻塞事件驱动方式消费已启动的 CLI 子进程 stdout/stderr：
       - 若传入的是单元测试中的 `FakeProc`（无 `.stdout` 管道对象），平滑退化为 `.communicate()` 兼容旧测试；
-      - 活跃续期：只要子进程持续产出新流式行或 SSE 事件就刷新空闲计时，绝不提前误杀正常干活的任务；
-      - 终包即时收口：检测到完整终结 `result` / `turn.completed` 事件后等待短宽限，若子进程仅因残留句柄挂起则直接收口返回；
-      - 仅当连续静默超时（`idle_timeout`）或触及硬上限（`hard_timeout`）才抛出保留现场快照的 `StreamTimeoutError`。
+      - 纯事件驱动结束：默认（`timeout_sec=0` / `None`）不设挂钟超时，严格等待子进程正常退出（`proc_exited`）、
+        收到完整终结事件 `result` / `turn.completed` 后的短宽限收口，或外部撤回/中断事件（`abort_check_fn`）；
+      - 若调用方显式指定了正数 `idle_timeout_sec` / `hard_timeout_sec` / `timeout_sec > 0`，才按需启用静默超时保护。
     """
     if getattr(proc, "stdout", None) is None:
+        sync_timeout = float(timeout_sec) if (timeout_sec is not None and float(timeout_sec) > 0) else None
         if stdin_text is not None:
-            return proc.communicate(input=stdin_text, timeout=timeout_sec)
-        return proc.communicate(timeout=timeout_sec)
+            return proc.communicate(input=stdin_text, timeout=sync_timeout)
+        return proc.communicate(timeout=sync_timeout)
 
-    base_timeout = max(0.05, float(timeout_sec or 180.0))
-    if idle_timeout_sec is not None:
-        idle_budget = max(0.05, float(idle_timeout_sec))
-    elif base_timeout < 60.0:
-        idle_budget = base_timeout
+    has_positive_base = timeout_sec is not None and float(timeout_sec) > 0
+    base_timeout = float(timeout_sec) if has_positive_base else 0.0
+    if idle_timeout_sec is not None and float(idle_timeout_sec) > 0:
+        idle_budget: float | None = max(0.05, float(idle_timeout_sec))
+    elif has_positive_base:
+        idle_budget = base_timeout if base_timeout < 60.0 else max(240.0, base_timeout)
     else:
-        idle_budget = max(240.0, base_timeout)
-    if hard_timeout_sec is not None:
-        hard_budget = max(idle_budget, float(hard_timeout_sec))
-    elif base_timeout < 60.0:
-        hard_budget = max(base_timeout * 2.0, idle_budget + 1.0)
+        idle_budget = None
+
+    if hard_timeout_sec is not None and float(hard_timeout_sec) > 0:
+        hard_budget: float | None = (
+            max(idle_budget, float(hard_timeout_sec)) if idle_budget is not None else float(hard_timeout_sec)
+        )
     else:
-        hard_budget = max(base_timeout * 2.0, base_timeout + 300.0, 900.0)
+        hard_budget = None
 
     actor = (display_sender or agent or "agent").strip()
     state = LiveStreamState(
@@ -1017,15 +1021,30 @@ def run_streaming_subprocess(
     t_wait.start()
 
     start_mono = time.monotonic()
-    hard_deadline = start_mono + hard_budget
+    hard_deadline = (start_mono + hard_budget) if hard_budget is not None else None
     grace_sec = max(0.05, float(post_result_grace_sec))
     timed_out_reason = ""
-    timed_out_sec = idle_budget
+    timed_out_sec = float(idle_budget or hard_budget or 0.0)
 
     while not proc_exited.is_set():
         wake_event.clear()
         if proc_exited.is_set():
             break
+
+        if abort_check_fn is not None:
+            try:
+                if abort_check_fn():
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    break
+            except Exception:
+                pass
 
         now = time.monotonic()
         res_ts = activity["result_ts"]
@@ -1041,23 +1060,32 @@ def run_streaming_subprocess(
                     pass
             break
 
-        if now >= hard_deadline:
+        if hard_deadline is not None and now >= hard_deadline:
             timed_out_reason = "hard_timeout"
-            timed_out_sec = hard_budget
+            timed_out_sec = float(hard_budget or 0.0)
             break
 
-        last_ts = activity["last_ts"]
-        idle_deadline = last_ts + idle_budget
-        if now >= idle_deadline:
+        idle_deadline = (activity["last_ts"] + idle_budget) if idle_budget is not None else None
+        if idle_deadline is not None and now >= idle_deadline:
             timed_out_reason = "idle_timeout"
-            timed_out_sec = idle_budget
+            timed_out_sec = float(idle_budget or 0.0)
             break
 
-        next_deadline = min(idle_deadline, hard_deadline)
+        deadlines: list[float] = []
+        if idle_deadline is not None:
+            deadlines.append(idle_deadline)
+        if hard_deadline is not None:
+            deadlines.append(hard_deadline)
         if res_ts is not None:
-            next_deadline = min(next_deadline, res_ts + grace_sec)
-        wait_for = max(0.01, next_deadline - now)
-        wake_event.wait(timeout=wait_for)
+            deadlines.append(res_ts + grace_sec)
+        if abort_check_fn is not None:
+            deadlines.append(now + 2.0)
+
+        if deadlines:
+            wait_for = max(0.01, min(deadlines) - now)
+            wake_event.wait(timeout=wait_for)
+        else:
+            wake_event.wait()
 
     if timed_out_reason:
         x99_stop.set()

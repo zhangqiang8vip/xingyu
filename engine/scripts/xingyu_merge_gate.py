@@ -200,7 +200,7 @@ def run_cross_review(
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout + 20,
+        timeout=(timeout + 20 if int(timeout or 0) > 0 else None),
     )
     cli_err = xr.extract_cli_json_error(proc.stdout or "")
     if proc.returncode != 0 and not cli_err and (proc.stderr or "").strip():
