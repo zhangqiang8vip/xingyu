@@ -759,6 +759,7 @@ export function InlineVaultPopover({
   const [url, setUrl] = useState(() => initialSecret?.url ?? "");
   const [notes, setNotes] = useState(() => initialSecret?.notes ?? "");
   const [copied, setCopied] = useState(false);
+  const [showPlain, setShowPlain] = useState(false);
 
   const activeSecret = hasPinLock ? pinOpened : initialSecret;
 
@@ -946,18 +947,23 @@ export function InlineVaultPopover({
               )}
             </div>
             {isSimpleSingle ? (
-              <input
-                type="text"
-                className="wr-ipop-input"
-                style={{ fontFamily: "var(--font-mono, monospace)" }}
-                value={simpleText}
-                onChange={e => {
-                  const v = e.target.value;
-                  if (password && !notes) setPassword(v);
-                  else setNotes(v);
-                }}
-                autoFocus
-              />
+              <div className="wr-ipop-row">
+                <input
+                  type={showPlain ? "text" : "password"}
+                  className="wr-ipop-input"
+                  style={{ fontFamily: "var(--font-mono, monospace)" }}
+                  value={simpleText}
+                  onChange={e => {
+                    const v = e.target.value;
+                    if (password && !notes) setPassword(v);
+                    else setNotes(v);
+                  }}
+                  autoFocus
+                />
+                <button type="button" className="st-btn" onClick={() => setShowPlain(v => !v)}>
+                  {showPlain ? t("隐藏", "Hide") : t("显示", "Show")}
+                </button>
+              </div>
             ) : (
               <>
                 <input
@@ -977,14 +983,19 @@ export function InlineVaultPopover({
                   />
                 )}
                 {password !== "" && (
-                  <input
-                    type="text"
-                    className="wr-ipop-input"
-                    style={{ fontFamily: "var(--font-mono, monospace)" }}
-                    placeholder={t("密码 / 密钥", "Secret")}
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                  />
+                  <div className="wr-ipop-row">
+                    <input
+                      type={showPlain ? "text" : "password"}
+                      className="wr-ipop-input"
+                      style={{ fontFamily: "var(--font-mono, monospace)" }}
+                      placeholder={t("密码 / 密钥", "Secret")}
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                    />
+                    <button type="button" className="st-btn" onClick={() => setShowPlain(v => !v)}>
+                      {showPlain ? t("隐藏", "Hide") : t("显示", "Show")}
+                    </button>
+                  </div>
                 )}
                 {(notes !== "" || !password) && (
                   <textarea
@@ -1037,7 +1048,7 @@ export function InlineVaultPopover({
                 </button>
               </div>
               <div className="wr-ipop-btns">
-                <button type="button" className="st-btn" onClick={onClose}>{t("隐藏", "Hide")}</button>
+                <button type="button" className="st-btn" onClick={onClose}>{t("关闭", "Close")}</button>
                 <button type="submit" className="st-btn st-primary">{t("保存", "Save")}</button>
               </div>
             </div>

@@ -83,6 +83,7 @@ export function InlineVaultChip({
   const [verifiedPin, setVerifiedPin] = useState("");
   const [editValue, setEditValue] = useState("");
   const [editCustomPin, setEditCustomPin] = useState("");
+  const [showEditVal, setShowEditVal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, copy] = useCopiedFlag();
@@ -177,6 +178,7 @@ export function InlineVaultChip({
   function openInlineEdit() {
     setEditValue(plainValue);
     setEditCustomPin(verifiedPin);
+    setShowEditVal(false);
     setError(null);
     setPopMode("edit");
   }
@@ -307,14 +309,19 @@ export function InlineVaultChip({
       {popMode === "edit" && (
         <span className="xy-ivault-pop" role="dialog" aria-label="编辑加密内容">
           <form onSubmit={handleSaveEdit} style={{ display: "grid", gap: "6px", width: "100%" }}>
-            <input
-              type="text"
-              className="xy-ivault-pop-input"
-              placeholder="密文内容"
-              value={editValue}
-              onChange={e => setEditValue(e.target.value)}
-              autoFocus
-            />
+            <span className="xy-ivault-pop-form">
+              <input
+                type={showEditVal ? "text" : "password"}
+                className="xy-ivault-pop-input"
+                placeholder="密文内容"
+                value={editValue}
+                onChange={e => setEditValue(e.target.value)}
+                autoFocus
+              />
+              <button type="button" className="xy-ivault-micro" onClick={() => setShowEditVal(v => !v)}>
+                {showEditVal ? "隐藏" : "显示"}
+              </button>
+            </span>
             <span className="xy-ivault-pop-form">
               <input
                 type="password"
@@ -360,6 +367,7 @@ export function MarkdownVaultBlock({
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<VaultSecretPayload | null>(null);
   const [editCustomPin, setEditCustomPin] = useState("");
+  const [showEditPwd, setShowEditPwd] = useState(false);
   const [copiedKey, copy] = useCopiedFlag();
 
   useOutsideDismiss(popMode !== "closed", wrapRef, () => {
@@ -465,6 +473,7 @@ export function MarkdownVaultBlock({
       fields: opened.fields ? [...opened.fields] : [],
     });
     setEditCustomPin(verifiedPin);
+    setShowEditPwd(false);
     setEditing(true);
     setRevealed(true);
   }
@@ -627,12 +636,17 @@ export function MarkdownVaultBlock({
             )}
           </div>
           {(editDraft.password || editDraft.username || envelope.mode === "credentials") && (
-            <input
-              type="text"
-              placeholder="密钥 / 密码"
-              value={editDraft.password ?? ""}
-              onChange={e => setEditDraft(d => (d ? { ...d, password: e.target.value } : d))}
-            />
+            <div className="xy-vault-form-row">
+              <input
+                type={showEditPwd ? "text" : "password"}
+                placeholder="密钥 / 密码"
+                value={editDraft.password ?? ""}
+                onChange={e => setEditDraft(d => (d ? { ...d, password: e.target.value } : d))}
+              />
+              <button type="button" className="xy-vault-btn" onClick={() => setShowEditPwd(v => !v)}>
+                {showEditPwd ? "隐藏" : "显示"}
+              </button>
+            </div>
           )}
           <textarea
             rows={editDraft.notes && editDraft.notes.includes("\n") ? 4 : 2}
