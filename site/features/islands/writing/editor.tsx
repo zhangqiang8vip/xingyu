@@ -8,6 +8,7 @@ import {
   openE2eeDocument,
   parseE2eeDocument,
   sealE2eeDocument,
+  sealVaultBlock,
   subscribeKeySession,
   type DocumentSecretPayload,
   type UnlockedKeyIdentity,
@@ -286,7 +287,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [cipherPreview, setCipherPreview] = useState<CipherSnapshot | null>(null);
   const [modeSwitchTarget, setModeSwitchTarget] = useState<"private" | "public" | null>(null);
   const [autoPurgeOnSave, setAutoPurgeOnSave] = useState(false);
-  const [unlockModalMode, setUnlockModalMode] = useState<"enable-e2ee" | "save-e2ee" | null>(null);
+  const [unlockModalMode, setUnlockModalMode] = useState<"enable-e2ee" | "save-e2ee" | "seal-selection" | null>(null);
   const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id ?? ""));
   const [mode, setMode] = useState<"write" | "split" | "preview">("write");
   const [outlineOpen, setOutlineOpen] = useState(true);
@@ -615,13 +616,79 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     setCipherPreview(prev => (prev ? null : buildCipherSnapshot()));
   }
 
+  function applySelectionEncryption(pickedRaw: string, activeKey: UnlockedKeyIdentity) {
+    const picked = pickedRaw.trim();
+    if (!picked) return;
+    const firstLine = picked.split(/\r?\n/).find(l => l.trim())?.trim() ?? "";
+    const stripped = firstLine.replace(/^#+\s*/, "").replace(/[`*_~>]/g, "").trim();
+    const autoTitle = stripped
+      ? (stripped.length > 18 ? stripped.slice(0, 18) + "…" : stripped)
+      : t("私密选区", "Sealed Text");
+    const envelope = sealVaultBlock(
+      { title: autoTitle, notes: picked },
+      loadKnownRecipients(activeKey),
+      { publicTitle: autoTitle, hint: t(`${picked.length} 字符选区密文`, `${picked.length} chars encrypted`), mode: "text" },
+    );
+    const snippet = "```xingyu-vault\n" + JSON.stringify(envelope, null, 2) + "\n```";
+    if (mode !== "preview" && surfaceRef.current?.replaceSelection(snippet)) {
+      setNotice(t(`🔐 已原地加密选区（${picked.length} 字），零弹窗完成`, `🔐 Encrypted selection in-place (${picked.length} chars)`));
+      return;
+    }
+    const idx = text.indexOf(pickedRaw);
+    const matchIdx = idx >= 0 ? idx : text.indexOf(picked);
+    const matchLen = idx >= 0 ? pickedRaw.length : picked.length;
+    if (matchIdx >= 0) {
+      const nextText = text.slice(0, matchIdx) + "\n" + snippet + "\n" + text.slice(matchIdx + matchLen);
+      setText(nextText);
+      surfaceRef.current?.setMarkdown(nextText);
+      setNotice(t(`🔐 已原地加密选区（${picked.length} 字）`, `🔐 Encrypted selection in-place (${picked.length} chars)`));
+      return;
+    }
+    insertRawSnippet(snippet);
+    setNotice(t("🔐 已将选区内容封装为国密段落卡并插入文稿", "🔐 Selection sealed and inserted"));
+  }
+
   function handleEncryptSelection() {
     if (!sealedUnlocked) return;
     const editorSel = surfaceRef.current?.getSelection() ?? "";
     const domSel = typeof window !== "undefined" ? (window.getSelection()?.toString() ?? "") : "";
     const picked = (editorSel || domSel).trim();
-    setSelectionToSeal(picked || null);
-    setVaultModalOpen(true);
+    if (!picked) {
+      setNotice(t("请先用鼠标拖选一段正文，再点「加密选中」（要填写账号密码表格请用「+ 插入组件 → 国密密码组件」）。", "Highlight text first to encrypt it in-place, or pick Vault Card from + Insert block."));
+      return;
+    }
+    const activeKey = getUnlockedKeySession();
+    if (!activeKey) {
+      setSelectionToSeal(picked);
+      setUnlockModalMode("seal-selection");
+      return;
+    }
+    applySelectionEncryption(picked, activeKey);
+  }
+
+  function chooseDocumentMode(wantPrivate: boolean) {
+    if (!sealedUnlocked || wantPrivate === isE2EE) return;
+    if (wantPrivate) {
+      if (!keySession) {
+        setUnlockModalMode("enable-e2ee");
+        return;
+      }
+      if (saved) {
+        setModeSwitchTarget("private");
+        return;
+      }
+      setIsE2EE(true);
+      setCipherPreview(prev => (prev ? buildCipherSnapshot() : null));
+      setNotice(t("已切换为私密文档（端到端加密保存 · 禁止公开发布）", "Switched to Private E2EE mode (cannot publish publicly)"));
+    } else {
+      if (saved?.e2ee_enabled) {
+        setModeSwitchTarget("public");
+        return;
+      }
+      setIsE2EE(false);
+      setAutoPurgeOnSave(false);
+      setNotice(t("已切换为普通文档（明文保存 · 可公开发布）", "Switched to Standard mode (publishable)"));
+    }
   }
 
   function handleUnwrapVaultBlock(rawSource: string, plaintextMarkdown: string) {
@@ -642,31 +709,6 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     setText(nextText);
     surfaceRef.current?.setMarkdown(nextText);
     setNotice(t("🔓 已将密码卡原地拆回普通明文段落（保存后生效）", "🔓 Vault block unwrapped to plaintext paragraph"));
-  }
-
-  function toggleE2eeMode() {
-    if (!sealedUnlocked) return;
-    if (!isE2EE) {
-      if (!keySession) {
-        setUnlockModalMode("enable-e2ee");
-        return;
-      }
-      if (saved) {
-        setModeSwitchTarget("private");
-        return;
-      }
-      setIsE2EE(true);
-      setCipherPreview(prev => (prev ? buildCipherSnapshot() : null));
-      setNotice(t("已切换为国密零知识私密模式（点击保存生效）", "Switched to SM2+SM4 private mode (save to encrypt)"));
-    } else {
-      if (saved?.e2ee_enabled) {
-        setModeSwitchTarget("public");
-        return;
-      }
-      setIsE2EE(false);
-      setAutoPurgeOnSave(false);
-      setNotice(t("已切换为普通可公开文档模式（点击保存生效）", "Switched to standard mode (save to apply)"));
-    }
   }
 
   function handlePurgeHistory() {
@@ -813,25 +855,38 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         </span>
       </div>
       <div className="wr-actions">
-        <button
-          type="button"
-          className={isE2EE ? "st-btn st-primary" : "st-btn"}
-          aria-pressed={isE2EE}
-          disabled={task.busy || !sealedUnlocked}
-          onClick={toggleE2eeMode}
-          title={t("开启后仅在客户端以国密 SM2+SM4 加密保存，服务端零明文", "Toggle zero-knowledge SM2+SM4 encryption")}
+        <div
+          className="wr-modes"
+          role="group"
+          aria-label={t("文档保密方式", "Document protection mode")}
+          title={t("选择本文以明文存储（支持发布博客与多人协同）还是端到端加密存储（仅本机私钥可读，禁止公开）", "Choose Standard (publishable plaintext) vs Private E2EE (client-encrypted, private only)")}
         >
-          {isE2EE ? "🔐 " + t("私密加密", "Private E2EE") : "🌐 " + t("公开可编", "Standard")}
-        </button>
+          <button
+            type="button"
+            aria-pressed={!isE2EE}
+            disabled={task.busy || !sealedUnlocked}
+            onClick={() => chooseDocumentMode(false)}
+          >
+            {t("明文 · 可发布", "Standard · Public OK")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={isE2EE}
+            disabled={task.busy || !sealedUnlocked}
+            onClick={() => chooseDocumentMode(true)}
+          >
+            🔐 {t("私密 · 仅私钥", "Private · E2EE")}
+          </button>
+        </div>
         {saved?.e2ee_enabled && sealedUnlocked && (
           <button
             type="button"
             className="st-btn"
             disabled={task.busy}
             onClick={handlePurgeHistory}
-            title={t("销毁曾以明文保存的历史版本快照（防拖库）", "Purge old plaintext snapshots")}
+            title={t("清理曾以明文保存的历史版本快照（防拖库）", "Purge old plaintext snapshots")}
           >
-            {t("销毁明文历史", "Purge History")}
+            {t("清理历史明文", "Purge History")}
           </button>
         )}
         <button
@@ -880,13 +935,21 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           </button>
         )}
         <button className="st-btn" disabled={task.busy || !sealedUnlocked || (!!saved && !dirty)} onClick={() => save()}>
-          {task.busy ? t("保存中…", "Saving…") : isE2EE ? t("加密保存", "Encrypt & Save") : t("保存", "Save")}
+          {task.busy ? t("保存中…", "Saving…") : isE2EE ? t("加密保存", "Save E2EE") : t("保存", "Save")}
         </button>
-        {!isE2EE && (
+        {!isE2EE ? (
           <button className="st-btn st-primary" disabled={task.busy || !sealedUnlocked} onClick={() => save("publish")}>
             {t("发布", "Publish")}
             <Icon name="arrow" size={16} />
           </button>
+        ) : (
+          <span
+            className="wr-ver-pill"
+            style={{ padding: "5px 10px", fontSize: 12 }}
+            title={t("端到端加密文档禁止公开发布；如需发布公开文章并只锁局部敏感内容，请切回「明文 · 可发布」并加密选中文本", "E2EE documents cannot be published; switch to Standard and seal selected text for hybrid sharing.")}
+          >
+            🔒 {t("不可公开", "Private only")}
+          </span>
         )}
       </div>
     </div>
@@ -934,21 +997,15 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             disabled={task.busy || Boolean(cipherPreview)}
             onMouseDown={e => e.preventDefault()}
             onClick={handleEncryptSelection}
-            title={t("将当前选中文字原地加密为国密密码卡，或点击插入新密码卡 (Ctrl+Shift+E)", "Seal highlighted text into SM2 vault card (Ctrl+Shift+E)")}
+            title={t("拖选正文后点击，不弹窗直接就地加密选中文本 (Ctrl+Shift+E)", "Highlight text and click to encrypt in-place with zero modal (Ctrl+Shift+E)")}
           >
-            🔐 {t("选区加密", "Seal selection")}
+            🔒 {t("加密选中", "Encrypt selection")}
           </button>
-          <button
-            type="button"
-            className={cipherPreview ? "st-btn st-primary" : "st-btn"}
-            style={{ minHeight: 30, padding: "4px 10px", fontSize: 12.5 }}
-            aria-pressed={Boolean(cipherPreview)}
-            disabled={task.busy}
-            onClick={toggleCipherPreview}
-            title={t("纯本地实时切换明文写作与密文/防肩窥透视视图 (Ctrl+Shift+P)", "Toggle local live ciphertext & anti-shoulder-surfing view (Ctrl+Shift+P)")}
-          >
-            🕶️ {cipherPreview ? t("返回明文写作", "Back to Plaintext") : t("密文透视", "Cipher View")}
-          </button>
+          <span className="wr-slash-tip" style={{ fontSize: 12 }}>
+            {isE2EE
+              ? t("当前：私密文档（端到端加密保存 · 禁止公开发布）", "Mode: Private E2EE (encrypted at rest · publishing disabled)")
+              : t("当前：普通文档（明文存储 · 可发布博客与多人协同，局部机密可用「加密选中」）", "Mode: Standard (publishable plaintext · highlight text to seal secrets)")}
+          </span>
         </div>
         <div className="wr-modes" role="group" aria-label={t("视图模式", "Editor view mode")}>
           {(["write", "split", "preview"] as const).map(key => (
@@ -956,6 +1013,15 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
               {modes[key]}
             </button>
           ))}
+          <button
+            type="button"
+            aria-pressed={Boolean(cipherPreview)}
+            disabled={task.busy}
+            onClick={() => setCipherPreview(prev => (prev ? null : buildCipherSnapshot()))}
+            title={t("纯本地实时查看脱敏/密文态（防肩窥，Ctrl+Shift+P）", "Live local cipher & redacted view (Ctrl+Shift+P)")}
+          >
+            🕶️ {t("密文", "Cipher")}
+          </button>
         </div>
       </div>
 
@@ -1179,13 +1245,28 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           onUnlocked={id => {
             setKeySession(id);
             const nextMode = unlockModalMode;
+            const pendingSel = selectionToSeal;
             setUnlockModalMode(null);
-            setIsE2EE(true);
+            setSelectionToSeal(null);
+            if (nextMode === "seal-selection" && pendingSel) {
+              applySelectionEncryption(pendingSel, id);
+              return;
+            }
             if (nextMode === "save-e2ee") {
+              setIsE2EE(true);
               performSaveWithKey(id);
+              return;
+            }
+            if (saved && !isE2EE) {
+              setModeSwitchTarget("private");
+            } else {
+              setIsE2EE(true);
             }
           }}
-          onCancel={() => setUnlockModalMode(null)}
+          onCancel={() => {
+            setUnlockModalMode(null);
+            setSelectionToSeal(null);
+          }}
         />
       </Modal>
     )}

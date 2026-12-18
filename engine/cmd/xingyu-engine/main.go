@@ -117,6 +117,7 @@ func main() {
 	case "mcp-stdio":
 		fs := flag.NewFlagSet("mcp-stdio", flag.ExitOnError)
 		pat := fs.String("pat", os.Getenv("XINGYU_PAT"), "Personal Access Token")
+		e2eeKey := fs.String("e2ee-key", os.Getenv("XINGYU_E2EE_PRIVATE_KEY"), "SM2 E2EE Private Key (64-hex)")
 		_ = fs.Parse(os.Args[2:])
 
 		app, cleanup, err := buildApp(ctx, cfg)
@@ -130,7 +131,8 @@ func main() {
 			slog.Error("authenticate PAT failed", "err", err)
 			os.Exit(1)
 		}
-		if err := app.mcpServer.ServeStdio(ctx, pc, os.Stdin, os.Stdout); err != nil {
+		mcpCtx := mcp.WithE2EEPrivateKey(ctx, *e2eeKey)
+		if err := app.mcpServer.ServeStdio(mcpCtx, pc, os.Stdin, os.Stdout); err != nil {
 			slog.Error("mcp stdio error", "err", err)
 			os.Exit(1)
 		}

@@ -236,62 +236,75 @@ export default function MarkdownVaultBlock({
 
       {opened && (
         <div className="xy-vault-open-body">
-          <div className="xy-vault-rows">
-            {opened.username && (
-              <VaultDataRow
-                label="账号 / 标识"
-                value={opened.username}
-                secret={false}
-                revealed={true}
-                copied={copiedKey === "username"}
-                onToggleReveal={() => {}}
-                onCopy={() => copyValue("username", opened!.username!)}
-              />
-            )}
-            {opened.password && (
-              <VaultDataRow
-                label="密码 / 密钥"
-                value={opened.password}
-                secret={true}
-                revealed={Boolean(revealed["password"])}
-                copied={copiedKey === "password"}
-                onToggleReveal={() => setRevealed(r => ({ ...r, password: !r.password }))}
-                onCopy={() => copyValue("password", opened!.password!)}
-              />
-            )}
-            {opened.url && (
-              <VaultDataRow
-                label="关联地址"
-                value={opened.url}
-                secret={false}
-                revealed={true}
-                copied={copiedKey === "url"}
-                onToggleReveal={() => {}}
-                onCopy={() => copyValue("url", opened!.url!)}
-              />
-            )}
-            {(opened.fields ?? []).map((f, idx) => {
-              const fk = `f-${idx}`;
-              const isSecret = f.secret !== false;
-              return (
-                <VaultDataRow
-                  key={fk}
-                  label={f.label || `字段 ${idx + 1}`}
-                  value={f.value}
-                  secret={isSecret}
-                  revealed={!isSecret || Boolean(revealed[fk])}
-                  copied={copiedKey === fk}
-                  onToggleReveal={() => setRevealed(r => ({ ...r, [fk]: !r[fk] }))}
-                  onCopy={() => copyValue(fk, f.value)}
-                />
-              );
-            })}
-          </div>
-          {opened.notes && (
-            <div className="xy-vault-notes">
-              <span>加密备注</span>
-              <pre>{opened.notes}</pre>
+          {!opened.username && !opened.password && !opened.url && !(opened.fields?.length) && opened.notes ? (
+            <div className="xy-vault-prose-wrap">
+              <pre className="xy-vault-prose">{opened.notes}</pre>
+              <div className="xy-vault-prose-bar">
+                <button type="button" className="xy-vault-mini-btn" onClick={() => copyValue("prose", opened!.notes!)}>
+                  {copiedKey === "prose" ? "已复制原文" : "复制原文"}
+                </button>
+              </div>
             </div>
+          ) : (
+            <>
+              <div className="xy-vault-rows">
+                {opened.username && (
+                  <VaultDataRow
+                    label="账号 / 标识"
+                    value={opened.username}
+                    secret={false}
+                    revealed={true}
+                    copied={copiedKey === "username"}
+                    onToggleReveal={() => {}}
+                    onCopy={() => copyValue("username", opened!.username!)}
+                  />
+                )}
+                {opened.password && (
+                  <VaultDataRow
+                    label="密码 / 密钥"
+                    value={opened.password}
+                    secret={true}
+                    revealed={Boolean(revealed["password"])}
+                    copied={copiedKey === "password"}
+                    onToggleReveal={() => setRevealed(r => ({ ...r, password: !r.password }))}
+                    onCopy={() => copyValue("password", opened!.password!)}
+                  />
+                )}
+                {opened.url && (
+                  <VaultDataRow
+                    label="关联地址"
+                    value={opened.url}
+                    secret={false}
+                    revealed={true}
+                    copied={copiedKey === "url"}
+                    onToggleReveal={() => {}}
+                    onCopy={() => copyValue("url", opened!.url!)}
+                  />
+                )}
+                {(opened.fields ?? []).map((f, idx) => {
+                  const fk = `f-${idx}`;
+                  const isSecret = f.secret !== false;
+                  return (
+                    <VaultDataRow
+                      key={fk}
+                      label={f.label || `字段 ${idx + 1}`}
+                      value={f.value}
+                      secret={isSecret}
+                      revealed={!isSecret || Boolean(revealed[fk])}
+                      copied={copiedKey === fk}
+                      onToggleReveal={() => setRevealed(r => ({ ...r, [fk]: !r[fk] }))}
+                      onCopy={() => copyValue(fk, f.value)}
+                    />
+                  );
+                })}
+              </div>
+              {opened.notes && (
+                <div className="xy-vault-notes">
+                  <span>加密备注</span>
+                  <pre>{opened.notes}</pre>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

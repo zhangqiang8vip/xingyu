@@ -616,3 +616,30 @@
   }
   .xyc-document .xyc-micro-tip-note { padding: 9px 10px; }
 }
+
+.xyc-document .xyc-vault-card {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #1168dc 24%, var(--xyc-line));
+  background: color-mix(in srgb, #1168dc 5%, var(--xyc-surface));
+}
+.xyc-document .xyc-vault-head { display: flex; align-items: center; gap: 10px; }
+.xyc-document .xyc-vault-lock {
+  display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+  background: color-mix(in srgb, #1168dc 12%, transparent); flex-shrink: 0;
+}
+.xyc-document .xyc-vault-title-group { min-width: 0; display: grid; gap: 2px; }
+.xyc-document .xyc-vault-title { font-size: .95em; color: var(--xyc-ink); overflow-wrap: anywhere; }
+.xyc-document .xyc-vault-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: .76em; color: var(--xyc-muted); align-items: center; }
+.xyc-document .xyc-vault-alg { font-family: ui-monospace, monospace; font-weight: 600; color: #1168dc; }
+.xyc-document .xyc-vault-badge { padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--xyc-ink) 7%, transparent); }
+.xyc-document .xyc-vault-hint { margin: 0; font-size: .84em; color: var(--xyc-muted); }
+.xyc-document .xyc-vault-body {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding-top: 8px; border-top: 1px dashed var(--xyc-line); font-size: .79em; color: var(--xyc-muted);
+}
+.xyc-document .xyc-vault-digest { font-family: ui-monospace, monospace; opacity: 0.78; word-break: break-all; }
+

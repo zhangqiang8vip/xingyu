@@ -1224,6 +1224,59 @@
         "additionalProperties": false
       },
       "children": "none"
+    },
+    {
+      "type": "vault",
+      "version": 1,
+      "label": "国密加密卡片",
+      "description": "Zero-knowledge Guomi (SM2+SM4-CTR-SM3) encrypted block holding a sealed prose snippet or structured credentials. Renders locked preview safely when scripts/keys are absent.",
+      "category": "content",
+      "propsSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "hint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "alg": {
+            "type": "string",
+            "maxLength": 24,
+            "enum": [
+              "SM2-SM4-CTR-SM3"
+            ]
+          },
+          "kid": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "mode": {
+            "type": "string",
+            "maxLength": 24,
+            "enum": [
+              "text",
+              "credentials"
+            ]
+          },
+          "envelope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24000
+          }
+        },
+        "required": [
+          "title",
+          "envelope"
+        ],
+        "additionalProperties": false
+      },
+      "children": "none"
     }
   ],
   "authoringGuidance": [

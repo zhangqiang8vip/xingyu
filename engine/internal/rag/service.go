@@ -14,6 +14,7 @@ import (
 	"github.com/xingyu/engine/internal/components"
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/guomi"
 )
 
 // RetrievalStrategy classifies the adaptive ACL-safe retrieval path.
@@ -27,11 +28,12 @@ const (
 )
 
 type SearchRequest struct {
-	Query        string      `json:"query"`
-	SpaceIDs     []uuid.UUID `json:"space_ids,omitempty"`
-	Tier         string      `json:"tier,omitempty"` // optional: canonical | monthly | weekly | daily | raw
-	TopK         int         `json:"top_k,omitempty"`
-	ExpandParent bool        `json:"expand_parent,omitempty"`
+	Query          string      `json:"query"`
+	SpaceIDs       []uuid.UUID `json:"space_ids,omitempty"`
+	Tier           string      `json:"tier,omitempty"` // optional: canonical | monthly | weekly | daily | raw
+	TopK           int         `json:"top_k,omitempty"`
+	ExpandParent   bool        `json:"expand_parent,omitempty"`
+	E2EEPrivateKey string      `json:"-"`
 }
 
 type SearchHit struct {
@@ -393,8 +395,28 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		})
 	}
 
-	if sess, ok := s.GetMCPUnlock(pc.TenantID, pc.EffectiveUserID()); ok {
-		if e2eeHits := s.searchE2EEUnlocked(ctx, pc, q, queryVec, readableSpaces, topK, sess); len(e2eeHits) > 0 {
+	var e2eeSess *MCPUnlockSession
+	if cleanPriv := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.E2EEPrivateKey)), "0x"); cleanPriv != "" {
+		if pubHex, pErr := guomi.SM2PublicFromPrivate(cleanPriv); pErr == nil {
+			if fp, fErr := guomi.SM2Fingerprint(pubHex); fErr == nil {
+				if seedHex, sErr := guomi.DeriveSearchSeedHex(cleanPriv); sErr == nil {
+					e2eeSess = &MCPUnlockSession{
+						TenantID:      pc.TenantID,
+						PrincipalID:   pc.EffectiveUserID(),
+						KID:           "sm2-" + fp[:8],
+						Fingerprint:   fp,
+						PrivateHex:    cleanPriv,
+						SearchSeedHex: seedHex,
+					}
+				}
+			}
+		}
+	} else if sess, ok := s.GetMCPUnlock(pc.TenantID, pc.EffectiveUserID()); ok {
+		e2eeSess = sess
+	}
+
+	if e2eeSess != nil {
+		if e2eeHits := s.searchE2EEUnlocked(ctx, pc, q, queryVec, readableSpaces, topK, e2eeSess); len(e2eeHits) > 0 {
 			hits = append(hits, e2eeHits...)
 			sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
 			if len(hits) > topK {

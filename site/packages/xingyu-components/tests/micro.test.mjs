@@ -12,11 +12,11 @@ const source = (blocks) => JSON.stringify({ version: 1, blocks });
 const valid = b => parseDocument(source([b])).ok;
 const render = blocks => renderToStaticMarkup(createElement(DocumentRenderer, { source: source(blocks) }));
 
-test("tip and metric_transition are the only two additions, discoverable in the v1 manifest", () => {
+test("tip, metric_transition and vault are discoverable in the v1 manifest (27 total)", () => {
   const manifest = createCapabilityManifest();
-  assert.equal(builtInDefinitions.length, 26);
-  assert.deepEqual(manifest.components.slice(-2).map(x => x.type), ["tip", "metric_transition"]);
-  for (const type of ["tip", "metric_transition"]) {
+  assert.equal(builtInDefinitions.length, 27);
+  assert.deepEqual(manifest.components.slice(-3).map(x => x.type), ["tip", "metric_transition", "vault"]);
+  for (const type of ["tip", "metric_transition", "vault"]) {
     assert.ok(manifest.components.find(x => x.type === type && x.children === "none"));
     assert.equal(valid(gallerySpecimens[type]), true);
   }
@@ -84,6 +84,7 @@ test("markup escapes authored strings, has no red annotation frame, and has a na
     block("tip", { text: malicious, tone: "success" }),
     block("metric_transition", { beforeLabel: malicious, before: 40, afterLabel: "Current",
       after: 24, differenceLabel: malicious }),
+    block("vault", { title: malicious, hint: malicious, envelope: malicious }),
   ]);
   assert.match(output, /&lt;img/);
   assert.match(output, /&lt;script&gt;/);

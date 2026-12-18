@@ -46,4 +46,31 @@ export const microRenderers: RendererMap = {
       {typeof props.note === "string" && <p className="xyc-transition-note">{props.note}</p>}
     </section>;
   },
+  vault: (props) => {
+    const title = String(props.title);
+    const alg = typeof props.alg === "string" ? props.alg : "SM2-SM4-CTR-SM3";
+    const kid = typeof props.kid === "string" ? props.kid : "";
+    const mode = props.mode === "credentials" ? "凭据密文" : "选区密文";
+    const hint = typeof props.hint === "string" ? props.hint : "";
+    const envelope = String(props.envelope);
+    const digest = envelope.length > 48 ? `${envelope.slice(0, 48)}…` : envelope;
+    return <section className="xyc-vault-card" aria-label={`国密加密卡片 ${title}`} data-xyc-vault={alg}>
+      <div className="xyc-vault-head">
+        <span className="xyc-vault-lock" aria-hidden="true">🔒</span>
+        <div className="xyc-vault-title-group">
+          <strong className="xyc-vault-title">{title}</strong>
+          <div className="xyc-vault-meta">
+            <span className="xyc-vault-alg">{alg}</span>
+            <span className="xyc-vault-badge">{mode}</span>
+            {kid && <code>{kid}</code>}
+          </div>
+        </div>
+      </div>
+      {hint && <p className="xyc-vault-hint">{hint}</p>}
+      <div className="xyc-vault-body">
+        <code className="xyc-vault-digest">{digest}</code>
+        <span className="xyc-vault-note">端到端加密内容 · 需在工作台使用对应 SM2 私钥解开</span>
+      </div>
+    </section>;
+  },
 };

@@ -25,4 +25,17 @@ export const microDefinitions: readonly ComponentDefinition[] = [
     }, ["beforeLabel", "before", "afterLabel", "after", "differenceLabel"]),
     children: "none",
   },
+  {
+    type: "vault", version: 1, label: "国密加密卡片", category: "content",
+    description: "Zero-knowledge Guomi (SM2+SM4-CTR-SM3) encrypted block holding a sealed prose snippet or structured credentials. Renders locked preview safely when scripts/keys are absent.",
+    propsSchema: object({
+      title: str(120),
+      hint: str(240),
+      alg: pick("SM2-SM4-CTR-SM3"),
+      kid: str(80),
+      mode: pick("text", "credentials"),
+      envelope: str(24_000),
+    }, ["title", "envelope"]),
+    children: "none",
+  },
 ];

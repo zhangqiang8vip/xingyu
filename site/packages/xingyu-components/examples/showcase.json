@@ -12,7 +12,7 @@
           "type": "badge",
           "version": 1,
           "props": {
-            "label": "26 个独立组件",
+            "label": "27 个独立组件",
             "tone": "info"
           }
         },
@@ -21,7 +21,7 @@
           "version": 1,
           "props": {
             "label": "可视化能力",
-            "value": "26"
+            "value": "27"
           }
         }
       ]
@@ -47,7 +47,7 @@
           "version": 1,
           "props": {
             "label": "组件总数",
-            "value": "26",
+            "value": "27",
             "note": "当前示例版本"
           }
         },
@@ -236,7 +236,7 @@
           "version": 1,
           "props": {
             "label": "示例",
-            "value": "26"
+            "value": "27"
           }
         },
         {
@@ -433,6 +433,18 @@
         "after": 24,
         "differenceLabel": "精简数量",
         "note": "示例为历史组件整理数据"
+      }
+    },
+    {
+      "type": "vault",
+      "version": 1,
+      "props": {
+        "title": "国密保密组件 · 示例",
+        "hint": "端到端密文块示例，静态下保持锁定",
+        "alg": "SM2-SM4-CTR-SM3",
+        "kid": "sm2-demo-e2eb9de5",
+        "mode": "text",
+        "envelope": "{\"v\":1,\"type\":\"xingyu-vault\",\"suite\":\"SM2-SM4-CTR-SM3\",\"title\":\"国密保密组件 · 示例\",\"kid\":\"sm2-demo-e2eb9de5\",\"iv\":\"001122\",\"tag\":\"aabbcc\",\"ct\":\"ddeeff\",\"recipients\":[{\"kid\":\"sm2-demo-e2eb9de5\",\"fp\":\"e2eb9de5\",\"alg\":\"SM2\",\"wrap\":\"04...\"}]}"
       }
     }
   ]

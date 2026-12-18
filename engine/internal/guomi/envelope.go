@@ -1,10 +1,13 @@
 package guomi
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 )
 
@@ -51,6 +54,207 @@ type ChunkPayload struct {
 	Title   string `json:"title"`
 	ASTPath string `json:"ast_path"`
 	Snippet string `json:"snippet"`
+}
+
+type VaultField struct {
+	Label  string `json:"label"`
+	Value  string `json:"value"`
+	Secret bool   `json:"secret,omitempty"`
+}
+
+type VaultPayload struct {
+	Title    string       `json:"title"`
+	Username string       `json:"username,omitempty"`
+	Password string       `json:"password,omitempty"`
+	URL      string       `json:"url,omitempty"`
+	Notes    string       `json:"notes,omitempty"`
+	Fields   []VaultField `json:"fields,omitempty"`
+}
+
+type VaultEnvelope struct {
+	V          int         `json:"v"`
+	Type       string      `json:"type"`
+	Suite      string      `json:"suite"`
+	Mode       string      `json:"mode,omitempty"`
+	Title      string      `json:"title"`
+	Hint       string      `json:"hint,omitempty"`
+	KID        string      `json:"kid"`
+	IV         string      `json:"iv"`
+	Tag        string      `json:"tag"`
+	CT         string      `json:"ct"`
+	Recipients []Recipient `json:"recipients"`
+}
+
+func sealEnvelopeBytes(aadKind, kid, pubHex string, plain []byte) (ivHex, tagHex, ctB64 string, rec Recipient, normKID string, fp string, err error) {
+	normPub, fp, err := func() (string, string, error) {
+		_, np, e := ParseSM2Public(pubHex)
+		if e != nil {
+			return "", "", e
+		}
+		f, e := SM2Fingerprint(np)
+		return np, f, e
+	}()
+	if err != nil {
+		return "", "", "", Recipient{}, "", "", err
+	}
+	normKID = strings.TrimSpace(kid)
+	if normKID == "" {
+		normKID = "sm2-" + fp[:8]
+	}
+	dek := make([]byte, SM4KeyBytes)
+	if _, err := rand.Read(dek); err != nil {
+		return "", "", "", Recipient{}, "", "", err
+	}
+	iv, ct, tag, err := SM4EncryptAuth(dek, plain, envelopeAAD(aadKind, normKID))
+	if err != nil {
+		return "", "", "", Recipient{}, "", "", err
+	}
+	wrap, err := SM2Encrypt(normPub, dek)
+	if err != nil {
+		return "", "", "", Recipient{}, "", "", err
+	}
+	rec = Recipient{
+		KID:  normKID,
+		FP:   fp,
+		Alg:  "SM2",
+		Wrap: base64.StdEncoding.EncodeToString(wrap),
+	}
+	return hex.EncodeToString(iv), hex.EncodeToString(tag), base64.StdEncoding.EncodeToString(ct), rec, normKID, fp, nil
+}
+
+func SealDocEnvelope(payload DocPayload, kid, pubHex, maskTitle string) (*DocEnvelope, string, error) {
+	if payload.Tags == nil {
+		payload.Tags = []string{}
+	}
+	plain, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", err
+	}
+	ivHex, tagHex, ctB64, rec, normKID, fp, err := sealEnvelopeBytes("xingyu-doc-e2ee/v1", kid, pubHex, plain)
+	if err != nil {
+		return nil, "", err
+	}
+	mt := strings.TrimSpace(maskTitle)
+	if mt == "" {
+		mt = "🔒 私密文档 · " + fp[:8]
+	}
+	env := &DocEnvelope{
+		V:          1,
+		Type:       "xingyu-doc-e2ee",
+		Suite:      SuiteID,
+		KID:        normKID,
+		MaskTitle:  mt,
+		IV:         ivHex,
+		Tag:        tagHex,
+		CT:         ctB64,
+		Recipients: []Recipient{rec},
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return nil, "", err
+	}
+	return env, string(b), nil
+}
+
+func SealChunkEnvelope(payload ChunkPayload, kid, pubHex string) (string, error) {
+	plain, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	ivHex, tagHex, ctB64, rec, normKID, _, err := sealEnvelopeBytes("xingyu-chunk-e2ee/v1", kid, pubHex, plain)
+	if err != nil {
+		return "", err
+	}
+	env := ChunkEnvelope{
+		V:          1,
+		Type:       "xingyu-chunk-e2ee",
+		Suite:      SuiteID,
+		KID:        normKID,
+		IV:         ivHex,
+		Tag:        tagHex,
+		CT:         ctB64,
+		Recipients: []Recipient{rec},
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func SealVaultEnvelope(payload VaultPayload, kid, pubHex, hint, mode string) (*VaultEnvelope, string, error) {
+	if strings.TrimSpace(payload.Title) == "" {
+		payload.Title = "加密凭据"
+	}
+	plain, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", err
+	}
+	ivHex, tagHex, ctB64, rec, normKID, _, err := sealEnvelopeBytes("xingyu-vault/v1", kid, pubHex, plain)
+	if err != nil {
+		return nil, "", err
+	}
+	env := &VaultEnvelope{
+		V:          1,
+		Type:       "xingyu-vault",
+		Suite:      SuiteID,
+		Mode:       strings.TrimSpace(mode),
+		Title:      payload.Title,
+		Hint:       strings.TrimSpace(hint),
+		KID:        normKID,
+		IV:         ivHex,
+		Tag:        tagHex,
+		CT:         ctB64,
+		Recipients: []Recipient{rec},
+	}
+	b, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		return nil, "", err
+	}
+	return env, string(b), nil
+}
+
+func OpenVaultEnvelope(raw, privHex string) (*VaultPayload, error) {
+	var env VaultEnvelope
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &env); err != nil {
+		return nil, errors.New("invalid vault JSON")
+	}
+	if env.V != 1 || env.Type != "xingyu-vault" || env.Suite != SuiteID || len(env.Recipients) == 0 {
+		return nil, errors.New("invalid xingyu-vault fields")
+	}
+	plain, err := openEnvelopeBytes("xingyu-vault/v1", env.KID, env.IV, env.Tag, env.CT, env.Recipients, privHex)
+	if err != nil {
+		return nil, err
+	}
+	var out VaultPayload
+	if err := json.Unmarshal(plain, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+var vaultFencePattern = regexp.MustCompile("(?s)```xingyu-vault\\s*\\n(.*?)```")
+
+// DecryptMarkdownVaults unwraps inline xingyu-vault fenced blocks inside standard/decrypted markdown when authorized.
+func DecryptMarkdownVaults(markdown, privHex string) (string, int) {
+	if strings.TrimSpace(privHex) == "" || !strings.Contains(markdown, "xingyu-vault") {
+		return markdown, 0
+	}
+	count := 0
+	out := vaultFencePattern.ReplaceAllStringFunc(markdown, func(full string) string {
+		m := vaultFencePattern.FindStringSubmatch(full)
+		if len(m) < 2 {
+			return full
+		}
+		opened, err := OpenVaultEnvelope(m[1], privHex)
+		if err != nil {
+			return full
+		}
+		count++
+		b, _ := json.MarshalIndent(opened, "", "  ")
+		return "\n[DECRYPTED_VAULT: " + opened.Title + "]\n```json\n" + string(b) + "\n```\n"
+	})
+	return out, count
 }
 
 func envelopeAAD(kind, kid string) []byte {

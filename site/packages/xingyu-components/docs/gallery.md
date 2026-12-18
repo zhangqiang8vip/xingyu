@@ -14,7 +14,7 @@ npm run gallery:preview
 ```
 
 Features:
-- 26 documented components, **one real SSR preview per registered component**, sorted in registry order
+- 27 documented components, **one real SSR preview per registered component**, sorted in registry order
 - Category filtering, search, source JSON panels and copy buttons
 - The **one registered `tip` component** has 15 live React showcase examples: three visual variants (`pill`, `inline`, `note`) × five tones (`neutral`, `info`, `success`, `warning`, `danger`). It remains one component in `capabilities.json`, while the gallery's `tip` example JSON contains all 15 validated blocks. The gallery groups/layout labels are presentation-only.
 - Desktop view and 360px **real iframe** mobile view, so CSS media queries actually run against the iframe viewport
@@ -47,7 +47,7 @@ Compiled component CSS is copied unchanged from `src/styles.css`. Gallery layout
 
 ## Acceptance checklist
 
-- `npm run ci` builds the site then checks all 26 schemas, SSR render fidelity, escaped JSON, theme/device controls, local asset paths, and the downloadable manifest.
+- `npm run ci` builds the site then checks all 27 schemas, SSR render fidelity, escaped JSON, theme/device controls, local asset paths, and the downloadable manifest.
 - Manually open a desktop width around 1280px and 360px iframe mode. Inspect the table/chart horizontal scroll, progress labels, focus states and disclosure controls.
 - Toggle light/dark while frames are loaded, then filter/search; keyboard-focus the search, code disclosure and copy button.
 - Real browser mobile/a11y visual smoke is separate from automated source tests and must not be claimed as fully complete until performed.

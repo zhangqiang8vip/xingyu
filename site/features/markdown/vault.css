@@ -223,6 +223,34 @@
   white-space: pre-wrap;
 }
 
+.xy-vault-prose-wrap {
+  display: grid;
+  gap: 8px;
+}
+
+.xy-vault-prose {
+  margin: 0;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border-left: 3px solid #10915f;
+  background: rgba(16, 145, 95, 0.06);
+  color: var(--ink, #141c28);
+  font-family: var(--sans, inherit);
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+[data-theme="dark"] .xy-vault-prose {
+  background: rgba(16, 145, 95, 0.14);
+}
+
+.xy-vault-prose-bar {
+  display: flex;
+  justify-content: flex-end;
+}
+
 @media (max-width: 600px) {
   .xy-vault-row {
     grid-template-columns: 1fr;

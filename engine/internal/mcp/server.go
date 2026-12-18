@@ -193,12 +193,12 @@ func registerCoreTools() []ToolDef {
 		{Name: "identity_whoami", Profile: "reader", Description: "Current actor, tenant, profiles, auth epoch", InputSchema: obj(map[string]any{})},
 		{Name: "space_list", Profile: "reader", Description: "List readable knowledge spaces", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
 		{Name: "document_list", Profile: "reader", Description: "List document summaries in a space (or all readable spaces)", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
-		{Name: "knowledge_search", Profile: "reader", Description: "Hybrid BM25+Vector search returning snippets & line anchors (tier: canonical/monthly/weekly/daily/raw)", InputSchema: obj(map[string]any{"query": str, "tier": str, "top_k": num}, "query")},
-		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: hybrid search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens)", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}}, "query")},
+		{Name: "knowledge_search", Profile: "reader", Description: "Hybrid BM25+Vector search returning snippets & line anchors (tier: canonical/monthly/weekly/daily/raw). Optionally pass private_key or set XINGYU_E2EE_PRIVATE_KEY / X-Xingyu-E2EE-Key to include decrypted E2EE hits.", InputSchema: obj(map[string]any{"query": str, "tier": str, "top_k": num, "private_key": str}, "query")},
+		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: hybrid search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens). Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY for E2EE docs.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}, "private_key": str}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Description: "1-call workspace audit: open proposals, conflicts, stale/drifted docs, search misses", InputSchema: obj(map[string]any{"limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Description: "Check if a statement/decision contradicts existing docs or memories", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 		{Name: "room_read", Profile: "reader", Description: "Read War Room messages, active leases & online relays (compact=true folds history; full=true disables body cap; claim_for+node_id claims tasks)", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": map[string]any{"type": "boolean"}, "claim_for": str, "node_id": str, "compact": map[string]any{"type": "boolean"}, "full": map[string]any{"type": "boolean"}, "max_body_chars": num, "include_archived": map[string]any{"type": "boolean"}, "limit": num})},
-		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default, saves tokens), section (start_line..end_line), or full", InputSchema: obj(map[string]any{"document_id": str, "mode": str, "start_line": num, "end_line": num}, "document_id")},
+		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default, saves tokens), section (start_line..end_line), or full. Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY to decrypt E2EE docs & embedded vault blocks.", InputSchema: obj(map[string]any{"document_id": str, "mode": str, "start_line": num, "end_line": num, "private_key": str, "reveal_vaults": map[string]any{"type": "boolean"}}, "document_id")},
 		{Name: "document_history", Profile: "reader", Description: "List document version history", InputSchema: obj(map[string]any{"document_id": str, "limit": num}, "document_id")},
 		{Name: "relation_list", Profile: "reader", Description: "List citation relations for a document", InputSchema: obj(map[string]any{"document_id": str}, "document_id")},
 		{Name: "memory_recall", Profile: "reader", Description: "Recall scoped agent memories", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
@@ -212,7 +212,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "space_create", Profile: "writer", Description: "Create a space (or child space via parent_space_id)", InputSchema: obj(map[string]any{"name": str, "slug": str, "parent_space_id": str, "description": str}, "name")},
 		{Name: "space_update", Profile: "writer", Description: "Update space metadata or write_policy (direct/ai_propose_only/all_propose)", InputSchema: obj(map[string]any{"space_id": str, "name": str, "description": str, "parent_space_id": str, "write_policy": str}, "space_id")},
 		{Name: "space_invite", Profile: "writer", Description: "Create space invite URL (role: viewer/editor/admin)", InputSchema: obj(map[string]any{"space_id": str, "role": str, "max_uses": num, "ttl_hours": num}, "space_id")},
-		{Name: "document_create", Profile: "writer", Description: "Create Markdown doc (ownership_type: personal/shared/org)", InputSchema: obj(map[string]any{"space_id": str, "title": str, "slug": str, "content_markdown": str, "ownership_type": str, "idempotency_key": str}, "space_id", "title", "content_markdown")},
+		{Name: "document_create", Profile: "writer", Description: "Create Markdown doc (ownership_type: personal/shared/org). Set encrypt=true to store zero-knowledge SM2+SM4 E2EE (with optional public_key / private_key / mask_title or XINGYU_E2EE_PRIVATE_KEY env).", InputSchema: obj(map[string]any{"space_id": str, "title": str, "slug": str, "content_markdown": str, "summary": str, "tags": map[string]any{"type": "array", "items": str}, "ownership_type": str, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "idempotency_key": str}, "space_id", "title", "content_markdown")},
 		{Name: "document_patch", Profile: "writer", Description: "Primary incremental edit (ops: replace_text/replace_lines/replace_section/append/insert_after_heading). Prefer over document_update.", InputSchema: obj(map[string]any{
 			"document_id":    str,
 			"base_version":   num,
@@ -236,7 +236,7 @@ func registerCoreTools() []ToolDef {
 				},
 			},
 		}, "document_id", "ops")},
-		{Name: "document_update", Profile: "writer", Description: "Full-doc overwrite only (expensive). Prefer document_patch for partial edits.", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "ops": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}, "change_summary": str, "idempotency_key": str}, "document_id")},
+		{Name: "document_update", Profile: "writer", Description: "Full-doc overwrite (expensive; prefer document_patch for standard docs). Set encrypt=true to store as E2EE (or encrypt=false to downgrade to plaintext), preserving E2EE automatically if existing doc is E2EE.", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "ops": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
 		{Name: "document_propose", Profile: "writer", Description: "Submit PR-style document modification proposal", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "proposed_title": str, "proposed_markdown": str, "rationale": str, "idempotency_key": str}, "document_id", "proposed_markdown")},
 		{Name: "proposal_review", Profile: "writer", Description: "Approve or reject an open proposal", InputSchema: obj(map[string]any{"proposal_id": str, "decision": str, "note": str}, "proposal_id", "decision")},
 		{Name: "conflict_resolve", Profile: "writer", Description: "Resolve a 3-way merge conflict with converged Markdown", InputSchema: obj(map[string]any{"conflict_id": str, "resolved_markdown": str}, "conflict_id", "resolved_markdown")},
@@ -289,6 +289,9 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request, pc *domain.P
 		reqCtx = context.WithValue(reqCtx, mcpToolSetKey, prof)
 	} else if prof := strings.TrimSpace(r.Header.Get("X-Xingyu-MCP-Profile")); prof != "" {
 		reqCtx = context.WithValue(reqCtx, mcpToolSetKey, prof)
+	}
+	if e2eeHdr := strings.TrimSpace(r.Header.Get(HeaderE2EEPrivateKey)); e2eeHdr != "" {
+		reqCtx = WithE2EEPrivateKey(reqCtx, e2eeHdr)
 	}
 	// Support JSON-RPC 2.0 batch arrays ([...]) per MCP Streamable HTTP spec
 	if strings.HasPrefix(trimmed, "[") {
@@ -419,7 +422,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
 					{"uri": "xingyu://memories/confirmed", "name": "Scoped Long-Term Memories", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/content-protocol/v1", "name": "XCDP v1 Protocol", "mimeType": "application/json"},
-					{"uri": "xingyu://capabilities/catalogs/core/v1", "name": "Core Component Catalog v1 (26 components)", "mimeType": "application/json"},
+					{"uri": "xingyu://capabilities/catalogs/core/v1", "name": "Core Component Catalog v1 (27 components)", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/artifacts/policy/v1", "name": "L3 Sandboxed Artifact Policy", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/components", "name": "Core Components (compat alias)", "mimeType": "application/json"},
 				},
@@ -526,16 +529,23 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return map[string]any{"total": len(spaces), "spaces": compactSpaces(spaces)}, nil
 
 	case "knowledge.search":
-		var in rag.SearchRequest
+		var in struct {
+			rag.SearchRequest
+			PrivateKey string `json:"private_key"`
+		}
 		_ = json.Unmarshal(raw, &in)
-		return s.ragSvc.Search(ctx, pc, in)
+		privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, in.PrivateKey)
+		in.SearchRequest.E2EEPrivateKey = privHex
+		return s.ragSvc.Search(ctx, pc, in.SearchRequest)
 
 	case "document.get":
 		var in struct {
-			DocumentID string `json:"document_id"`
-			Mode       string `json:"mode"`
-			StartLine  int    `json:"start_line"`
-			EndLine    int    `json:"end_line"`
+			DocumentID   string `json:"document_id"`
+			Mode         string `json:"mode"`
+			StartLine    int    `json:"start_line"`
+			EndLine      int    `json:"end_line"`
+			PrivateKey   string `json:"private_key"`
+			RevealVaults *bool  `json:"reveal_vaults"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
@@ -544,9 +554,10 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err != nil {
 			return nil, err
 		}
+		privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, in.PrivateKey)
 		if d.E2EEEnabled {
-			if sess, ok := s.ragSvc.GetMCPUnlock(pc.TenantID, pc.EffectiveUserID()); ok {
-				if opened, decErr := guomi.OpenDocEnvelope(d.ContentMarkdown, sess.PrivateHex); decErr == nil {
+			if privHex != "" {
+				if opened, decErr := guomi.OpenDocEnvelope(d.ContentMarkdown, privHex); decErr == nil {
 					copyDoc := *d
 					copyDoc.Title = opened.Title
 					copyDoc.Summary = opened.Summary
@@ -555,13 +566,24 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 					d = &copyDoc
 				} else {
 					copyDoc := *d
-					copyDoc.ContentMarkdown = "[E2EE_KEY_MISMATCH: 当前临时解锁私钥与该私密文档的密钥不匹配。]"
+					copyDoc.ContentMarkdown = "[E2EE_KEY_MISMATCH: 当前提供的私钥与该私密文档的密钥不匹配。]"
 					d = &copyDoc
 				}
 			} else {
 				copyDoc := *d
 				copyDoc.Summary = ""
-				copyDoc.ContentMarkdown = "[E2EE_LOCKED: 该文档为端到端加密私密文档。请先在星屿工作台「设置 → 安全密钥」或编辑器开启云端 MCP 临时只读解锁后再读取，或由本机私钥查看。]"
+				copyDoc.ContentMarkdown = "[E2EE_LOCKED: 该文档为端到端加密私密文档。可选择：(1) 调用时传入 private_key 参数，(2) 在本地环境变量 XINGYU_E2EE_PRIVATE_KEY / 请求头 X-Xingyu-E2EE-Key 配置私钥，或 (3) 在工作台「设置 → 安全密钥」开启云端 MCP 临时只读解锁。]"
+				d = &copyDoc
+			}
+		}
+		revealVaults := privHex != ""
+		if in.RevealVaults != nil {
+			revealVaults = *in.RevealVaults
+		}
+		if revealVaults && privHex != "" && !strings.HasPrefix(d.ContentMarkdown, "[E2EE_") {
+			if decryptedMD, cnt := guomi.DecryptMarkdownVaults(d.ContentMarkdown, privHex); cnt > 0 {
+				copyDoc := *d
+				copyDoc.ContentMarkdown = decryptedMD
 				d = &copyDoc
 			}
 		}
@@ -613,11 +635,52 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if !pc.HasProfile("writer") {
 			return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 		}
-		var in doc.CreateInput
+		var in struct {
+			doc.CreateInput
+			Encrypt    bool   `json:"encrypt"`
+			MaskTitle  string `json:"mask_title"`
+			PublicKey  string `json:"public_key"`
+			PrivateKey string `json:"private_key"`
+		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
-		return s.docSvc.Create(ctx, pc, in)
+		if !in.Encrypt && !in.E2EEEnabled {
+			return s.docSvc.Create(ctx, pc, in.CreateInput)
+		}
+		kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, pc, in.PublicKey, in.PrivateKey)
+		if err != nil {
+			return nil, err
+		}
+		payload := guomi.DocPayload{
+			Title:           in.Title,
+			Summary:         in.Summary,
+			Tags:            in.Tags,
+			ContentMarkdown: in.ContentMarkdown,
+		}
+		env, sealedJSON, err := guomi.SealDocEnvelope(payload, kid, pubHex, in.MaskTitle)
+		if err != nil {
+			return nil, err
+		}
+		in.CreateInput.E2EEEnabled = true
+		in.CreateInput.E2EEKID = env.KID
+		in.CreateInput.E2EEAlg = guomi.SuiteID
+		in.CreateInput.Title = env.MaskTitle
+		in.CreateInput.Summary = ""
+		in.CreateInput.Tags = nil
+		in.CreateInput.ContentMarkdown = sealedJSON
+		created, err := s.docSvc.Create(ctx, pc, in.CreateInput)
+		if err != nil {
+			return nil, err
+		}
+		indexed := s.IndexEncryptedDocForMCP(ctx, pc, created.ID, payload, env.KID, pubHex, resolvedPriv)
+		return map[string]any{
+			"document":             created,
+			"e2ee_enabled":         true,
+			"e2ee_kid":             env.KID,
+			"mask_title":           env.MaskTitle,
+			"blind_chunks_indexed": indexed,
+		}, nil
 
 	case "document.patch":
 		if !pc.HasProfile("writer") {
@@ -661,6 +724,10 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			ContentMarkdown string        `json:"content_markdown"`
 			Ops             []doc.PatchOp `json:"ops"`
 			ChangeSummary   string        `json:"change_summary"`
+			Encrypt         *bool         `json:"encrypt"`
+			MaskTitle       string        `json:"mask_title"`
+			PublicKey       string        `json:"public_key"`
+			PrivateKey      string        `json:"private_key"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
@@ -685,11 +752,77 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if baseVer <= 0 {
 			baseVer = existing.HeadVersion
 		}
+		wantEncrypt := existing.E2EEEnabled
+		if in.Encrypt != nil {
+			wantEncrypt = *in.Encrypt
+		}
+		if wantEncrypt {
+			// If caller already sent valid xingyu-doc-e2ee JSON, persist as-is; otherwise seal plaintext automatically!
+			if envParsed, parseErr := guomi.ParseDocEnvelope(in.ContentMarkdown); parseErr == nil {
+				eTrue := true
+				return s.docSvc.Update(ctx, pc, doc.UpdateInput{
+					DocumentID:      existing.ID,
+					BaseVersion:     baseVer,
+					Title:           in.Title,
+					ContentMarkdown: in.ContentMarkdown,
+					E2EEEnabled:     &eTrue,
+					E2EEKID:         envParsed.KID,
+					E2EEAlg:         guomi.SuiteID,
+					ChangeSummary:   in.ChangeSummary,
+				})
+			}
+			kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, pc, in.PublicKey, in.PrivateKey)
+			if err != nil {
+				return nil, err
+			}
+			plainTitle := strings.TrimSpace(in.Title)
+			if plainTitle == "" {
+				plainTitle = existing.Title
+			}
+			payload := guomi.DocPayload{
+				Title:           plainTitle,
+				Summary:         existing.Summary,
+				Tags:            existing.Tags,
+				ContentMarkdown: in.ContentMarkdown,
+			}
+			env, sealedJSON, err := guomi.SealDocEnvelope(payload, kid, pubHex, in.MaskTitle)
+			if err != nil {
+				return nil, err
+			}
+			eTrue := true
+			res, err := s.docSvc.Update(ctx, pc, doc.UpdateInput{
+				DocumentID:      existing.ID,
+				BaseVersion:     baseVer,
+				Title:           env.MaskTitle,
+				ContentMarkdown: sealedJSON,
+				E2EEEnabled:     &eTrue,
+				E2EEKID:         env.KID,
+				E2EEAlg:         guomi.SuiteID,
+				ChangeSummary:   in.ChangeSummary,
+			})
+			if err != nil {
+				return nil, err
+			}
+			indexed := s.IndexEncryptedDocForMCP(ctx, pc, existing.ID, payload, env.KID, pubHex, resolvedPriv)
+			return map[string]any{
+				"result":               res,
+				"e2ee_enabled":         true,
+				"e2ee_kid":             env.KID,
+				"mask_title":           env.MaskTitle,
+				"blind_chunks_indexed": indexed,
+			}, nil
+		}
+		var eFlag *bool
+		if in.Encrypt != nil && !*in.Encrypt && existing.E2EEEnabled {
+			eFalse := false
+			eFlag = &eFalse
+		}
 		return s.docSvc.Update(ctx, pc, doc.UpdateInput{
 			DocumentID:      existing.ID,
 			BaseVersion:     baseVer,
 			Title:           in.Title,
 			ContentMarkdown: in.ContentMarkdown,
+			E2EEEnabled:     eFlag,
 			ChangeSummary:   in.ChangeSummary,
 		})
 
@@ -896,8 +1029,12 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			Format           string `json:"format"`
 			IncludeMemories  *bool  `json:"include_memories"`
 			IncludeRelations *bool  `json:"include_relations"`
+			PrivateKey       string `json:"private_key"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		if strings.TrimSpace(in.PrivateKey) != "" {
+			ctx = WithE2EEPrivateKey(ctx, in.PrivateKey)
+		}
 		var spaceIDs []uuid.UUID
 		if strings.TrimSpace(in.SpaceID) != "" {
 			sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)

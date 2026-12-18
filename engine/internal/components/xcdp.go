@@ -10,7 +10,7 @@ import (
 //go:embed manifest.json
 var coreCatalogRaw []byte
 
-// CoreCatalogSpec represents the embedded urn:xingyu:core v1 catalog (upgraded from 26 xingyu-components).
+// CoreCatalogSpec represents the embedded urn:xingyu:core v1 catalog (upgraded to 27 xingyu-components).
 type CoreCatalogSpec struct {
 	Protocol   string          `json:"protocol"`
 	Version    int             `json:"version"`

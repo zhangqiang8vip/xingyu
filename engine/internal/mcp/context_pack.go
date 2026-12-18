@@ -70,11 +70,13 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 	seenDoc := make(map[uuid.UUID]bool)
 
 	if s.ragSvc != nil {
+		privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, "")
 		res, err := s.ragSvc.Search(ctx, pc, rag.SearchRequest{
-			Query:    q,
-			SpaceIDs: spaceIDs,
-			Tier:     tier,
-			TopK:     10,
+			Query:          q,
+			SpaceIDs:       spaceIDs,
+			Tier:           tier,
+			TopK:           10,
+			E2EEPrivateKey: privHex,
 		})
 		if err != nil {
 			return nil, err

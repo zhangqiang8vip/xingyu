@@ -10,8 +10,8 @@ func TestXCDPThreeLayerValidationAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load catalog: %v", err)
 	}
-	if cat.Count() != 26 {
-		t.Fatalf("expected 26 core catalog components, got %d", cat.Count())
+	if cat.Count() != 27 {
+		t.Fatalf("expected 27 core catalog components, got %d", cat.Count())
 	}
 
 	md := `# Architecture

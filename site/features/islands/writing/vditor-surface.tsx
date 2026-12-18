@@ -7,6 +7,7 @@ import { EDITOR_BLOCKS } from "./blocks-catalog";
 
 export type VditorSurfaceHandle = {
   insertBlock: (snippet: string) => void;
+  replaceSelection: (snippet: string) => boolean;
   setMarkdown: (next: string) => void;
   getSelection: () => string;
   focus: () => void;
@@ -105,6 +106,20 @@ export default function VditorSurface({
         latestValueRef.current = updated;
         onChangeRef.current(updated);
       }
+    },
+    replaceSelection(snippet: string) {
+      const editor = editorRef.current;
+      if (!editor || !readyRef.current) return false;
+      const sel = editor.getSelection() ?? "";
+      if (!sel.trim()) return false;
+      editor.focus();
+      editor.deleteValue();
+      const clean = snippet.startsWith("\n") ? snippet : "\n" + snippet + "\n";
+      editor.insertValue(clean, true);
+      const updated = editor.getValue();
+      latestValueRef.current = updated;
+      onChangeRef.current(updated);
+      return true;
     },
     setMarkdown(next: string) {
       latestValueRef.current = next;

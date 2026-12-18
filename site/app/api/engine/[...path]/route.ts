@@ -18,6 +18,8 @@ async function proxyToGoEngine(
   if (cookie) forwardHeaders.set("Cookie", cookie);
   const auth = request.headers.get("authorization");
   if (auth) forwardHeaders.set("Authorization", auth);
+  const e2eeKey = request.headers.get("x-xingyu-e2ee-key");
+  if (e2eeKey) forwardHeaders.set("X-Xingyu-E2EE-Key", e2eeKey);
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";

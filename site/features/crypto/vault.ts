@@ -41,6 +41,7 @@ export type VaultBlockEnvelope = {
   v: 1;
   type: "xingyu-vault";
   suite: typeof E2EE_SUITE;
+  mode?: "text" | "credentials";
   title: string;
   hint?: string;
   kid: string;
@@ -212,7 +213,7 @@ function openWithPrivateKey(
 export function sealVaultBlock(
   secret: VaultSecretPayload,
   recipients: readonly RecipientPublicKey[],
-  meta: { publicTitle?: string; hint?: string } = {},
+  meta: { publicTitle?: string; hint?: string; mode?: "text" | "credentials" } = {},
 ): VaultBlockEnvelope {
   const cleanTitle = (meta.publicTitle ?? secret.title ?? "加密凭据").trim() || "加密凭据";
   const payload: VaultSecretPayload = {
@@ -225,6 +226,7 @@ export function sealVaultBlock(
     v: 1,
     type: "xingyu-vault",
     suite: E2EE_SUITE,
+    ...(meta.mode ? { mode: meta.mode } : {}),
     title: cleanTitle,
     ...(meta.hint?.trim() ? { hint: meta.hint.trim() } : {}),
     ...sealed,
@@ -260,6 +262,12 @@ export function openVaultBlock(env: VaultBlockEnvelope, privateHex: string): Vau
 
 /** 将解开的国密密码卡还原为标准可读 Markdown 段落，用于编辑器原地明密互转。 */
 export function vaultSecretToMarkdown(secret: VaultSecretPayload): string {
+  const hasCredFields = Boolean(
+    secret.username || secret.password || secret.url || (secret.fields && secret.fields.length > 0),
+  );
+  if (!hasCredFields && secret.notes?.trim()) {
+    return secret.notes.trim();
+  }
   const lines: string[] = [];
   if (secret.title?.trim()) lines.push(`### ${secret.title.trim()}`);
   if (secret.username) lines.push(`- 账号：\`${secret.username}\``);

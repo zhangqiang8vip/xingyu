@@ -14,10 +14,10 @@ const valid = (block) => parseDocument(source(block)).ok;
 const render = (block) => renderToStaticMarkup(createElement(DocumentRenderer, { source: source(block) }));
 
 test("24 components expose nine new patterns through the exact same capability manifest", () => {
-  assert.equal(builtInDefinitions.length, 26);
+  assert.equal(builtInDefinitions.length, 27);
   const capabilities = createCapabilityManifest().components;
   assert.deepEqual(capabilities.slice(15, 24).map((item) => item.type), types);
-  assert.equal(new Set(capabilities.map((item) => item.type)).size, 26);
+  assert.equal(new Set(capabilities.map((item) => item.type)).size, 27);
   for (const type of types) {
     assert.ok(gallerySpecimens[type], "missing gallery specimen for " + type);
     assert.equal(valid(gallerySpecimens[type]), true, "invalid specimen for " + type);

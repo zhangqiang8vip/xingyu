@@ -51,6 +51,39 @@ func TestSM2AndSM4EnvelopeRoundtrip(t *testing.T) {
 	if opened.Title != "私密标题" || opened.ContentMarkdown != "Secret Markdown" {
 		t.Fatalf("unexpected opened payload: %+v", opened)
 	}
+
+	_, sealedJSON, err := SealDocEnvelope(payload, "sm2-test", pub, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenDocEnvelope(sealedJSON, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.ContentMarkdown != "Secret Markdown" {
+		t.Fatalf("SealDocEnvelope roundtrip failed: %+v", reopened)
+	}
+
+	_, vaultJSON, err := SealVaultEnvelope(VaultPayload{Title: "Prod DB", Username: "root", Password: "secret"}, "sm2-test", pub, "ops", "credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := "Before\n" + "```" + "xingyu-vault\n" + vaultJSON + "\n" + "```"
+	unwrapped, cnt := DecryptMarkdownVaults(md, priv)
+	if cnt != 1 || !containsSubstr(unwrapped, "secret") {
+		t.Fatalf("DecryptMarkdownVaults failed (cnt=%d): %s", cnt, unwrapped)
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(s) >= len(sub) && func() bool {
+		for i := 0; i <= len(s)-len(sub); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	}()
 }
 
 func TestBlindTokensAndOrthogonalVector(t *testing.T) {

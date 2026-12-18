@@ -11,11 +11,11 @@ export const gallerySpecimens = Object.freeze({
   }),
   metric: block("metric", {
     label: "通用组件数量",
-    value: "26",
+    value: "27",
     note: "来自当前版本的能力目录",
   }),
   stack: block("stack", { gap: "sm" }, [
-    block("metric", { label: "结构块", value: "26", note: "仅统计独立视觉组件" }),
+    block("metric", { label: "结构块", value: "27", note: "仅统计独立视觉组件" }),
     block("tip", { text: "Watch ACTIVE · 示例", tone: "success", variant: "pill" }),
     block("callout", { title: "组合，而非重复", body: "标题、段落与列表由宿主 Markdown 呈现。", tone: "success" }),
   ]),
@@ -103,7 +103,7 @@ export const gallerySpecimens = Object.freeze({
     tags: ["AI 原生", "文档设计", "TypeScript", "无障碍", "响应式"],
   }),
   panel: block("panel", { title: "内容分组 · 演示", summary: "组合已有组件，无需重做 Markdown。", tone: "soft" }, [
-    block("metric", { label: "可视组件", value: "26", note: "模拟展示数据" }),
+    block("metric", { label: "可视组件", value: "27", note: "模拟展示数据" }),
     block("callout", { title: "原生文本仍使用 Markdown", body: "分组面板只负责特殊视觉层次。", tone: "info" }),
   ]),
   hero: block("hero", { eyebrow: "XINGYU · EXAMPLE", title: "让表达更有层次", summary: "用简明的标题与引言建立阅读重点，复杂文字仍交给 Markdown。", align: "left" }),
@@ -140,7 +140,25 @@ export const gallerySpecimens = Object.freeze({
     beforeLabel: "原组件数量", before: 40,
     afterLabel: "精简后", after: 24,
     differenceLabel: "移除重复组件",
-    note: "历史组件精简示例，当前总数请以能力清单为准",
+    note: "历史组件精简示例；当前能力清单已扩展至 27 个组件",
+  }),
+  vault: block("vault", {
+    title: "国密选区保密卡 · 示例",
+    hint: "未解锁态零泄露；在工作台持对应 SM2 私钥可原地解开与还原明文",
+    alg: "SM2-SM4-CTR-SM3",
+    kid: "sm2-demo-e2eb9de5",
+    mode: "text",
+    envelope: JSON.stringify({
+      v: 1,
+      type: "xingyu-vault",
+      suite: "SM2-SM4-CTR-SM3",
+      title: "国密选区保密卡 · 示例",
+      kid: "sm2-demo-e2eb9de5",
+      iv: "demo-iv-placeholder",
+      tag: "demo-hmac-sm3-tag",
+      ct: "demo-ciphertext-payload",
+      recipients: [{ kid: "sm2-demo-e2eb9de5", fp: "e2eb9de5ac3ffeb1", alg: "SM2", wrap: "demo-sm2-wrapped-cek" }],
+    }),
   }),
 });
 

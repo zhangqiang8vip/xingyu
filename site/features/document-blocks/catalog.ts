@@ -71,7 +71,7 @@ export type DocumentComponentCapability = {
 };
 
 /**
- * The merged 26-component library catalog, derived from the library's own
+ * The merged 27-component library catalog, derived from the library's own
  * capability manifest. Regenerating it here means adding a trusted component
  * to the library automatically makes it discoverable to agents.
  */
@@ -105,7 +105,7 @@ export function xingyuBlockMcpInstructions(): string {
 export function xingyuDocumentMcpInstructions(): string {
   return [
     "同一套写作流程还支持 xingyu-document 协议（围栏语言标记 xingyu-document，JSON 为 {\"version\":1,\"blocks\":[{\"type\":...,\"version\":1,\"props\":{...},\"children\":[...]}]}），",
-    "共 26 个受校验组件，字段中 * 为必填、? 为可选，[x]{1-16} 表示数组及其数量区间：",
+    "共 27 个受校验组件，字段中 * 为必填、? 为可选，[x]{1-16} 表示数组及其数量区间：",
     XINGYU_DOCUMENT_COMPONENT_CATALOG.map(({ type, label, guide }) => `${type}（${label}）：${guide}`).join("；"),
     "只有 stack、grid、panel 三个容器接受 children，其余组件禁止 children 键；单文档最多 128 个区块、嵌套深度 8。",
     "两种格式都只能渲染受信任组件，不能携带脚本、事件处理器、自定义样式或自动网络请求；普通段落、标题、列表、代码块与表格仍用 Markdown，不要用组件重写它们。",

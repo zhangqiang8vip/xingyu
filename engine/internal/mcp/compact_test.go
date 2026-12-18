@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/doc"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/guomi"
 	"github.com/xingyu/engine/internal/space"
 )
 
@@ -94,5 +95,45 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	})
 	if !strings.Contains(md, "# Context: auth") || !strings.Contains(md, "**rule.a**") || !strings.Contains(md, "### Auth (`d1` L1-10)") {
 		t.Fatalf("unexpected markdown pack: %q", md)
+	}
+}
+
+func TestMCPE2EEKeyResolutionPrecedence(t *testing.T) {
+	privEnv, _, err := guomi.SM2GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privCtx, _, err := guomi.SM2GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privParam, pubParam, err := guomi.SM2GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{}
+
+	t.Setenv(EnvE2EEPrivateKey, privEnv)
+	got, src := srv.ResolveMCPPrivateKey(context.Background(), pc, "")
+	if got != privEnv || src != "env" {
+		t.Fatalf("expected env key (%s), got (%s, %s)", privEnv, got, src)
+	}
+
+	ctxWithKey := WithE2EEPrivateKey(context.Background(), privCtx)
+	got, src = srv.ResolveMCPPrivateKey(ctxWithKey, pc, "")
+	if got != privCtx || src != "header_or_flag" {
+		t.Fatalf("expected header_or_flag key, got (%s, %s)", got, src)
+	}
+
+	got, src = srv.ResolveMCPPrivateKey(ctxWithKey, pc, privParam)
+	if got != privParam || src != "param" {
+		t.Fatalf("expected explicit param key override, got (%s, %s)", got, src)
+	}
+
+	kid, pubOut, resPriv, err := srv.ResolveMCPKeyForEncrypt(context.Background(), pc, "", privParam)
+	if err != nil || pubOut != pubParam || resPriv != privParam || !strings.HasPrefix(kid, "sm2-") {
+		t.Fatalf("ResolveMCPKeyForEncrypt failed: kid=%s pub=%s err=%v", kid, pubOut, err)
 	}
 }

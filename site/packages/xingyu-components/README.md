@@ -25,16 +25,16 @@ npm run ci     # typecheck → gallery build → 41 tests
 
 From the repository root, `cd site && npm run test:components` runs the same suite as part of the main CI.
 
-## Markdown first: 26 distinct visual components
+## Markdown first: 27 distinct visual components
 
 Ordinary paragraphs, headings, blockquotes, ordered and unordered/nested lists, task lists, code fences, horizontal rules, links, reference lists and Markdown tables belong to the **host's existing Markdown renderer**. They are deliberately *not* reimplemented as JSON components.
 
-The 26 retained components provide visual expression beyond ordinary Markdown:
+The 27 retained components provide visual expression beyond ordinary Markdown:
 
 | Kind | Components |
 | --- | --- |
 | Layout (3) | `stack`, `grid`, `panel` |
-| Content / emphasis (7) | `callout`, `badge`, `tip`, `hero`, `link_cards`, `glossary`, `tag_list` |
+| Content / emphasis (8) | `callout`, `badge`, `tip`, `hero`, `link_cards`, `glossary`, `tag_list`, `vault` |
 | Data visualization (15) | `metric`, `metric_transition`, `progress`, `timeline`, `bar_chart`, `status_list`, `line_chart`, `pie_chart`, `pros_cons`, `stacked_bar_chart`, `scatter_chart`, `heatmap`, `rating_group`, `agenda`, `kanban_board` |
 | Local interaction (1) | `accordion` |
 

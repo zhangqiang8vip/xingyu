@@ -61,7 +61,7 @@ export function Usage(props: SectionProps) {
 function Diagnostics(props: SectionProps) {
   const { demo, locale: { t, lang } } = props;
   const result = useResource<Diagnostic>(props, "/api/v1/admin/diagnostics", {
-    healthy: true, postgres_version: "18", rls_forced_tables: 38, xcdp_components: 26,
+    healthy: true, postgres_version: "18", rls_forced_tables: 38, xcdp_components: 27,
     mcp_protocol: "2026-07-28", checked_at: "2026-12-16T00:00:00Z",
   });
   const data = result.data;
