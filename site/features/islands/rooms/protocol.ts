@@ -1,4 +1,4 @@
-import type { Lease, LiveAgentStream, LocalSession, Message, Question, Relay, RelayAgentState, Snapshot } from "./api";
+import type { Lease, LiveAgentStream, LocalSession, Question, RelayAgentState, Snapshot } from "./api";
 
 export type DiffFileStat = {
   path: string;
@@ -39,11 +39,20 @@ export type ChoiceOption = {
   recommended: boolean;
 };
 
+export type DecisionQuestionItem = {
+  id: string;
+  prompt: string;
+  multiSelect?: boolean;
+  recommendationNote?: string;
+  options: ChoiceOption[];
+};
+
 export type DecisionSpec = {
   title: string;
   impactFiles: string[];
   recommendationNote?: string;
   options: ChoiceOption[];
+  questions: DecisionQuestionItem[];
   cleanContextMarkdown: string;
 };
 
@@ -250,38 +259,18 @@ function detectShortKey(title: string, idx: number, zh: boolean): string {
   return zh ? `方案 ${letter}` : `Option ${letter}`;
 }
 
-/**
- * 从 Agent 提问的 Markdown（对比表格、分点列表或开放提问）中提取结构化方案选择卡数据，
- * 实现「自动结构化输出 + 弹出式交互选择卡」的产品体验。
- */
-export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec {
-  const zh = lang === "zh";
-  const parsed = parseRelayTelemetry(rawBody);
-  const md = parsed.cleanMarkdown;
-  const lines = md.split(/\r?\n/);
-
-  const title = parsed.headline || (zh ? "待确认技术方案" : "Pending Architecture Choice");
-
-  // Extract explicit recommendation line if present
-  let recommendationNote: string | undefined;
+function extractRecommendationNote(lines: string[]): string | undefined {
   for (const line of lines) {
     const recMatch = line.match(/^(?:[-*]\s*)?\*\*(?:建议|推荐|Recommendation)\*\*\s*[:：]\s*(.+)$/i);
     if (recMatch) {
-      recommendationNote = stripInlineFormatting(recMatch[1]);
-      break;
+      return stripInlineFormatting(recMatch[1]);
     }
   }
+  return undefined;
+}
 
-  // Extract backtick file paths under impact/file bullets
-  const impactFiles: string[] = [];
-  for (const m of md.matchAll(/`((?:[\w.-]+\/)+[\w.*-]+)`/g)) {
-    const p = m[1].trim();
-    if (p && !impactFiles.includes(p)) impactFiles.push(p);
-  }
-
+function extractTableOptions(lines: string[], recommendationNote: string | undefined, zh: boolean, prefix = "opt"): ChoiceOption[] {
   const options: ChoiceOption[] = [];
-
-  // Strategy 1: Parse Markdown comparison table whose columns represent Option A / Option B...
   for (let i = 0; i < lines.length - 1; i++) {
     const headerLine = lines[i].trim();
     const sepLine = lines[i + 1].trim();
@@ -305,7 +294,7 @@ export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec
         const shortKey = detectShortKey(text, idx, zh);
         const recByNote = !!(recommendationNote && recommendationNote.toLowerCase().includes(shortKey.toLowerCase()));
         options.push({
-          id: `opt-${idx}`,
+          id: `${prefix}-${idx}`,
           shortKey,
           title: text,
           summary: colSummaries[idx].slice(0, 3).join(" · "),
@@ -315,30 +304,280 @@ export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec
       break;
     }
   }
+  return options;
+}
 
-  // Strategy 2: Parse bulleted or sub-headed options (- **方案 A**：... or ### 方案 A：...)
-  if (!options.length) {
-    const optRegex = /^(?:[-*]|\d+\.|#{2,4})\s*\*{0,2}((?:方案\s*[A-Z0-9一二三四]|Option\s*[A-Z0-9])[^:：\n]*)\*{0,2}\s*[:：]?\s*(.*)$/i;
-    lines.forEach(line => {
-      const m = line.trim().match(optRegex);
-      if (!m) return;
-      const rawHead = stripInlineFormatting(m[1]);
+function extractSubOptionList(lines: string[], recommendationNote: string | undefined, zh: boolean, prefix: string): ChoiceOption[] {
+  const options: ChoiceOption[] = [];
+  const namedOptRegex = /^(?:[-*]|\d+\.|#{2,4})\s*\*{0,2}((?:方案\s*[A-Z0-9一二三四]|Option\s*[A-Z0-9])[^:：\n]*)\*{0,2}\s*[:：]?\s*(.*)$/i;
+  const letteredOptRegex = /^(?:[-*]\s*)?\(?([A-Z])\)?[.)：:]\s+(.+)$/i;
+  const bulletOptRegex = /^[-*]\s+(.+)$/;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    const nm = trimmed.match(namedOptRegex);
+    if (nm) {
+      const rawHead = stripInlineFormatting(nm[1]);
       const { text, flagged } = stripRecommendTag(rawHead);
       const idx = options.length;
       const shortKey = detectShortKey(text, idx, zh);
-      const summary = stripInlineFormatting(m[2] || "");
+      const summary = stripInlineFormatting(nm[2] || "");
       const recByNote = !!(recommendationNote && recommendationNote.toLowerCase().includes(shortKey.toLowerCase()));
       options.push({
-        id: `opt-${idx}`,
+        id: `${prefix}-${idx}`,
         shortKey,
         title: text,
         summary,
         recommended: flagged || recByNote,
       });
-    });
+      continue;
+    }
+
+    const lm = trimmed.match(letteredOptRegex);
+    const bm = lm ? null : trimmed.match(bulletOptRegex);
+    if (lm || (bm && (/^\s{2,}[-*]\s+/.test(rawLine) || /^[-*]\s+/.test(trimmed)))) {
+      const content = lm ? lm[2].trim() : bm![1].trim();
+      if (!content || /^\*\*(?:建议|推荐|Recommendation)\*\*/i.test(content)) continue;
+      const splitIdx = content.search(/\s+[—–-]{1,2}\s+|[:：]\s*/);
+      let rawTitle = content;
+      let summary = "";
+      if (splitIdx > 0) {
+        const sepMatch = content.slice(splitIdx).match(/^(?:\s+[—–-]{1,2}\s+|[:：]\s*)/);
+        if (sepMatch) {
+          rawTitle = content.slice(0, splitIdx);
+          summary = content.slice(splitIdx + sepMatch[0].length);
+        }
+      }
+      const { text, flagged } = stripRecommendTag(stripInlineFormatting(rawTitle));
+      if (!text) continue;
+      const idx = options.length;
+      options.push({
+        id: `${prefix}-${idx}`,
+        shortKey: lm?.[1] ? lm[1].toUpperCase() : String.fromCharCode(65 + idx),
+        title: text,
+        summary: stripInlineFormatting(summary),
+        recommended: flagged,
+      });
+    }
+  }
+  return options;
+}
+
+function normalizeParsedOption(raw: unknown, qIdx: number, oIdx: number, zh: boolean): ChoiceOption | null {
+  if (typeof raw === "string") {
+    const { text, flagged } = stripRecommendTag(stripInlineFormatting(raw));
+    if (!text) return null;
+    return {
+      id: `q${qIdx}-opt-${oIdx}`,
+      shortKey: detectShortKey(text, oIdx, zh),
+      title: text,
+      summary: "",
+      recommended: flagged,
+    };
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const rawLabel = String(obj.title ?? obj.label ?? obj.name ?? "").trim();
+  const { text, flagged } = stripRecommendTag(stripInlineFormatting(rawLabel));
+  if (!text) return null;
+  const summary = stripInlineFormatting(String(obj.summary ?? obj.description ?? "").trim());
+  return {
+    id: `q${qIdx}-opt-${oIdx}`,
+    shortKey: detectShortKey(text, oIdx, zh),
+    title: text,
+    summary,
+    recommended: Boolean(obj.recommended) || flagged,
+  };
+}
+
+function extractStructuredJsonQuestions(md: string, zh: boolean): DecisionQuestionItem[] | null {
+  for (const m of md.matchAll(/```(?:json|questions)?\s*\r?\n([\s\S]*?)```/gi)) {
+    const rawJson = (m[1] || "").trim();
+    if (!rawJson.startsWith("{") && !rawJson.startsWith("[")) continue;
+    try {
+      const parsed = JSON.parse(rawJson) as unknown;
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).questions)
+          ? ((parsed as Record<string, unknown>).questions as unknown[])
+          : null;
+      if (!arr || arr.length === 0) continue;
+
+      const items: DecisionQuestionItem[] = [];
+      for (let qi = 0; qi < arr.length; qi++) {
+        const entry = arr[qi];
+        if (!entry || typeof entry !== "object") continue;
+        const qObj = entry as Record<string, unknown>;
+        const prompt = stripInlineFormatting(String(qObj.question ?? qObj.prompt ?? qObj.title ?? ""));
+        const rawOpts = Array.isArray(qObj.options) ? qObj.options : [];
+        if (!prompt || rawOpts.length === 0) continue;
+        const options = rawOpts
+          .map((o, oi) => normalizeParsedOption(o, qi, oi, zh))
+          .filter((x): x is ChoiceOption => Boolean(x));
+        if (!options.length) continue;
+        if (!options.some(o => o.recommended)) options[0].recommended = true;
+        items.push({
+          id: `q-${qi}`,
+          prompt,
+          multiSelect: Boolean(
+            qObj.multiSelect ?? qObj.multi_select ?? /多选|multi[- ]?select|select all/i.test(prompt),
+          ),
+          options,
+        });
+      }
+      if (items.length > 0) return items;
+    } catch {
+      // ignore malformed JSON fences
+    }
+  }
+  return null;
+}
+
+function isOptionLikeHeading(text: string): boolean {
+  return /^(?:方案\s*[A-Z0-9一二三四]|Option\s*[A-Z0-9]|策略|Approach|Choice)\b/i.test(text.trim());
+}
+
+function extractMarkdownMultiQuestions(lines: string[], zh: boolean): DecisionQuestionItem[] | null {
+  const explicitHeaderRe = /^(?:#{2,4}\s*|\*{2})(?:问题|Question|Q)\s*([0-9一二三四五六七八九十]+)\s*[:：.)）]?\s*(.+?)\*{0,2}$/i;
+  const numberedLineRe = /^(\d+)[.)、]\s+(.+)$/;
+
+  type Section = { prompt: string; startLine: number; bodyLines: string[] };
+  const explicitStarts: Array<{ lineIdx: number; prompt: string }> = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const em = trimmed.match(explicitHeaderRe);
+    if (em) {
+      const prompt = stripInlineFormatting(em[2]);
+      if (prompt) explicitStarts.push({ lineIdx: i, prompt });
+    }
   }
 
-  // Strategy 3: Fallback actionable confirmation options for open-ended questions
+  let sections: Section[] = [];
+  if (explicitStarts.length >= 2) {
+    sections = explicitStarts.map((s, idx) => ({
+      prompt: s.prompt,
+      startLine: s.lineIdx,
+      bodyLines: lines.slice(s.lineIdx + 1, idx + 1 < explicitStarts.length ? explicitStarts[idx + 1].lineIdx : lines.length),
+    }));
+  } else {
+    const numberedStarts: Array<{ lineIdx: number; prompt: string }> = [];
+    inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      if (/^\s+/.test(raw)) continue;
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("```")) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const nm = trimmed.match(numberedLineRe);
+      if (nm && !isOptionLikeHeading(nm[2])) {
+        const prompt = stripInlineFormatting(nm[2]);
+        if (prompt) numberedStarts.push({ lineIdx: i, prompt });
+      }
+    }
+    if (numberedStarts.length >= 2) {
+      const candidateSections: Section[] = numberedStarts.map((s, idx) => ({
+        prompt: s.prompt,
+        startLine: s.lineIdx,
+        bodyLines: lines.slice(s.lineIdx + 1, idx + 1 < numberedStarts.length ? numberedStarts[idx + 1].lineIdx : lines.length),
+      }));
+      const looksLikeMultiQ =
+        candidateSections.every(sec => /[?？]\s*$/.test(sec.prompt)) ||
+        candidateSections.filter(sec => sec.bodyLines.some(l => /^\s*(?:[-*]|#{2,4}\s*|\|)/.test(l))).length >= 2;
+      if (looksLikeMultiQ) {
+        sections = candidateSections;
+      }
+    }
+  }
+
+  if (sections.length < 2) return null;
+
+  return sections.map((sec, qi) => {
+    const recNote = extractRecommendationNote(sec.bodyLines);
+    let options = extractTableOptions(sec.bodyLines, recNote, zh, `q${qi}-opt`);
+    if (!options.length) {
+      options = extractSubOptionList(sec.bodyLines, recNote, zh, `q${qi}-opt`);
+    }
+    if (!options.length) {
+      options = [
+        {
+          id: `q${qi}-opt-0`,
+          shortKey: zh ? "方案 A" : "Option A",
+          title: zh ? "是 / 按推荐方案执行" : "Yes / Follow proposed approach",
+          summary: recNote || (zh ? "确认并按该建议路径推进" : "Confirm and proceed as proposed"),
+          recommended: true,
+        },
+        {
+          id: `q${qi}-opt-1`,
+          shortKey: zh ? "方案 B" : "Option B",
+          title: zh ? "否 / 暂不调整" : "No / Skip for now",
+          summary: zh ? "保留现状或延后处理" : "Keep current behavior or defer",
+          recommended: false,
+        },
+      ];
+    }
+    if (!options.some(o => o.recommended) && options.length > 0) {
+      options[0].recommended = true;
+    }
+    return {
+      id: `q-${qi}`,
+      prompt: sec.prompt,
+      multiSelect: /多选|multi[- ]?select|select all/i.test(sec.prompt),
+      recommendationNote: recNote,
+      options,
+    };
+  });
+}
+
+/**
+ * 从 Agent 提问的 Markdown（支持多问题 JSON/分段提问、对比表格、分点列表或开放提问）中提取结构化方案选择卡数据，
+ * 实现「自动结构化输出 + 逐题向导式选择卡」的产品体验。
+ */
+export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec {
+  const zh = lang === "zh";
+  const parsed = parseRelayTelemetry(rawBody);
+  const md = parsed.cleanMarkdown;
+  const lines = md.split(/\r?\n/);
+
+  const title = parsed.headline || (zh ? "待确认技术方案" : "Pending Architecture Choice");
+  const recommendationNote = extractRecommendationNote(lines);
+
+  // Extract backtick file paths under impact/file bullets
+  const impactFiles: string[] = [];
+  for (const m of md.matchAll(/`((?:[\w.-]+\/)+[\w.*-]+)`/g)) {
+    const p = m[1].trim();
+    if (p && !impactFiles.includes(p)) impactFiles.push(p);
+  }
+
+  // 1. Structured JSON or explicit Multi-Question Markdown sections
+  const jsonQuestions = extractStructuredJsonQuestions(md, zh);
+  const multiQuestions = jsonQuestions ?? extractMarkdownMultiQuestions(lines, zh);
+  if (multiQuestions && multiQuestions.length >= 1) {
+    return {
+      title,
+      impactFiles: impactFiles.slice(0, 5),
+      recommendationNote,
+      options: multiQuestions[0].options,
+      questions: multiQuestions,
+      cleanContextMarkdown: md,
+    };
+  }
+
+  // 2. Single-question Markdown comparison table -> bulleted options -> fallback presets
+  let options = extractTableOptions(lines, recommendationNote, zh, "opt");
+  if (!options.length) {
+    options = extractSubOptionList(lines, recommendationNote, zh, "opt");
+  }
   if (!options.length) {
     options.push(
       {
@@ -363,11 +602,20 @@ export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec
     options[0].recommended = true;
   }
 
+  const singleQuestion: DecisionQuestionItem = {
+    id: "q-0",
+    prompt: title,
+    multiSelect: /多选|multi[- ]?select|select all/i.test(title),
+    recommendationNote,
+    options,
+  };
+
   return {
     title,
     impactFiles: impactFiles.slice(0, 5),
     recommendationNote,
     options,
+    questions: [singleQuestion],
     cleanContextMarkdown: md,
   };
 }
@@ -459,7 +707,10 @@ export function buildAgentFleet(
     const latestParsed = latestAuthored ? parseRelayTelemetry(latestAuthored.body) : undefined;
     const latestAnyParsed = latestMsg ? parseRelayTelemetry(latestMsg.body) : undefined;
 
-    // Determine real-time operational state (strictly decoupled from historical message outcomes)
+    // Determine real-time operational state (strictly decoupled from historical message outcomes & stale test dispatches)
+    const nowMs = Date.now();
+    const hasRuntimeTelemetry = devices.some(d => d.runtime !== undefined);
+    const mountedRooms = new Set(devices.flatMap(d => d.rooms.map(r => r.toLowerCase())));
     const anyBusy = devices.some(d => d.runtime?.busy === true);
     const allDegraded = isOnline && !devices.some(d => (d.runtime?.health ?? "ready") === "ready");
     const degradedDevice = devices.find(d => d.runtime?.health === "degraded");
@@ -469,17 +720,39 @@ export function buildAgentFleet(
       liveStream ? 1 : 0,
     );
 
-    const latestAuthoredTs = latestAuthored ? Date.parse(latestAuthored.at) : NaN;
     const activeAssignment = relatedMsgs.find(m => {
       if (m.to_agent?.toLowerCase() !== agent) return false;
-      if (m.kind === "dispatch") {
-        return m.status === "open" || m.status === "claimed" || m.status === "queued";
+      const msgRoom = m.room.toLowerCase();
+      if (mountedRooms.size > 0 && !mountedRooms.has(msgRoom)) return false;
+
+      const msgTs = Date.parse(m.at);
+      if (Number.isNaN(msgTs)) return false;
+      const ageMs = nowMs - msgTs;
+      if (ageMs < -30_000) return false;
+
+      if (hasRuntimeTelemetry && !anyBusy) {
+        // Relay heartbeats live busy state directly; only allow a brief 90s startup grace for brand-new open/queued dispatches.
+        if (ageMs > 90_000) return false;
+        const isPendingStatus =
+          (m.kind === "dispatch" && (m.status === "open" || m.status === "queued")) ||
+          (m.kind === "handoff" && m.status === "open");
+        if (!isPendingStatus) return false;
+      } else {
+        if (ageMs > 10 * 60_000) return false;
+        const isPendingStatus =
+          (m.kind === "dispatch" && (m.status === "open" || m.status === "claimed" || m.status === "queued")) ||
+          (m.kind === "handoff" && m.status === "open");
+        if (!isPendingStatus) return false;
       }
-      if (m.kind === "handoff" && m.status === "open") {
-        const handoffTs = Date.parse(m.at);
-        return Number.isNaN(latestAuthoredTs) || Number.isNaN(handoffTs) || handoffTs >= latestAuthoredTs;
-      }
-      return false;
+
+      const msgSess = (m.session || "default").toLowerCase();
+      const alreadyReplied = authoredMsgs.some(a => {
+        if (a.room.toLowerCase() !== msgRoom) return false;
+        if ((a.session || "default").toLowerCase() !== msgSess) return false;
+        const replyTs = Date.parse(a.at);
+        return !Number.isNaN(replyTs) && replyTs >= msgTs;
+      });
+      return !alreadyReplied;
     });
     const hasActiveDispatch = Boolean(activeAssignment);
 
