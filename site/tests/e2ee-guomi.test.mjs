@@ -7,8 +7,8 @@ import { deriveSearchSeedHex, buildBlindSearchTokens, transformOrthogonalVector 
 import {
   sealVaultBlock, openVaultBlock, parseVaultBlock, vaultSecretToMarkdown,
   sealInlineVaultToken, parseInlineVaultToken,
-  sealVaultBlockWithPassphrase, openVaultBlockWithPassphrase,
-  sealInlineVaultTokenWithPassphrase, isPassphraseVault,
+  sealVaultBlockWithPin, sealInlineVaultTokenWithPin,
+  isPinLockedPayload, unlockPinLockedPayload,
   sealE2eeDocument, openE2eeDocument, parseE2eeDocument,
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
@@ -185,15 +185,39 @@ test("Legacy secret scanner identifies DSN, tokens, passwords and converts into 
   assert.equal(openVaultBlock(reopenedRotated, kpNew.privateHex).notes, "RootSecret!99");
   assert.throws(() => openVaultBlock(reopenedRotated, kp.privateHex));
 
-  // Per-secret independent passphrase (isolated from SM2 master key)
-  const customPassInline = sealInlineVaultTokenWithPassphrase("IndependentSecret#88", "MyUniquePin!2026", "独立密文");
-  const parsedCustom = parseInlineVaultToken(customPassInline.markdown);
-  assert.ok(parsedCustom && isPassphraseVault(parsedCustom));
-  assert.throws(() => openVaultBlock(parsedCustom, kpNew.privateHex));
-  assert.throws(() => openVaultBlockWithPassphrase(parsedCustom, "WrongPin"));
-  assert.equal(openVaultBlockWithPassphrase(parsedCustom, "MyUniquePin!2026").notes, "IndependentSecret#88");
+  // Double-layer SM2 + inner per-secret PIN:
+  // SM2 outer layer is MANDATORY; wrong/missing SM2 key fails even with the right PIN.
+  // Rotating SM2 master key re-wraps outer layer WITHOUT needing the PIN!
+  const pinInline = sealInlineVaultTokenWithPin("DoubleLock#88", [{
+    kid: "new-inline",
+    publicKey: kpNew.publicHex,
+    fingerprint: sm2Fingerprint(kpNew.publicHex),
+  }], "MyUniquePin!2026", "双层密文");
+  const parsedPin = parseInlineVaultToken(pinInline.markdown);
+  assert.ok(parsedPin && parsedPin.requiresPin === true && parsedPin.recipients.length === 1);
+  // Old/wrong SM2 key MUST fail
+  assert.throws(() => openVaultBlock(parsedPin, kp.privateHex));
+  // Right SM2 key opens outer shell, still locked with inner pinLock
+  const outerShell = openVaultBlock(parsedPin, kpNew.privateHex);
+  assert.equal(isPinLockedPayload(outerShell), true);
+  assert.equal(outerShell.notes, undefined);
+  assert.throws(() => unlockPinLockedPayload(outerShell, "WrongPin"));
+  assert.equal(unlockPinLockedPayload(outerShell, "MyUniquePin!2026").notes, "DoubleLock#88");
 
-  const customBlock = sealVaultBlockWithPassphrase({ title: "孤立凭据", password: "BlockPin#99" }, "PerCardPass#1", { mode: "credentials" });
-  assert.equal(isPassphraseVault(customBlock), true);
-  assert.equal(openVaultBlockWithPassphrase(customBlock, "PerCardPass#1").password, "BlockPin#99");
+  // Rotate outer SM2 key WITHOUT knowing the PIN -> old SM2 locked out, new SM2 + PIN opens cleanly
+  const kpThird = sm2GenerateKeyPair();
+  const rotatedPin = rotateEmbeddedVaultBlocks(`秘密：${pinInline.markdown}`, kpNew.privateHex, [{
+    kid: "third",
+    publicKey: kpThird.publicHex,
+    fingerprint: sm2Fingerprint(kpThird.publicHex),
+  }]);
+  assert.equal(rotatedPin.rotatedCount, 1);
+  const parsedRotPin = parseInlineVaultToken(rotatedPin.markdown.match(/`xyv1:[A-Za-z0-9_-]+`/)?.[0] || "");
+  assert.ok(parsedRotPin && parsedRotPin.requiresPin === true);
+  assert.throws(() => openVaultBlock(parsedRotPin, kpNew.privateHex));
+  const reopenedOuter = openVaultBlock(parsedRotPin, kpThird.privateHex);
+  assert.equal(unlockPinLockedPayload(reopenedOuter, "MyUniquePin!2026").notes, "DoubleLock#88");
+
+  // Standalone passphrase-only envelope (recipients: []) MUST be rejected
+  assert.equal(parseVaultBlock(JSON.stringify({ ...parsedPin, recipients: [] })), null);
 });

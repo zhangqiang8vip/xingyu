@@ -27,6 +27,15 @@ export type VaultField = {
   secret?: boolean;
 };
 
+export type VaultPinLock = {
+  alg: "PBKDF2-HMAC-SM3";
+  salt: string;
+  iterations: number;
+  iv: string;
+  tag: string;
+  ct: string;
+};
+
 export type VaultSecretPayload = {
   title: string;
   username?: string;
@@ -34,13 +43,8 @@ export type VaultSecretPayload = {
   url?: string;
   notes?: string;
   fields?: VaultField[];
+  pinLock?: VaultPinLock;
   updatedAt?: string;
-};
-
-export type VaultKdfMeta = {
-  alg: "PBKDF2-HMAC-SM3";
-  salt: string;
-  iterations: number;
 };
 
 export type VaultBlockEnvelope = {
@@ -48,6 +52,7 @@ export type VaultBlockEnvelope = {
   type: "xingyu-vault";
   suite: typeof E2EE_SUITE;
   mode?: "text" | "credentials";
+  requiresPin?: boolean;
   title: string;
   hint?: string;
   kid: string;
@@ -55,7 +60,6 @@ export type VaultBlockEnvelope = {
   tag: string;
   ct: string;
   recipients: E2eeRecipient[];
-  kdf?: VaultKdfMeta;
 };
 
 export type DocumentSecretPayload = {
@@ -220,7 +224,7 @@ function openWithPrivateKey(
 export function sealVaultBlock(
   secret: VaultSecretPayload,
   recipients: readonly RecipientPublicKey[],
-  meta: { publicTitle?: string; hint?: string; mode?: "text" | "credentials" } = {},
+  meta: { publicTitle?: string; hint?: string; mode?: "text" | "credentials"; requiresPin?: boolean } = {},
 ): VaultBlockEnvelope {
   const cleanTitle = (meta.publicTitle ?? secret.title ?? "加密凭据").trim() || "加密凭据";
   const payload: VaultSecretPayload = {
@@ -234,68 +238,97 @@ export function sealVaultBlock(
     type: "xingyu-vault",
     suite: E2EE_SUITE,
     ...(meta.mode ? { mode: meta.mode } : {}),
+    ...(meta.requiresPin || payload.pinLock ? { requiresPin: true } : {}),
     title: cleanTitle,
     ...(meta.hint?.trim() ? { hint: meta.hint.trim() } : {}),
     ...sealed,
   };
 }
 
-export function isPassphraseVault(env: VaultBlockEnvelope): boolean {
-  return Boolean(env.kdf && env.kdf.alg === "PBKDF2-HMAC-SM3" && env.kdf.salt && env.kdf.iterations > 0);
+export function isPinLockedPayload(payload: VaultSecretPayload | null | undefined): boolean {
+  return Boolean(
+    payload?.pinLock &&
+    payload.pinLock.alg === "PBKDF2-HMAC-SM3" &&
+    payload.pinLock.salt &&
+    payload.pinLock.iterations > 0 &&
+    payload.pinLock.iv &&
+    payload.pinLock.tag &&
+    payload.pinLock.ct,
+  );
 }
 
-export function sealVaultBlockWithPassphrase(
+/**
+ * Double-layer seal:
+ * 1) Inner layer: PBKDF2-HMAC-SM3 + SM4-CTR-HMAC-SM3 using this item's independent passphrase.
+ * 2) Outer layer: MANDATORY SM2 + SM4-CTR-HMAC-SM3 envelope for authorized recipients.
+ * Without the SM2 private key, knowing the per-secret passphrase alone CANNOT decrypt this item.
+ */
+export function sealVaultBlockWithPin(
   secret: VaultSecretPayload,
-  passphrase: string,
+  recipients: readonly RecipientPublicKey[],
+  pinPassphrase: string,
   meta: { publicTitle?: string; hint?: string; mode?: "text" | "credentials"; iterations?: number } = {},
 ): VaultBlockEnvelope {
-  if (!passphrase) {
+  if (!pinPassphrase) {
     throw new Error("请输入这条密文的独立口令");
   }
   const cleanTitle = (meta.publicTitle ?? secret.title ?? "加密凭据").trim() || "加密凭据";
-  const payload: VaultSecretPayload = {
-    ...secret,
+  const innerPlain: VaultSecretPayload = {
     title: secret.title.trim() || cleanTitle,
+    ...(secret.username ? { username: secret.username } : {}),
+    ...(secret.password ? { password: secret.password } : {}),
+    ...(secret.url ? { url: secret.url } : {}),
+    ...(secret.notes ? { notes: secret.notes } : {}),
+    ...(secret.fields && secret.fields.length > 0 ? { fields: secret.fields } : {}),
     updatedAt: new Date().toISOString(),
   };
   const salt = randomBytes(16);
   const iterations = meta.iterations ?? LOCAL_PBKDF2_ITERS;
-  const kid = `pwd-${bytesToHex(sm3(salt)).slice(0, 8)}`;
-  const dek = pbkdf2Sm3(passphrase, salt, iterations, 16);
-  const sealed = sm4EncryptAuthenticated(dek, utf8ToBytes(JSON.stringify(payload)), {
-    aad: envelopeAad("xingyu-vault/v1", kid),
+  const innerKey = pbkdf2Sm3(pinPassphrase, salt, iterations, 16);
+  const innerSealed = sm4EncryptAuthenticated(innerKey, utf8ToBytes(JSON.stringify(innerPlain)), {
+    aad: envelopeAad("xingyu-vault-pin/v1", cleanTitle),
   });
-  return {
-    v: 1,
-    type: "xingyu-vault",
-    suite: E2EE_SUITE,
-    ...(meta.mode ? { mode: meta.mode } : {}),
+  const outerPayload: VaultSecretPayload = {
     title: cleanTitle,
-    ...(meta.hint?.trim() ? { hint: meta.hint.trim() } : {}),
-    kid,
-    iv: bytesToHex(sealed.iv),
-    tag: bytesToHex(sealed.tag),
-    ct: bytesToBase64(sealed.ciphertext),
-    recipients: [],
-    kdf: {
+    pinLock: {
       alg: "PBKDF2-HMAC-SM3",
       salt: bytesToHex(salt),
       iterations,
+      iv: bytesToHex(innerSealed.iv),
+      tag: bytesToHex(innerSealed.tag),
+      ct: bytesToBase64(innerSealed.ciphertext),
     },
   };
+  return sealVaultBlock(outerPayload, recipients, { ...meta, publicTitle: cleanTitle, requiresPin: true });
+}
+
+export function unlockPinLockedPayload(outer: VaultSecretPayload, pinPassphrase: string): VaultSecretPayload {
+  if (!outer.pinLock) return outer;
+  if (!pinPassphrase) {
+    throw new Error("请输入该密文的独立口令");
+  }
+  const lock = outer.pinLock;
+  const innerKey = pbkdf2Sm3(pinPassphrase, hexToBytes(lock.salt), lock.iterations, 16);
+  try {
+    const plain = sm4DecryptAuthenticated(
+      innerKey,
+      {
+        iv: hexToBytes(lock.iv),
+        ciphertext: base64ToBytes(lock.ct),
+        tag: hexToBytes(lock.tag),
+      },
+      { aad: envelopeAad("xingyu-vault-pin/v1", outer.title) },
+    );
+    return JSON.parse(bytesToUtf8(plain)) as VaultSecretPayload;
+  } catch {
+    throw new Error("独立口令错误或密文已损坏");
+  }
 }
 
 export function parseVaultBlock(source: string): VaultBlockEnvelope | null {
   try {
     const parsed = JSON.parse(source.trim()) as Partial<VaultBlockEnvelope>;
-    const hasRecipients = Array.isArray(parsed.recipients) && parsed.recipients.length > 0;
-    const hasKdf = Boolean(
-      parsed.kdf &&
-      parsed.kdf.alg === "PBKDF2-HMAC-SM3" &&
-      typeof parsed.kdf.salt === "string" &&
-      typeof parsed.kdf.iterations === "number" &&
-      parsed.kdf.iterations > 0,
-    );
+    // Strictly require SM2 recipients; standalone passphrase-only envelopes are rejected.
     if (
       parsed?.v !== 1 ||
       parsed.type !== "xingyu-vault" ||
@@ -304,11 +337,11 @@ export function parseVaultBlock(source: string): VaultBlockEnvelope | null {
       typeof parsed.iv !== "string" ||
       typeof parsed.tag !== "string" ||
       typeof parsed.ct !== "string" ||
-      (!hasRecipients && !hasKdf)
+      !Array.isArray(parsed.recipients) ||
+      parsed.recipients.length === 0
     ) {
       return null;
     }
-    if (!Array.isArray(parsed.recipients)) parsed.recipients = [];
     return parsed as VaultBlockEnvelope;
   } catch {
     return null;
@@ -359,15 +392,17 @@ export function sealInlineVaultToken(
   return { envelope, token, markdown: `\`${token}\`` };
 }
 
-export function sealInlineVaultTokenWithPassphrase(
+export function sealInlineVaultTokenWithPin(
   plainText: string,
-  passphrase: string,
+  recipients: readonly RecipientPublicKey[],
+  pinPassphrase: string,
   title?: string,
 ): { envelope: VaultBlockEnvelope; token: string; markdown: string } {
   const cleanTitle = (title || "私密字段").trim();
-  const envelope = sealVaultBlockWithPassphrase(
+  const envelope = sealVaultBlockWithPin(
     { title: cleanTitle, notes: plainText },
-    passphrase,
+    recipients,
+    pinPassphrase,
     { publicTitle: cleanTitle, mode: "text" },
   );
   const token = encodeInlineVaultToken(envelope);
@@ -379,35 +414,8 @@ export function markdownContainsVault(markdown: string): boolean {
 }
 
 export function openVaultBlock(env: VaultBlockEnvelope, privateHex: string): VaultSecretPayload {
-  if (isPassphraseVault(env)) {
-    throw new Error("此条目已设定独立口令，请直接输入该密文的专属密码解开");
-  }
   const plain = openWithPrivateKey("xingyu-vault/v1", env.kid, env.iv, env.tag, env.ct, env.recipients, privateHex);
   return JSON.parse(bytesToUtf8(plain)) as VaultSecretPayload;
-}
-
-export function openVaultBlockWithPassphrase(env: VaultBlockEnvelope, passphrase: string): VaultSecretPayload {
-  if (!isPassphraseVault(env) || !env.kdf) {
-    throw new Error("该密文未使用独立口令模式");
-  }
-  if (!passphrase) {
-    throw new Error("请输入这条密文的独立口令");
-  }
-  const dek = pbkdf2Sm3(passphrase, hexToBytes(env.kdf.salt), env.kdf.iterations, 16);
-  try {
-    const plain = sm4DecryptAuthenticated(
-      dek,
-      {
-        iv: hexToBytes(env.iv),
-        ciphertext: base64ToBytes(env.ct),
-        tag: hexToBytes(env.tag),
-      },
-      { aad: envelopeAad("xingyu-vault/v1", env.kid) },
-    );
-    return JSON.parse(bytesToUtf8(plain)) as VaultSecretPayload;
-  } catch {
-    throw new Error("独立口令错误或密文已损坏");
-  }
 }
 
 /** 将解开的国密密码卡还原为标准可读 Markdown 段落，用于编辑器原地明密互转。 */
@@ -536,7 +544,12 @@ export function rotateEmbeddedVaultBlocks(
     if (!env) return full;
     try {
       const secret = openVaultBlock(env, oldPrivateHex);
-      const resealed = sealVaultBlock(secret, newRecipients, { publicTitle: env.title, hint: env.hint, mode: env.mode });
+      const resealed = sealVaultBlock(secret, newRecipients, {
+        publicTitle: env.title,
+        hint: env.hint,
+        mode: env.mode,
+        requiresPin: Boolean(env.requiresPin || secret.pinLock),
+      });
       changed = true;
       rotatedCount += 1;
       return "```xingyu-vault\n" + JSON.stringify(resealed, null, 2) + "\n```";
@@ -549,7 +562,12 @@ export function rotateEmbeddedVaultBlocks(
     if (!env) return full;
     try {
       const secret = openVaultBlock(env, oldPrivateHex);
-      const resealed = sealVaultBlock(secret, newRecipients, { publicTitle: env.title, hint: env.hint, mode: env.mode });
+      const resealed = sealVaultBlock(secret, newRecipients, {
+        publicTitle: env.title,
+        hint: env.hint,
+        mode: env.mode,
+        requiresPin: Boolean(env.requiresPin || secret.pinLock),
+      });
       changed = true;
       rotatedCount += 1;
       return wrapInlineVaultMarkdown(resealed);
