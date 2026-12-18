@@ -1232,8 +1232,8 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             title={t("点击前往「设置 → 安全密钥 (E2EE)」生成、查看或复制 64 位 SM2 私钥", "Open Settings -> E2EE Keys to view/copy SM2 private key")}
           >
             {keySession
-              ? `🔑 SM2: ${keySession.fingerprint.slice(0, 8)}`
-              : `🔒 ${t("管理 SM2 私钥", "SM2 Key Setup")}`}
+              ? `🔑 SM2: ${keySession.fingerprint.slice(0, 8)} · ${t("管理/更换密钥", "Rotate")}`
+              : `🔒 ${t("管理 / 更换 SM2 私钥", "SM2 Key Setup")}`}
           </a>
           {keySession && (
             <button

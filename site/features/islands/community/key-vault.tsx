@@ -10,6 +10,7 @@ import {
   fetchServerE2EEKeys,
   importPrivateKeyBackup,
   registerServerE2EEKey,
+  revokeServerE2EEKey,
   rotateAllKeysAndDocuments,
   unlockLocalOrCloudKey,
   type MCPUnlockStatus,
@@ -72,6 +73,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [rotLabel, setRotLabel] = useState("");
   const [rotSyncCloud, setRotSyncCloud] = useState(true);
   const [rotPurgeHistory, setRotPurgeHistory] = useState(true);
+  const [rotRevokeOld, setRotRevokeOld] = useState(true);
   const [mcpTtl, setMcpTtl] = useState<15 | 30 | 60>(15);
   const [showPrivateHex, setShowPrivateHex] = useState(false);
 
@@ -80,7 +82,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
     setLocalRing(ring);
     if (!demo) {
       const [keys, mcp] = await Promise.all([
-        fetchServerE2EEKeys("tenant").catch(() => []),
+        fetchServerE2EEKeys("self").catch(() => []),
         fetchMCPUnlockStatus().catch(() => ({ unlocked: false })),
       ]);
       setServerKeys(keys);
@@ -96,7 +98,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       .then(ring => { if (active) setLocalRing(ring); });
     if (!demo) {
       void Promise.all([
-        fetchServerE2EEKeys("tenant").catch(() => []),
+        fetchServerE2EEKeys("self").catch(() => []),
         fetchMCPUnlockStatus().catch(() => ({ unlocked: false })),
       ]).then(([keys, mcp]) => {
         if (!active) return;
@@ -188,12 +190,29 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
     writeExtraRecipients(merged);
   }
 
+  function handleRevokeServerKey(kid: string) {
+    if (!window.confirm(t(
+      `确定将密钥 ${kid} 标记为「已吊销 (revoked)」？\n吊销后新加密与 MCP 将不再使用它；如果老文档仍用它加密，请先解锁并用下方「一键轮换并重加密」迁移后再吊销。`,
+      `Revoke key ${kid}? New docs and MCP will stop using it. Rotate first if you still need to re-encrypt old docs.`,
+    ))) {
+      return;
+    }
+    action.run(async () => {
+      if (!demo) await revokeServerE2EEKey(kid);
+      if (session?.kid === kid) {
+        await clearLocalKeyAndLock();
+      }
+      await refreshState();
+    }, t(`密钥 ${kid} 已吊销作废。`, `Key ${kid} revoked.`));
+  }
+
   function handleRotate(e: FormEvent) {
     e.preventDefault();
     if (!session || rotPass.trim().length < 6) return;
     action.run(async () => {
       if (demo) {
         await createAndSaveKeyPair(rotPass, rotLabel.trim() || session.label, rotSyncCloud, true);
+        setMcpStatus({ unlocked: false });
         setRotPass("");
         await refreshState();
         return;
@@ -203,6 +222,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
         label: rotLabel.trim() || session.label,
         syncBackup: rotSyncCloud,
         purgePlaintextHistory: rotPurgeHistory,
+        revokeOldKey: rotRevokeOld,
         extraRecipients,
       });
       setRotPass("");
@@ -215,7 +235,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
           ),
         );
       }
-    }, t("主密钥轮换完成，全部密文文章与密码块已原子重加密。", "Master key rotated and all E2EE docs re-encrypted."));
+    }, t("主密钥更换完成：全部私密内容已用新公钥重加密，旧密钥已作废并已清空云端 MCP 缓存。", "Key rotated and all E2EE docs re-encrypted."));
   }
 
   function handleEnableMcp() {
@@ -247,7 +267,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
         <div>
           <h2 className="st-title">{t("国密零知识密钥环 (SM2 + SM4-CTR-SM3)", "Guomi Zero-Knowledge KeyRing")}</h2>
           <p className="st-muted" style={{ marginTop: 4 }}>
-            {t("私钥仅在本机浏览器生成与解锁；即使有人完整拖走数据库，私密文章、密码块与向量分片仍为密文。", "Private keys are generated and unlocked client-side. Server DB stores ciphertext, blind HMAC-SM3 tokens, and orthogonal blinded vectors only.")}
+            {t("系统没有内置默认密钥——公私钥完全在您本机浏览器随机生成。若发现私钥泄露，可使用下方「主密钥更换与泄露应急轮换」重加密全部文稿并吊销旧密钥。", "No default key exists; your SM2 pair is randomly generated client-side. Rotate & revoke immediately below if leaked.")}
           </p>
         </div>
         <span className="cm-badge">
@@ -432,37 +452,53 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
         {serverKeys.map(k => (
           <div key={k.id} className="cm-list-item">
             <div>
-              <strong>{k.label}</strong> · <span className="cm-badge">{k.status}</span>
+              <strong>{k.label}</strong> · <span className="cm-badge">{k.status === "active" ? t("使用中 (active)", "active") : k.status === "revoked" ? t("已吊销 (revoked)", "revoked") : t("已轮换 (rotated)", "rotated")}</span>
               <p className="st-muted"><code>{k.kid}</code> · fp <code>{k.fingerprint}</code></p>
             </div>
-            <Copy value={k.public_key} t={t} />
+            <div className="cm-row">
+              <Copy value={k.public_key} t={t} />
+              {k.status === "active" && (
+                <button
+                  type="button"
+                  className="cm-action"
+                  disabled={action.busy}
+                  onClick={() => handleRevokeServerKey(k.kid)}
+                >
+                  {t("吊销（作废）", "Revoke")}
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </div>}
     </section>
 
     <section className="st-panel st-stack">
-      <h2 className="st-title">{t("主密钥轮换与原子重加密", "Master Key Rotation & Re-encryption")}</h2>
+      <h2 className="st-title">{t("密钥更换与泄露应急轮换", "Key Replacement & Compromise Rotation")}</h2>
       <p className="st-muted">
-        {t("生成新一对 SM2 密钥后，浏览器将在本地逐一解开您名下全部私密文章与嵌入的密码组件，并用新公钥重新封装，同时刷新盲化向量分片。旧密钥立即标记为 rotated。", "Generates a fresh SM2 keypair, re-seals all E2EE docs & embedded vaults in browser memory, refreshes blinded vectors, and marks the old key rotated.")}
+        {t("发现私钥泄露或需要定期换密时：先确保当前私钥已解锁，生成新一对 SM2 密钥后，浏览器会在本地解开全部私密文章与行内/卡片密文并用新公钥重加密，同时刷新盲化向量分片，旧私钥立刻失效，无法再解最新密文。", "Unlock current key first, then generate a fresh SM2 keypair to re-seal all docs & inline secrets, refresh search vectors, and invalidate the leaked key.")}
       </p>
       <form className="cm-form" onSubmit={handleRotate}>
         <Label title={t("新密钥名称", "New key label")}>
-          <input className="st-field" value={rotLabel} onChange={e => setRotLabel(e.target.value)} placeholder={t("例如：2026-Q4 主密钥", "2026-Q4 Primary")} />
+          <input className="st-field" value={rotLabel} onChange={e => setRotLabel(e.target.value)} placeholder={t("例如：2026-Q4 更换主密钥", "2026-Q4 Primary")} />
         </Label>
         <Label title={t("新保护口令（至少 6 位）", "New passphrase")}>
           <input className="st-field" type="password" minLength={6} required value={rotPass} onChange={e => setRotPass(e.target.value)} />
         </Label>
         <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+          <input type="checkbox" checked={rotRevokeOld} onChange={e => setRotRevokeOld(e.target.checked)} />
+          {t("按私钥泄露处理：立即将旧密钥标记为「已吊销 (revoked)」并清空云端 MCP 内存私钥（推荐）", "Mark old key as revoked and wipe Cloud MCP RAM lease")}
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
           <input type="checkbox" checked={rotPurgeHistory} onChange={e => setRotPurgeHistory(e.target.checked)} />
-          {t("同时清空所有旧版历史版本快照与遗留明文分片（推荐，防拖库溯源）", "Purge old document_versions history during rotation")}
+          {t("同时清空所有旧版历史版本快照与遗留明文分片（防旧密钥解开历史快照，推荐）", "Purge old document_versions history during rotation")}
         </label>
         <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
           <input type="checkbox" checked={rotSyncCloud} onChange={e => setRotSyncCloud(e.target.checked)} />
           {t("同步新的口令加密密钥备份到服务器", "Sync new wrapped backup")}
         </label>
         <button type="submit" className="st-btn st-primary" disabled={action.busy || !session || rotPass.trim().length < 6}>
-          {session ? t("一键轮换并重加密全部私密内容", "Rotate Key & Re-encrypt All") : t("请先解锁当前私钥后再轮换", "Unlock current key first")}
+          {session ? t("一键更换密钥并重加密全部私密内容", "Rotate Key & Re-encrypt All") : t("请先在本页顶部解锁当前私钥后再更换", "Unlock current key above first")}
         </button>
       </form>
     </section>

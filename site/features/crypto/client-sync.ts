@@ -68,6 +68,13 @@ export async function registerServerE2EEKey(input: {
   return res.key;
 }
 
+export async function revokeServerE2EEKey(kid: string): Promise<void> {
+  await request(`/api/v1/e2ee/keys/${encodeURIComponent(kid)}/status`, {
+    method: "POST",
+    body: JSON.stringify({ status: "revoked" }),
+  });
+}
+
 export async function fetchMCPUnlockStatus(): Promise<MCPUnlockStatus> {
   return request<MCPUnlockStatus>("/api/v1/e2ee/mcp-unlock");
 }
@@ -395,6 +402,7 @@ export async function rotateAllKeysAndDocuments(options: {
   label: string;
   syncBackup: boolean;
   purgePlaintextHistory: boolean;
+  revokeOldKey?: boolean;
   extraRecipients?: RecipientPublicKey[];
 }): Promise<{
   newWrapped: WrappedLocalKeyRing;
@@ -493,12 +501,15 @@ export async function rotateAllKeysAndDocuments(options: {
       }),
     });
     rotatedDocs = batchRes.updated_documents ?? batchEntries.length;
-  } else {
+  }
+  const targetOldStatus = options.revokeOldKey ? "revoked" : "rotated";
+  if (batchEntries.length === 0 || options.revokeOldKey) {
     await request(`/api/v1/e2ee/keys/${encodeURIComponent(current.kid)}/status`, {
       method: "POST",
-      body: JSON.stringify({ status: "rotated" }),
+      body: JSON.stringify({ status: targetOldStatus }),
     });
   }
+  await disableMCPUnlock().catch(() => null);
 
   for (const item of reindexQueue) {
     await syncBlindedSearchIndex(item.docId, item.payload, newUnlocked, recipients).catch(() => 0);
