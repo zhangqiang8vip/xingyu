@@ -637,15 +637,11 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     if (isSingleLine) {
       snippet = sealInlineVaultToken(picked, recipients, t("私密字段", "Secret")).markdown;
     } else {
-      const firstLine = picked.split(/\r?\n/).find(l => l.trim())?.trim() ?? "";
-      const stripped = firstLine.replace(/^#+\s*/, "").replace(/[`*_~>]/g, "").trim();
-      const autoTitle = stripped
-        ? (stripped.length > 18 ? stripped.slice(0, 18) + "…" : stripped)
-        : t("私密选区", "Sealed Text");
+      const genericTitle = t("私密选区", "Sealed Text");
       const envelope = sealVaultBlock(
-        { title: autoTitle, notes: picked },
+        { title: genericTitle, notes: picked },
         recipients,
-        { publicTitle: autoTitle, hint: t(`${picked.length} 字符选区密文`, `${picked.length} chars encrypted`), mode: "text" },
+        { publicTitle: genericTitle, mode: "text" },
       );
       snippet = "```xingyu-vault\n" + JSON.stringify(envelope, null, 2) + "\n```";
     }

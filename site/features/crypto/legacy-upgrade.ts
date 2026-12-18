@@ -199,7 +199,6 @@ export function replaceFindingsWithVaultBlocks(
       recipients,
       {
         publicTitle: f.suggestedPayload.title,
-        hint: `原第 ${f.lineStart}${f.lineEnd > f.lineStart ? `–${f.lineEnd}` : ""} 行敏感内容已加密`,
         mode: f.kind,
       },
     );
