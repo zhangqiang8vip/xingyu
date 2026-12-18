@@ -10,6 +10,7 @@ import {
   wrapPrivateKeyWithPassphrase, unwrapPrivateKeyWithPassphrase,
   rotateEmbeddedVaultBlocks,
 } from "../features/crypto/vault.ts";
+import { scanLegacySensitiveSegments, replaceFindingsWithVaultBlocks } from "../features/crypto/legacy-upgrade.ts";
 
 test("SM3 GM/T 0004-2012 standard test vector", () => {
   assert.equal(sm3Hex("abc"), "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0");
@@ -132,4 +133,33 @@ test("Vault block, full document E2EE, passphrase keyring, and key rotation lock
   assert.match(plainMd, /P@ssw0rd#2026/);
   assert.match(plainMd, /TOTP：`123456`/);
   assert.match(plainMd, /仅限内网环境使用/);
+});
+
+test("Legacy secret scanner identifies DSN, tokens, passwords and converts into sealed vault blocks", () => {
+  const kp = sm2GenerateKeyPair();
+  const fp = sm2Fingerprint(kp.publicHex);
+  const rec = [{ kid: "sm2-leg", publicKey: kp.publicHex, fingerprint: fp }];
+
+  const sample = [
+    "# 生产环境备忘录",
+    "数据库连接：postgres://admin:SuperDbPass99@10.0.0.5:5432/prod",
+    "OpenAI_Key = sk-proj-abcdef1234567890abcdef12",
+    "管理员密码：MyAdminPass#2026",
+    "普通说明段落不会误伤。",
+  ].join("\n");
+
+  const findings = scanLegacySensitiveSegments(sample);
+  assert.equal(findings.length, 3);
+  const { markdown, sealedCount } = replaceFindingsWithVaultBlocks(
+    sample,
+    findings,
+    findings.map(f => f.id),
+    rec,
+  );
+  assert.equal(sealedCount, 3);
+  assert.ok(!markdown.includes("SuperDbPass99"));
+  assert.ok(!markdown.includes("sk-proj-abcdef1234567890abcdef12"));
+  assert.ok(!markdown.includes("MyAdminPass#2026"));
+  assert.ok(markdown.includes("普通说明段落不会误伤。"));
+  assert.equal(scanLegacySensitiveSegments(markdown).length, 0);
 });

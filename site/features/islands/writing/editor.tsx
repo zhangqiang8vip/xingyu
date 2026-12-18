@@ -26,6 +26,7 @@ import type { Draft, Space } from "./demo";
 import { PublishDialog } from "./publish";
 import { HistoryDialog, ReviewDialog } from "./review";
 import { KeyUnlockBox, loadKnownRecipients, VaultSealDialog, CipherPreviewPanel, ModeSwitchDialog, type CipherSnapshot } from "./vault-dialog";
+import { LegacyEncryptDialog } from "./legacy-encrypt-dialog";
 import type { VditorSurfaceHandle } from "./vditor-surface";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -283,6 +284,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [tagList, setTagList] = useState<string[]>(() => initialState.baseline.tags);
   const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [scanLegacyOpen, setScanLegacyOpen] = useState(false);
   const [selectionToSeal, setSelectionToSeal] = useState<string | null>(null);
   const [cipherPreview, setCipherPreview] = useState<CipherSnapshot | null>(null);
   const [modeSwitchTarget, setModeSwitchTarget] = useState<"private" | "public" | null>(null);
@@ -712,13 +714,14 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   }
 
   function handlePurgeHistory() {
-    if (!saved?.e2ee_enabled) return;
-    if (!window.confirm(t("确定清空此私密文档的所有旧版本历史记录与遗留明文分片吗？此操作不可撤销。", "Purge all historical document_versions and plaintext chunks for this doc?"))) {
+    const canPurge = Boolean(saved && (saved.e2ee_enabled || saved.content_markdown?.includes("```xingyu-vault")));
+    if (!canPurge || !saved) return;
+    if (!window.confirm(t("确定清空此文档的所有旧版本历史记录与遗留明文分片吗？此操作不可撤销。", "Purge all historical document_versions for this doc?"))) {
       return;
     }
     void task.run(async () => {
       const removed = await api.purgePlaintext(saved.id);
-      setNotice(t(`已销毁 ${removed} 条历史版本及遗留明文分片`, `Purged ${removed} historical snapshots`));
+      setNotice(t(`已销毁 ${removed} 条历史版本快照`, `Purged ${removed} historical snapshots`));
     });
   }
 
@@ -749,6 +752,10 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     setPaletteState(null);
     if (block.id === "vault") {
       setVaultModalOpen(true);
+      return;
+    }
+    if (block.id === "scan-secrets") {
+      setScanLegacyOpen(true);
       return;
     }
     insertRawSnippet(block.snippet);
@@ -878,7 +885,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             🔐 {t("私密 · 仅私钥", "Private · E2EE")}
           </button>
         </div>
-        {saved?.e2ee_enabled && sealedUnlocked && (
+        {(saved?.e2ee_enabled || saved?.content_markdown?.includes("```xingyu-vault")) && sealedUnlocked && (
           <button
             type="button"
             className="st-btn"
@@ -1178,6 +1185,19 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     </div>
     )}
 
+    {scanLegacyOpen && (
+      <LegacyEncryptDialog
+        api={api}
+        editorMarkdown={text}
+        onApplyEditorMarkdown={(nextMd, sealedCount) => {
+          setScanLegacyOpen(false);
+          setText(nextMd);
+          surfaceRef.current?.setMarkdown(nextMd);
+          setNotice(t(`🔐 已将 ${sealedCount} 处敏感片段升级为国密密码卡（保存后生效，建议一并清理历史明文）`, `🔐 Upgraded ${sealedCount} secret lines into Vault cards`));
+        }}
+        onClose={() => setScanLegacyOpen(false)}
+      />
+    )}
     {vaultModalOpen && (
       <VaultSealDialog
         demo={demo}

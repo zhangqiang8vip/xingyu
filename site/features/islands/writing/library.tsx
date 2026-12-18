@@ -14,6 +14,7 @@ import { useRegisterAskContext } from "../global-ask/context-bus";
 import { Modal, Pending, formatTime, useRead, useTask } from "./common";
 import type { Writer } from "./api";
 import type { Space, Summary } from "./demo";
+import { LegacyEncryptDialog } from "./legacy-encrypt-dialog";
 
 type DocItem = Summary & { tags?: string[] };
 
@@ -157,6 +158,7 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
   const [layout, setLayout] = useState<"list" | "compact" | "grid">("list");
   const [showAllSubspaces, setShowAllSubspaces] = useState(false);
   const [trash, setTrash] = useState<DocItem>();
+  const [legacyOpen, setLegacyOpen] = useState(false);
   const docScrollRef = useRef<HTMLDivElement>(null);
   const task = useTask(t);
 
@@ -258,6 +260,9 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
         </div>
       </div>
       <div className="wr-actions">
+        <button type="button" className="st-btn" onClick={() => setLegacyOpen(true)} title={t("批量将空间内老文档整文加密，或扫描其中的密码/Token转为加密组件", "Batch encrypt legacy docs or scan secrets into Vault cards")}>
+          🔐 {t("存量加密", "Encrypt legacy")}
+        </button>
         <button type="button" className="st-btn" onClick={onCreateChild}>
           <Icon name="folder" size={15} />{t("新建子空间", "New subfolder")}
         </button>
@@ -551,6 +556,14 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
       </div>
     </section>
 
+    {legacyOpen && (
+      <LegacyEncryptDialog
+        api={api}
+        docs={state.data}
+        onCompletedDocs={() => state.retry()}
+        onClose={() => setLegacyOpen(false)}
+      />
+    )}
     {trash && <Modal t={t} title={t("移到回收站？", "Move to trash?")} close={() => setTrash(undefined)} busy={task.busy}>
       <div className="st-stack"><strong>{trash.title}</strong>
         <p>{t("已发布的版本仍然公开。如需下线，请另行撤回。", "Published copies stay visible until you retract them separately.")}</p>

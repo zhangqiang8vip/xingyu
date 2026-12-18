@@ -201,6 +201,17 @@ export const EDITOR_BLOCKS: readonly EditorBlockItem[] = [
     snippet: "",
   },
   {
+    id: "scan-secrets",
+    aliases: ["scan", "legacy", "secret", "migrate", "扫描", "老数据", "加固", "脱敏"],
+    glyph: "🔎",
+    category: "xingyu",
+    zhTitle: "扫描敏感词转加密组件",
+    enTitle: "Scan Legacy Secrets",
+    zhDesc: "一键检测老文章中的密码、Token、连接串并转为加密组件",
+    enDesc: "Detect plaintext passwords/tokens/URIs and convert to Vault cards",
+    snippet: "",
+  },
+  {
     id: "timeline",
     aliases: ["timeline", "history", "chronology", "时间线", "历程"],
     glyph: "◷",

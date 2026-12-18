@@ -25,6 +25,7 @@ import {
   type UnlockedKeyIdentity,
   type WrappedLocalKeyRing,
 } from "@/features/crypto/vault";
+import { studioUrl } from "../studio-kit";
 import { Copy } from "../tools/shared";
 import { Label, Line, useAction, type SectionProps } from "./shared";
 
@@ -441,6 +442,20 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
           {session ? t("一键轮换并重加密全部私密内容", "Rotate Key & Re-encrypt All") : t("请先解锁当前私钥后再轮换", "Unlock current key first")}
         </button>
       </form>
+    </section>
+
+    <section className="st-panel st-stack">
+      <div className="cm-between">
+        <div>
+          <h2 className="st-title">{t("老数据存量加密与组件加固", "Legacy Data Encryption & Secret Scan")}</h2>
+          <p className="st-muted" style={{ marginTop: 4 }}>
+            {t("在知识库空间页点击「🔐 存量加密」，可多选历史普通文章批量转为全篇 SM2+SM4 私密文档，或自动扫描其中明文密码、Token 与数据库连接串并原地转换为交互式国密密码组件（支持同步销毁旧历史明文版本）。", "Open Library and click Encrypt Legacy to batch-seal full articles or scan credentials into interactive Vault cards.")}
+          </p>
+        </div>
+        <a className="st-btn st-primary" href={studioUrl("library", demo)} data-route-transition="none">
+          {t("前往知识库迁移老数据", "Open Library Migration")}
+        </a>
+      </div>
     </section>
 
     {action.feedback}
