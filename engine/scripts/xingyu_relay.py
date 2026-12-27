@@ -1972,7 +1972,7 @@ def maybe_run_auto_flywheel(
     daily_fn: Any = None,
     weekly_fn: Any = None,
 ) -> list[dict[str, Any]]:
-    """Automatically roll up raw -> daily (every 6h / day change) and daily -> weekly (new ISO week)."""
+    """Roll up today's raw notes and archive the previous completed ISO week."""
     if not cfg.get("auto_knowledge", True) or not url or not pat:
         return []
     project_spaces = cfg.get("project_spaces") or {}
@@ -1984,7 +1984,7 @@ def maybe_run_auto_flywheel(
     cur_ts = float(now if now is not None else time.time())
     cur_day = day if day is not None else _dt.date.today()
     cur_day_str = cur_day.isoformat()
-    cur_week = xy_kb.iso_week_label(cur_day)
+    closed_week = xy_kb.iso_week_label(cur_day - _dt.timedelta(days=7))
     sf = state_file or FLYWHEEL_STATE_FILE
     d_fn = daily_fn or xy_kb.consolidate_daily_from_raw
     w_fn = weekly_fn or xy_kb.sync_weekly_summary
@@ -2018,14 +2018,36 @@ def maybe_run_auto_flywheel(
                     results.append({"room": room, "kind": "daily", "ok": bool(res.get("ok"))})
                 except Exception as exc:
                     results.append({"room": room, "kind": "daily", "ok": False, "error": str(exc)})
-            if str(rs.get("last_weekly_week") or "") != cur_week:
+            # A legacy last_weekly_week may represent an incomplete Monday rollup.
+            # Use a new completion marker so the first run after upgrade repairs it.
+            last_attempt_week = rs.get("last_weekly_attempt_week")
+            last_attempt_ts = float(rs.get("last_weekly_attempt_ts") or 0.0)
+            if (
+                rs.get("last_closed_weekly_week") != closed_week
+                and (
+                    last_attempt_week != closed_week
+                    or cur_ts < last_attempt_ts
+                    or cur_ts - last_attempt_ts >= FLYWHEEL_INTERVAL_SEC
+                )
+            ):
+                # Persist attempts separately from success: empty weeks and failures
+                # may be checked again every 6h, without hammering the MCP endpoint.
+                rs["last_weekly_attempt_week"] = closed_week
+                rs["last_weekly_attempt_ts"] = cur_ts
+                dirty = True
                 try:
-                    wres = w_fn(url, pat, room=room, log_space_id=log_id, week_label=cur_week)
-                    rs["last_weekly_week"] = cur_week
-                    dirty = True
-                    results.append({"room": room, "kind": "weekly", "ok": bool(wres.get("ok"))})
+                    wres = w_fn(url, pat, room=room, log_space_id=log_id, week_label=closed_week)
+                    archived = bool(wres.get("ok") and not wres.get("skipped") and wres.get("doc_id"))
+                    if archived:
+                        rs["last_closed_weekly_week"] = closed_week
+                    results.append({
+                        "room": room, "kind": "weekly", "week": closed_week,
+                        "ok": bool(wres.get("ok")) if wres.get("skipped") else archived,
+                        "skipped": bool(wres.get("skipped")),
+                        **({"error": wres["error"]} if wres.get("error") else {}),
+                    })
                 except Exception as exc:
-                    results.append({"room": room, "kind": "weekly", "ok": False, "error": str(exc)})
+                    results.append({"room": room, "kind": "weekly", "week": closed_week, "ok": False, "error": str(exc)})
         if dirty:
             try:
                 sf.parent.mkdir(parents=True, exist_ok=True)

@@ -280,6 +280,101 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertIn("`engine/migrations/0007.sql`", created_monthly[0]["content_markdown"])
         self.assertIn("`raw:raw-2026-11-28-agy`", created_monthly[0]["content_markdown"])
 
+    def test_weekly_scans_all_pages_and_refreshes_existing_cross_year_archive(self) -> None:
+        first = {
+            "documents": [{"id": f"raw-{i}", "slug": f"raw-2027-01-04-agent-{i}"} for i in range(49)]
+            + [{"id": "mon", "slug": "daily-2026-12-28"}],
+            "has_more": True, "next_cursor": "next",
+        }
+        second = {
+            "documents": [
+                {"id": "fri", "slug": "daily-2027-01-01"},
+                {"id": "archive", "slug": "weekly-2026-W53"},
+                {"id": "new", "slug": "daily-2027-01-04"},
+                {"id": "mon", "slug": "daily-2026-12-28"},  # overlapping page
+            ],
+            "has_more": False, "next_cursor": "",
+        }
+        calls = []
+
+        def fake(url, pat, tool, args):
+            calls.append((tool, dict(args)))
+            if tool == "document_list":
+                self.assertEqual(args["space_id"], "tier2")
+                return second if args.get("cursor") == "next" else first
+            if tool == "document_get":
+                if args["document_id"] == "archive":
+                    return {"head_version": 3}
+                self.assertIn(args["document_id"], {"mon", "fri"})
+                return {"content_markdown": f"## {xy_kb.SECTION_ADR}\n- decision {args['document_id']}\n"}
+            if tool == "document_update":
+                self.assertEqual(args["document_id"], "archive")
+                self.assertEqual(args["base_version"], 3)
+                self.assertIn("decision mon", args["content_markdown"])
+                self.assertIn("decision fri", args["content_markdown"])
+                return {"status": "updated", "head_version": 4}
+            self.fail(f"unexpected tool {tool}")
+
+        res = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                         week_label="2026-W53", call_fn=fake)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["doc_id"], "archive")
+        self.assertEqual(res["days_covered"], ["2026-12-28", "2027-01-01"])
+        self.assertEqual([tool for tool, _ in calls],
+                         ["document_list", "document_list", "document_get", "document_get", "document_get", "document_update"])
+
+    def test_weekly_refuses_partial_directory_or_failed_later_page(self) -> None:
+        doc = {"id": "mon", "slug": "daily-2026-12-28"}
+        first = {"documents": [doc], "has_more": True, "next_cursor": "cursor"}
+        for pages in (
+            [first, {"ok": False}],
+            [first, first],  # repeated cursor
+            [{"documents": [doc], "has_more": True}],  # missing cursor
+            [{"documents": [doc] * 50}],  # legacy truncated directory
+        ):
+            with self.subTest(pages=pages):
+                call = mock.Mock(side_effect=pages)
+                res = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                                 week_label="2026-W53", call_fn=call)
+                self.assertFalse(res["ok"])
+                self.assertTrue(all(c.args[2] == "document_list" for c in call.call_args_list))
+        # Network/error responses must not result in a partial write either.
+        call = mock.Mock(side_effect=[first, RuntimeError("network error")])
+        with self.assertRaisesRegex(RuntimeError, "network error"):
+            xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                       week_label="2026-W53", call_fn=call)
+        self.assertEqual(call.call_count, 2)
+
+    def test_weekly_refuses_failed_source_read_or_uncommitted_write(self) -> None:
+        doc = {"id": "mon", "slug": "daily-2026-12-28"}
+        archive = {"id": "archive", "slug": "weekly-2026-W53"}
+        daily = {"content_markdown": f"## {xy_kb.SECTION_ADR}\n- decision\n"}
+        for invalid in ({"ok": False}, {}, {"content_markdown": "partial", "truncated": True}):
+            call = mock.Mock(side_effect=[{"documents": [doc]}, invalid])
+            with self.assertRaisesRegex(RuntimeError, "could not read full daily log"):
+                xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                           week_label="2026-W53", call_fn=call)
+            self.assertEqual(call.call_count, 2)
+        for status in ("proposal_created", "conflict"):
+            call = mock.Mock(side_effect=[{"documents": [doc, archive]}, daily,
+                                         {"head_version": 2}, {"status": status, "head_version": 2}])
+            res = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                             week_label="2026-W53", call_fn=call)
+            self.assertFalse(res["ok"])
+            self.assertIn(status, res["error"])
+        call = mock.Mock(side_effect=[{"documents": [doc]}, daily, {}])
+        res = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                         week_label="2026-W53", call_fn=call)
+        self.assertFalse(res["ok"])
+
+    def test_weekly_empty_directory_is_skipped_not_written(self) -> None:
+        call = mock.Mock(return_value={"documents": [], "has_more": False})
+        res = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="tier2",
+                                         week_label="2026-W53", call_fn=call)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["skipped"])
+        self.assertEqual(call.call_count, 1)
+
     def test_brief_prevents_cross_project_leak_without_space_id(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)

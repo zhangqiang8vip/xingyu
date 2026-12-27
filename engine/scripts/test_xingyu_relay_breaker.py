@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -189,20 +190,79 @@ class TestRelayCircuitBreaker(unittest.TestCase):
                 return {"ok": True}
             def fake_weekly(url, pat, **kw):
                 calls.append(("weekly", kw["room"], kw["week_label"]))
-                return {"ok": True}
+                return {"ok": True, "doc_id": "weekly-doc"}
             cfg = {"auto_knowledge": True, "project_spaces": {"xingyu": {"project_space_id": "p1", "log_space_id": "l1"}}}
             day1 = _dt.date(2026, 12, 25)
             # First run triggers daily + weekly
             r1 = relay.maybe_run_auto_flywheel("http://x", "pat", cfg, now=1000.0, day=day1, state_file=sf, daily_fn=fake_daily, weekly_fn=fake_weekly)
             self.assertEqual(len(r1), 2)
             self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1], ("weekly", "xingyu", "2026-W51"))
             # Within 6h on same day -> skipped (idempotent)
             r2 = relay.maybe_run_auto_flywheel("http://x", "pat", cfg, now=2000.0, day=day1, state_file=sf, daily_fn=fake_daily, weekly_fn=fake_weekly)
             self.assertEqual(r2, [])
-            # After 6h on same day -> refreshes daily only (weekly already synced for this ISO week)
+            # After 6h on same day -> refreshes daily only (previous ISO week already archived)
             r3 = relay.maybe_run_auto_flywheel("http://x", "pat", cfg, now=1000.0 + 7 * 3600, day=day1, state_file=sf, daily_fn=fake_daily, weekly_fn=fake_weekly)
             self.assertEqual(len(r3), 1)
             self.assertEqual(r3[0]["kind"], "daily")
+
+    def test_previous_closed_week_across_new_year_ignores_legacy_marker(self):
+        import datetime as _dt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sf = Path(tmp) / "flywheel.json"
+            # The old scheduler may already have written a partial W52 archive.
+            sf.write_text(json.dumps({"rooms": {"xingyu": {"last_weekly_week": "2026-W52"}}}))
+            daily = mock.Mock(return_value={"ok": True})
+            weekly = mock.Mock(return_value={"ok": True, "doc_id": "weekly"})
+            cfg = {"project_spaces": {"xingyu": {"project_space_id": "p1", "log_space_id": "l1"}}}
+
+            def run(day, now):
+                return relay.maybe_run_auto_flywheel("http://x", "pat", cfg, day=day, now=now,
+                                                     state_file=sf, daily_fn=daily, weekly_fn=weekly)
+
+            run(_dt.date(2026, 12, 28), 1000)
+            run(_dt.date(2027, 1, 3), 1000 + 6 * 86400)
+            run(_dt.date(2027, 1, 4), 1000 + 7 * 86400)
+            run(_dt.date(2027, 1, 5), 1000 + 8 * 86400)
+            self.assertEqual([c.kwargs["week_label"] for c in weekly.call_args_list],
+                             ["2026-W52", "2026-W53"])
+            self.assertEqual(json.loads(sf.read_text())["rooms"]["xingyu"]["last_closed_weekly_week"], "2026-W53")
+
+    def test_weekly_skip_failure_and_unconfirmed_write_retry_without_marking_done(self):
+        import datetime as _dt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sf = Path(tmp) / "flywheel.json"
+            cfg = {"project_spaces": {"xingyu": {"project_space_id": "p1", "log_space_id": "l1"}}}
+            daily = mock.Mock(return_value={"ok": True})
+            weekly = mock.Mock(side_effect=[
+                {"ok": True, "skipped": True},
+                {"ok": False, "error": "write failed"},
+                RuntimeError("network failure"),
+                {"ok": True},  # no confirmed document
+                {"ok": True, "doc_id": "weekly"},
+            ])
+            interval = relay.FLYWHEEL_INTERVAL_SEC
+            day = _dt.date(2027, 1, 4)
+
+            def run(now):
+                return relay.maybe_run_auto_flywheel("http://x", "pat", cfg, day=day, now=now,
+                                                     state_file=sf, daily_fn=daily, weekly_fn=weekly)
+
+            for i in range(4):
+                now = 1000 + i * interval
+                result = [r for r in run(now) if r["kind"] == "weekly"][0]
+                self.assertEqual(result["week"], "2026-W53")
+                self.assertEqual(result["ok"], i == 0)
+                self.assertNotIn("last_closed_weekly_week", json.loads(sf.read_text())["rooms"]["xingyu"])
+                # A failure or empty week cannot create a retry storm.
+                self.assertEqual(run(now + 1), [])
+            result = [r for r in run(1000 + 4 * interval) if r["kind"] == "weekly"][0]
+            self.assertTrue(result["ok"])
+            self.assertEqual(json.loads(sf.read_text())["rooms"]["xingyu"]["last_closed_weekly_week"], "2026-W53")
+            run(1000 + 5 * interval)
+            self.assertEqual(weekly.call_count, 5)
 
 
 if __name__ == "__main__":

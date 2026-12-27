@@ -887,11 +887,18 @@ def _collect_daily_docs(
     log_space_id: str,
     daily_matches: list[tuple[str, str]],
     call_fn=mcp_call,
+    *,
+    require_full: bool = False,
 ) -> dict[str, list[str]]:
     merged: dict[str, list[str]] = {SECTION_ADR: [], SECTION_MILESTONES: [], SECTION_RULES: []}
     seen: set[str] = set()
     for day_str, did in daily_matches:
         d_full = call_fn(url, pat, "document_get", {"document_id": did, "mode": "full"}) or {}
+        if require_full and (
+            d_full.get("ok") is False or d_full.get("truncated")
+            or not isinstance(d_full.get("content_markdown", d_full.get("content")), str)
+        ):
+            raise RuntimeError(f"could not read full daily log {day_str}")
         body = str(d_full.get("content_markdown") or d_full.get("content") or "")
         for sec, items in _extract_section_entries(body).items():
             for it in items:
@@ -924,31 +931,58 @@ def sync_weekly_summary(
     target_week = week_label.strip() or iso_week_label(_dt.date.today())
     weekly_slug = f"weekly-{target_week}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
-    docs = dl.get("documents") or []
-
-    daily_matches: list[tuple[str, str]] = []
+    # The directory is sorted by updated_at, not by the date embedded in a
+    # slug. Even older pages can contain a target daily log or its weekly doc.
+    daily_by_date: dict[str, str] = {}
     existing_weekly_id = ""
-    for d in docs:
-        slug = str(d.get("slug") or "").strip()
-        if slug == weekly_slug:
-            existing_weekly_id = str(d.get("id") or "")
-            continue
-        m = _DAILY_SLUG_RE.match(slug)
-        if not m:
-            continue
-        try:
-            d_obj = _dt.date.fromisoformat(m.group(1))
-        except ValueError:
-            continue
-        if iso_week_label(d_obj) == target_week:
-            daily_matches.append((m.group(1), str(d.get("id") or "")))
+    cursor = ""
+    seen_cursors: set[str] = set()
+    while True:
+        args: dict[str, Any] = {"space_id": log_space_id, "limit": 50}
+        if cursor:
+            args["cursor"] = cursor
+        dl = call_fn(url, pat, "document_list", args)
+        if not isinstance(dl, dict) or dl.get("ok") is False or not isinstance(dl.get("documents"), list):
+            return {"ok": False, "week": target_week, "error": "could not list weekly source documents"}
+        docs = dl["documents"]
+        for d in docs:
+            slug = str(d.get("slug") or "").strip()
+            if slug == weekly_slug:
+                did = str(d.get("id") or "")
+                if not did or (existing_weekly_id and existing_weekly_id != did):
+                    return {"ok": False, "week": target_week, "error": "ambiguous weekly document ID"}
+                existing_weekly_id = did
+                continue
+            m = _DAILY_SLUG_RE.match(slug)
+            if not m:
+                continue
+            try:
+                d_obj = _dt.date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+            if iso_week_label(d_obj) == target_week:
+                day_str = m.group(1)
+                did = str(d.get("id") or "")
+                if not did or (day_str in daily_by_date and daily_by_date[day_str] != did):
+                    return {"ok": False, "week": target_week, "error": f"ambiguous daily document ID for {day_str}"}
+                daily_by_date[day_str] = did
 
-    daily_matches.sort(key=lambda x: x[0])
+        # A full page from a legacy server without pagination metadata cannot
+        # prove completeness. Never overwrite the archive from that partial list.
+        if "has_more" not in dl and len(docs) >= args["limit"]:
+            return {"ok": False, "week": target_week, "error": "document_list pagination metadata missing"}
+        if not dl.get("has_more"):
+            break
+        cursor = dl.get("next_cursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+            return {"ok": False, "week": target_week, "error": "invalid or repeated document_list cursor"}
+        seen_cursors.add(cursor)
+
+    daily_matches = sorted(daily_by_date.items())
     if not daily_matches:
         return {"ok": True, "skipped": True, "week": target_week, "reason": "no daily logs found for this week"}
 
-    merged = _collect_daily_docs(url, pat, log_space_id, daily_matches, call_fn=call_fn)
+    merged = _collect_daily_docs(url, pat, log_space_id, daily_matches, call_fn=call_fn, require_full=True)
     days_list = ", ".join(d for d, _ in daily_matches)
     fm = build_frontmatter(project=room, tier="weekly", week=target_week, month=daily_matches[-1][0][:7], vectorize=True)
     lines: list[str] = [
@@ -975,7 +1009,9 @@ def sync_weekly_summary(
 
     if existing_weekly_id:
         cur = call_fn(url, pat, "document_get", {"document_id": existing_weekly_id, "mode": "full"})
-        base_ver = int(cur.get("head_version") or 1)
+        if not isinstance(cur, dict) or cur.get("ok") is False or not cur.get("head_version"):
+            return {"ok": False, "week": target_week, "error": "could not read existing weekly document version"}
+        base_ver = int(cur["head_version"])
         upd = call_fn(url, pat, "document_update", {
             "document_id": existing_weekly_id,
             "base_version": base_ver,
@@ -983,6 +1019,9 @@ def sync_weekly_summary(
             "content_markdown": weekly_md,
             "change_summary": f"刷新周度总结提炼 {target_week}（汇总 {len(daily_matches)} 天日志）",
         })
+        # MCP update may return a proposal or conflict without changing the head.
+        if upd.get("ok") is False or upd.get("status") != "updated" or not upd.get("head_version"):
+            return {"ok": False, "week": target_week, "error": f"weekly update not committed: {upd.get('status') or 'unknown'}"}
         return {
             "ok": True,
             "skipped": False,
@@ -1002,12 +1041,15 @@ def sync_weekly_summary(
         "idempotency_key": f"xy-weekly:{slugify_room(room)}:{target_week}",
         "content_markdown": weekly_md,
     })
+    doc_id = str(created.get("document_id") or created.get("id") or "")
+    if created.get("ok") is False or not doc_id:
+        return {"ok": False, "week": target_week, "error": "weekly document creation not confirmed"}
     return {
         "ok": True,
         "skipped": False,
         "tier": 2,
         "week": target_week,
-        "doc_id": str(created.get("document_id") or created.get("id") or ""),
+        "doc_id": doc_id,
         "days_covered": [d for d, _ in daily_matches],
         "counts": {k: len(v) for k, v in merged.items()},
     }
