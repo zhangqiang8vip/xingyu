@@ -17,7 +17,7 @@
 
 ### 方案 A：原会话保上下文唤醒（MCP App 工作台页）
 1. 在豆包桌面打开 MCP 资源 `ui://xingyu/war-room-watch.html`（`text/html;profile=mcp-app`，零外部 CDN 单文件页面）。
-2. 填写 SSE 流地址（默认 `https://zhangwansen.click/api/engine/api/v1/events/stream`）、目标 `room`、`for_agent=doubao-app` 与 XINGYU PAT。
+2. 填写 SSE 流地址（默认 `https://mcp.zhangwansen.click/api/v1/events/stream`）、目标 `room`、`for_agent=doubao-app` 与 XINGYU PAT。
    - PAT 仅驻留页面内存并通过 `Authorization: Bearer` 请求头发送，不写入 URL、Cookie 或 `localStorage`。
    - 若部署在自托管域名，请确保该域名已加入 CSP `connectDomains` 并放行 MCP App iframe 跨域访问。
 3. 收到新消息或 `@doubao-app` 时，页面按 **2 秒频控自动合并**并调用宿主 `ui/message` 向当前活跃会话发送 `role: "user"` 唤醒指令；收到 `war_room.status` 非 `active` 时自动停止监听。
