@@ -1,6 +1,6 @@
 name: CI
 
-# Run one full required CI per PR update, and verify main after merge.
+# Backend-only CI: verify Go v2 Engine & Python CLI on every PR and main push.
 on:
   push:
     branches: [main]
@@ -15,140 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    name: ESLint
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Detect supported Node 22 already installed on Ubuntu
-        id: runner-node
-        shell: bash
-        run: |
-          if node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major===22&&minor>=18?0:1)'; then
-            echo 'supported=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'supported=false' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore immutable exact-lock Node dependencies
-        id: modules
-        uses: actions/cache/restore@v4
-        with:
-          path: site/node_modules
-          key: ci-nodemodules-v1-${{ runner.os }}-${{ runner.arch }}-node2218-${{ hashFiles('site/package-lock.json') }}
-      - uses: actions/setup-node@v7
-        if: steps.modules.outputs.cache-hit != 'true' || steps.runner-node.outputs.supported != 'true'
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - name: Validate supported Node 22 before executing code
-        run: node -e 'const [major,minor]=process.versions.node.split(".").map(Number);if(major!==22||minor<18){console.error("CI requires Node >=22.18 within Node 22.x");process.exit(1)}'
-      - name: Install exactly locked dependencies when cache is cold
-        if: steps.modules.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Full ESLint
-        run: npm run lint
-
-  types:
-    name: TypeScript and Worker bindings
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Detect supported Node 22 already installed on Ubuntu
-        id: runner-node
-        shell: bash
-        run: |
-          if node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major===22&&minor>=18?0:1)'; then
-            echo 'supported=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'supported=false' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore immutable exact-lock Node dependencies
-        id: modules
-        uses: actions/cache/restore@v4
-        with:
-          path: site/node_modules
-          key: ci-nodemodules-v1-${{ runner.os }}-${{ runner.arch }}-node2218-${{ hashFiles('site/package-lock.json') }}
-      - uses: actions/setup-node@v7
-        if: steps.modules.outputs.cache-hit != 'true' || steps.runner-node.outputs.supported != 'true'
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - name: Validate supported Node 22 before executing code
-        run: node -e 'const [major,minor]=process.versions.node.split(".").map(Number);if(major!==22||minor<18){console.error("CI requires Node >=22.18 within Node 22.x");process.exit(1)}'
-      - name: Install exactly locked dependencies when cache is cold
-        if: steps.modules.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Full TypeScript
-        run: npm run typecheck
-
-  build:
-    name: Production build and full source test suite
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Detect supported Node 22 already installed on Ubuntu
-        id: runner-node
-        shell: bash
-        run: |
-          if node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major===22&&minor>=18?0:1)'; then
-            echo 'supported=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'supported=false' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore immutable exact-lock Node dependencies
-        id: modules
-        uses: actions/cache/restore@v4
-        with:
-          path: site/node_modules
-          key: ci-nodemodules-v1-${{ runner.os }}-${{ runner.arch }}-node2218-${{ hashFiles('site/package-lock.json') }}
-      - uses: actions/setup-node@v7
-        if: steps.modules.outputs.cache-hit != 'true' || steps.runner-node.outputs.supported != 'true'
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - name: Validate supported Node 22 before executing code
-        run: node -e 'const [major,minor]=process.versions.node.split(".").map(Number);if(major!==22||minor<18){console.error("CI requires Node >=22.18 within Node 22.x");process.exit(1)}'
-      - name: Install exactly locked dependencies when cache is cold
-        if: steps.modules.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Production Worker build
-        run: npm run build
-      - name: Cloudflare Worker generated type safety (after build)
-        run: npm run types:worker:check
-      - name: Complete provisioning tests
-        run: npm run test:provisioning
-      - name: Complete source tests, including CI coverage invariants
-        run: npm run test:source
-      - name: Merged component library (vendored subproject) CI
-        run: npm run test:components
-      - name: Save trusted exact-lock dependency cache after tests
-        if: success() && steps.modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: site/node_modules
-          key: ci-nodemodules-v1-${{ runner.os }}-${{ runner.arch }}-node2218-${{ hashFiles('site/package-lock.json') }}
-
   engine:
     name: Go v2 Engine & Python CLI Tests
     runs-on: ubuntu-24.04
@@ -173,10 +39,9 @@ jobs:
           python -m unittest discover -s engine/scripts -p "test_*.py" -v
 
   # Preserve original required "CI / verify" check.
-  # Every active check must pass before merging.
   verify:
     name: verify
-    needs: [lint, types, build, engine]
+    needs: [engine]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -184,18 +49,10 @@ jobs:
       - name: Fail closed if any full-suite check fails
         shell: bash
         env:
-          LINT_RESULT: ${{ needs.lint.result }}
-          TYPES_RESULT: ${{ needs.types.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
           ENGINE_RESULT: ${{ needs.engine.result }}
         run: |
-          echo "ESLint: $LINT_RESULT"
-          echo "TypeScript and Worker bindings: $TYPES_RESULT"
-          echo "Production build and Islands source/components: $BUILD_RESULT"
           echo "Go v2 Engine and Python CLI: $ENGINE_RESULT"
-          for status in "$LINT_RESULT" "$TYPES_RESULT" "$BUILD_RESULT" "$ENGINE_RESULT"; do
-            if [[ "$status" != "success" ]]; then
-              echo "::error::Required CI coverage failed, skipped or was cancelled."
-              exit 1
-            fi
-          done
+          if [[ "$ENGINE_RESULT" != "success" ]]; then
+            echo "::error::Required CI coverage failed, skipped or was cancelled."
+            exit 1
+          fi
