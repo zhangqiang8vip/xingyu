@@ -493,6 +493,13 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		t.Fatalf("SCIM 2.0 user provisioning failed: %v %v", scimResp, err)
 	}
 	_ = scimResp.Body.Close()
+	var directory, private int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE w.workspace_type='personal')
+    FROM principals p JOIN acl_grants g ON g.subject_id=p.id
+    LEFT JOIN workspaces w ON g.resource_type='workspace' AND w.id=g.resource_id
+    WHERE p.email='alice.scim@xingyu.local' AND g.tenant_id=$1 AND g.grant_status='active' AND g.effect='allow'`, adminPC.TenantID).Scan(&directory, &private); err != nil || directory != 1 || private != 0 {
+		t.Fatalf("SCIM directory grants=%d, private workspace grants=%d: %v", directory, private, err)
+	}
 
 	// ActivityPub WebFinger & Actor JSON-LD
 	wfResp, err := http.Get(ts.URL + "/.well-known/webfinger?resource=acct:xingyu@xingyu.local")
@@ -630,6 +637,9 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	// 13. Reproducible Concurrency Benchmark (50 goroutines × 4 requests = 200 ops each)
 	benchSearch := runConcurrentBench(50, 4, func() error {
 		_, err := ragSvc.Search(ctx, adminPC, rag.SearchRequest{Query: "PostgreSQL权限隔离", TopK: 10})
+		if err != nil {
+			t.Logf("concurrent ACL search: %v", err)
+		}
 		return err
 	})
 	benchMCP := runConcurrentBench(50, 4, func() error {

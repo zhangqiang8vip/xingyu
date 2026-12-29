@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/components"
 	"github.com/xingyu/engine/internal/db"
@@ -22,6 +24,7 @@ import (
 )
 
 type Document struct {
+	CategoryID        *uuid.UUID           `json:"category_id,omitempty"`
 	ID                uuid.UUID            `json:"id"`
 	TenantID          uuid.UUID            `json:"tenant_id"`
 	WorkspaceID       uuid.UUID            `json:"workspace_id"`
@@ -56,6 +59,7 @@ type OutlineHeading struct {
 }
 
 type VersionSummary struct {
+	ContentLength     *int       `json:"content_length,omitempty"`
 	ID                uuid.UUID  `json:"version_id"`
 	Version           int        `json:"version"`
 	Title             string     `json:"title"`
@@ -78,20 +82,24 @@ func NewService(pool *db.Pool, authSvc *auth.Service, catalog *components.Catalo
 	return &Service{pool: pool, authSvc: authSvc, catalog: catalog}
 }
 
+func orderKey(n int32) string { return fmt.Sprintf("a%010d", int64(n)+2147483648) }
+
 type CreateInput struct {
-	SpaceID            uuid.UUID `json:"space_id"`
-	Slug               string    `json:"slug"`
-	Title              string    `json:"title"`
-	Summary            string    `json:"summary"`
-	ContentMarkdown    string    `json:"content_markdown"`
-	OwnershipType      string    `json:"ownership_type"` // personal | shared | org
-	Tags               []string  `json:"tags"`
-	E2EEEnabled        bool      `json:"e2ee_enabled"`
-	E2EEKID            string    `json:"e2ee_kid,omitempty"`
-	E2EEAlg            string    `json:"e2ee_alg,omitempty"`
-	LegacySourceSystem string    `json:"legacy_source_system,omitempty"`
-	LegacySourceID     string    `json:"legacy_source_id,omitempty"`
-	LegacySourceURI    string    `json:"legacy_source_uri,omitempty"`
+	SortOrder          int32      `json:"sort_order"`
+	CategoryID         *uuid.UUID `json:"category_id,omitempty"`
+	SpaceID            uuid.UUID  `json:"space_id"`
+	Slug               string     `json:"slug"`
+	Title              string     `json:"title"`
+	Summary            string     `json:"summary"`
+	ContentMarkdown    string     `json:"content_markdown"`
+	OwnershipType      string     `json:"ownership_type"` // personal | shared | org
+	Tags               []string   `json:"tags"`
+	E2EEEnabled        bool       `json:"e2ee_enabled"`
+	E2EEKID            string     `json:"e2ee_kid,omitempty"`
+	E2EEAlg            string     `json:"e2ee_alg,omitempty"`
+	LegacySourceSystem string     `json:"legacy_source_system,omitempty"`
+	LegacySourceID     string     `json:"legacy_source_id,omitempty"`
+	LegacySourceURI    string     `json:"legacy_source_uri,omitempty"`
 }
 
 func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in CreateInput) (*Document, error) {
@@ -146,25 +154,28 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 	var createdAt time.Time
 
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT workspace_id FROM spaces WHERE id = $1 AND deleted_at IS NULL`, in.SpaceID).Scan(&workspaceID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT workspace_id FROM spaces WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, in.SpaceID).Scan(&workspaceID); err != nil {
 			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "space not found", err)
+		}
+		if _, err := s.authSvc.AuthorizeSpaceTx(ctx, tx, pc, in.SpaceID, "editor"); err != nil {
+			return err
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO documents (
 				id, tenant_id, workspace_id, space_id, slug, title, summary, ownership_type, owner_principal_id,
 				head_version, head_version_id, content_markdown, content_sha256, component_warnings, tags,
 				e2ee_enabled, e2ee_kid, e2ee_alg,
-				legacy_source_system, legacy_source_id, legacy_source_uri, created_by, updated_by
+				legacy_source_system, legacy_source_id, legacy_source_uri, created_by, updated_by, category_id,sort_key
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7, $8, $9,
 				1, $10, $11, $12, $13, $14,
 				$15, $16, $17,
-				NULLIF($18, ''), NULLIF($19, ''), NULLIF($20, ''), $21, $21
+				NULLIF($18, ''), NULLIF($19, ''), NULLIF($20, ''), $21, $21,$22,$23
 			) RETURNING created_at
 		`, docID, pc.TenantID, workspaceID, in.SpaceID, in.Slug, in.Title, in.Summary, in.OwnershipType, pc.EffectiveUserID(),
 			verID, in.ContentMarkdown, sha, warnJSON, in.Tags,
 			in.E2EEEnabled, e2eeKID, e2eeAlg,
-			in.LegacySourceSystem, in.LegacySourceID, in.LegacySourceURI, pc.ActorID).Scan(&createdAt); err != nil {
+			in.LegacySourceSystem, in.LegacySourceID, in.LegacySourceURI, pc.ActorID, in.CategoryID, orderKey(in.SortOrder)).Scan(&createdAt); err != nil {
 			return err
 		}
 
@@ -181,6 +192,9 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 			return err
 		}
 
+		if err := bindMarkdown(ctx, tx, pc, docID, verID, in.ContentMarkdown); err != nil {
+			return err
+		}
 		// Record any L3/attachment blob references declared in XCDP blocks
 		for _, blk := range blocks {
 			for _, a := range blk.Assets {
@@ -208,9 +222,10 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 		return s.authSvc.WriteAuditTx(ctx, tx, pc, "document.create", "document", &docID, "allow", "", map[string]any{"space_id": in.SpaceID, "version": 1})
 	})
 	if err != nil {
-		return nil, err
+		return nil, writeError(err)
 	}
 	return &Document{
+		CategoryID:        in.CategoryID,
 		ID:                docID,
 		TenantID:          pc.TenantID,
 		WorkspaceID:       workspaceID,
@@ -244,12 +259,12 @@ func (s *Service) Get(ctx context.Context, pc *domain.PrincipalContext, docID uu
 		return tx.QueryRow(ctx, `
 			SELECT id, tenant_id, workspace_id, space_id, slug, title, summary, ownership_type, owner_principal_id,
 			       head_version, head_version_id, content_markdown, content_sha256, component_warnings, tags,
-			       e2ee_enabled, e2ee_kid, e2ee_alg, lifecycle_status, security_epoch, created_at, updated_at
+			       e2ee_enabled, e2ee_kid, e2ee_alg, lifecycle_status, security_epoch, created_at, updated_at, category_id
 			FROM documents
 			WHERE id = $1 AND deleted_at IS NULL AND lifecycle_status != 'withdrawn'
 		`, docID).Scan(&d.ID, &d.TenantID, &d.WorkspaceID, &d.SpaceID, &d.Slug, &d.Title, &d.Summary, &d.OwnershipType, &d.OwnerPrincipalID,
 			&d.HeadVersion, &d.HeadVersionID, &d.ContentMarkdown, &d.ContentSHA256, &warnRaw, &d.Tags,
-			&d.E2EEEnabled, &d.E2EEKID, &d.E2EEAlg, &d.LifecycleStatus, &d.SecurityEpoch, &d.CreatedAt, &d.UpdatedAt)
+			&d.E2EEEnabled, &d.E2EEKID, &d.E2EEAlg, &d.LifecycleStatus, &d.SecurityEpoch, &d.CreatedAt, &d.UpdatedAt, &d.CategoryID)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found", nil)
@@ -322,16 +337,21 @@ func SliceLines(markdown string, startLine, endLine int) string {
 }
 
 type UpdateInput struct {
-	Summary         *string   `json:"summary,omitempty"`
-	DocumentID      uuid.UUID `json:"document_id"`
-	BaseVersion     int       `json:"base_version"`
-	Title           string    `json:"title,omitempty"`
-	ContentMarkdown string    `json:"content_markdown"`
-	Tags            []string  `json:"tags,omitempty"`
-	E2EEEnabled     *bool     `json:"e2ee_enabled,omitempty"`
-	E2EEKID         string    `json:"e2ee_kid,omitempty"`
-	E2EEAlg         string    `json:"e2ee_alg,omitempty"`
-	ChangeSummary   string    `json:"change_summary,omitempty"`
+	removeBlob          *uuid.UUID
+	SortOrder           *int32     `json:"sort_order,omitempty"`
+	RequireExactVersion bool       `json:"-"`
+	Slug                *string    `json:"slug,omitempty"`
+	CategoryID          *uuid.UUID `json:"category_id,omitempty"`
+	Summary             *string    `json:"summary,omitempty"`
+	DocumentID          uuid.UUID  `json:"document_id"`
+	BaseVersion         int        `json:"base_version"`
+	Title               string     `json:"title,omitempty"`
+	ContentMarkdown     string     `json:"content_markdown"`
+	Tags                []string   `json:"tags,omitempty"`
+	E2EEEnabled         *bool      `json:"e2ee_enabled,omitempty"`
+	E2EEKID             string     `json:"e2ee_kid,omitempty"`
+	E2EEAlg             string     `json:"e2ee_alg,omitempty"`
+	ChangeSummary       string     `json:"change_summary,omitempty"`
 }
 
 type UpdateResult struct {
@@ -351,17 +371,17 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	// Fetch current state + space write_policy outside write lock
 	var spaceID uuid.UUID
 	var writePolicy, curTitle, curContent, curE2EEKID, curE2EEAlg string
-	var curVer int
+	var curVer, entryVer int
 	var curVerID uuid.UUID
 	var curE2EE bool
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT d.space_id, s.write_policy, d.title, d.content_markdown, d.head_version, d.head_version_id,
+			SELECT d.space_id, s.write_policy, d.title, d.content_markdown, d.head_version, d.head_version_id, d.space_entry_version,
 			       d.e2ee_enabled, d.e2ee_kid, d.e2ee_alg
 			FROM documents d
 			JOIN spaces s ON s.id = d.space_id
 			WHERE d.id = $1 AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
-		`, in.DocumentID).Scan(&spaceID, &writePolicy, &curTitle, &curContent, &curVer, &curVerID, &curE2EE, &curE2EEKID, &curE2EEAlg)
+		`, in.DocumentID).Scan(&spaceID, &writePolicy, &curTitle, &curContent, &curVer, &curVerID, &entryVer, &curE2EE, &curE2EEKID, &curE2EEAlg)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found or inactive", nil)
@@ -374,8 +394,14 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 		return nil, err
 	}
 
+	if (in.RequireExactVersion && in.BaseVersion != curVer) || (entryVer > 1 && in.BaseVersion < entryVer) {
+		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "文档已由其他编辑者更新，请重新读取", nil)
+	}
 	// Enforce write_policy: route to Proposal when required
 	if writePolicy == "all_propose" || (writePolicy == "ai_propose_only" && pc.ActorType == "agent") {
+		if in.removeBlob != nil {
+			return nil, domain.NewError(409, domain.ErrConflict, "direct edit required to delete attachment", nil)
+		}
 		propID, warnings, err := s.CreateProposal(ctx, pc, in.DocumentID, in.BaseVersion, in.Title, in.ContentMarkdown, in.ChangeSummary)
 		if err != nil {
 			return nil, err
@@ -422,7 +448,10 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	changeSrc := "direct"
 
 	// Encrypted documents never run plaintext 3-way line merge
-	if in.BaseVersion < curVer && (in.Summary != nil || in.Tags != nil) {
+	if in.Slug != nil && (strings.TrimSpace(*in.Slug) == "" || strings.ContainsAny(*in.Slug, "/\\") || len(*in.Slug) > 256) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document slug", nil)
+	}
+	if in.BaseVersion != curVer && (in.SortOrder != nil || in.Summary != nil || in.Tags != nil || in.Slug != nil || in.CategoryID != nil) {
 		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "reload latest metadata before saving", nil)
 	}
 	if in.BaseVersion < curVer && (curE2EE || nextE2EE) {
@@ -469,49 +498,64 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var lockedVer int
 		var lockedContent string
-		if err := tx.QueryRow(ctx, `SELECT head_version, content_markdown FROM documents WHERE id = $1 FOR UPDATE`, in.DocumentID).Scan(&lockedVer, &lockedContent); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT head_version, content_markdown FROM documents WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, in.DocumentID).Scan(&lockedVer, &lockedContent); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found", nil)
+			}
 			return err
 		}
 		if lockedVer != curVer {
 			return domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "concurrent write occurred during merge; retry with latest version", map[string]any{"head_version": lockedVer})
 		}
 
-		// Snapshot every 10 versions or if content changed substantially
-		isSnap := (newVer%10 == 1)
-		var snapText, revPatch *string
-		if isSnap {
-			snapText = &finalContent
-		} else {
-			// Store reverse snapshot diff (simple full-previous fallback if patch unavailable; compactable)
-			rp := merge.MakeReversePatch(finalContent, lockedContent)
-			if len(rp) > len(lockedContent)/2 && len(lockedContent) > 256 {
-				isSnap = true
-				snapText = &finalContent
-			} else {
-				revPatch = &rp
+		if in.removeBlob != nil {
+			if _, err := s.authSvc.AuthorizeSpaceTx(ctx, tx, pc, spaceID, "editor"); err != nil {
+				return err
+			}
+			if err := s.detachTx(ctx, tx, pc, *in.removeBlob, &in.DocumentID); err != nil {
+				return err
 			}
 		}
-
+		// Preserve the last head for legacy rows whose reverse patch
+		// describes the previous revision, not the row itself.
+		if _, err := tx.Exec(ctx, "UPDATE document_versions SET is_snapshot=true,snapshot_markdown=$2 WHERE id=$1 AND snapshot_markdown IS NULL", curVerID, lockedContent); err != nil {
+			return err
+		}
+		// Leave the latest three versions materialized. Bound maintenance per write.
+		if newVer > 3 && !nextE2EE {
+			if _, err := compactTx(ctx, tx, in.DocumentID, newVer-2, 1); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO document_versions (
 				id, tenant_id, document_id, version, parent_version_id, is_snapshot, snapshot_markdown, reverse_patch,
 				title, content_sha256, author_principal_id, on_behalf_of_principal_id, change_source, change_summary
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-		`, newVerID, pc.TenantID, in.DocumentID, newVer, curVerID, isSnap, snapText, revPatch,
+		`, newVerID, pc.TenantID, in.DocumentID, newVer, curVerID, true, finalContent, nil,
 			finalTitle, newSHA, pc.ActorID, pc.OnBehalfOfID, changeSrc, in.ChangeSummary); err != nil {
 			return err
 		}
 
+		var order *string
+		if in.SortOrder != nil {
+			k := orderKey(*in.SortOrder)
+			order = &k
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE documents
-			SET title = $2,
+			SET sort_key=coalesce($16,sort_key), title = $2,
+			    slug=COALESCE($14,slug), category_id=COALESCE($15,category_id),
 			    summary = CASE WHEN $9 THEN '' ELSE COALESCE($12::text,summary) END,
 			    tags = CASE WHEN $9 THEN '{}'::text[] ELSE COALESCE($13::text[],tags) END,
 			    content_markdown = $3, content_sha256 = $4, component_warnings = $5,
 			    e2ee_enabled = $9, e2ee_kid = $10, e2ee_alg = $11,
 			    head_version = $6, head_version_id = $7, updated_by = $8, updated_at = NOW()
 			WHERE id = $1
-		`, in.DocumentID, finalTitle, finalContent, newSHA, warnJSON, newVer, newVerID, pc.ActorID, nextE2EE, nextKID, nextAlg, in.Summary, in.Tags); err != nil {
+		`, in.DocumentID, finalTitle, finalContent, newSHA, warnJSON, newVer, newVerID, pc.ActorID, nextE2EE, nextKID, nextAlg, in.Summary, in.Tags, in.Slug, in.CategoryID, order); err != nil {
+			return err
+		}
+		if err := bindMarkdown(ctx, tx, pc, in.DocumentID, newVerID, finalContent); err != nil {
 			return err
 		}
 		if nextE2EE {
@@ -535,7 +579,7 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 		return s.authSvc.WriteAuditTx(ctx, tx, pc, "document.update", "document", &in.DocumentID, "allow", "", map[string]any{"version": newVer, "merged": merged})
 	})
 	if err != nil {
-		return nil, err
+		return nil, writeError(err)
 	}
 	return &UpdateResult{
 		Status:            "updated",
@@ -547,68 +591,17 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	}, nil
 }
 
-// ReconstructVersion rebuilds the exact Markdown at targetVersion from head_markdown + reverse patches / snapshots.
-func (s *Service) ReconstructVersion(ctx context.Context, tenantID, docID uuid.UUID, targetVersion int) (string, error) {
-	var headVer int
-	var headMD string
-	type vrow struct {
-		version      int
-		isSnapshot   bool
-		snapshotMD   *string
-		reversePatch *string
-	}
-	var rows []vrow
-	err := s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT head_version, content_markdown FROM documents WHERE id = $1`, docID).Scan(&headVer, &headMD); err != nil {
-			return err
+func writeError(err error) error {
+	var p *pgconn.PgError
+	if errors.As(err, &p) {
+		if p.Code == "23505" && (p.ConstraintName == "uq_documents_space_slug" || p.ConstraintName == "document_addresses_pkey") {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "document address is in use", nil)
 		}
-		if targetVersion == headVer {
-			return nil
-		}
-		qrows, err := tx.Query(ctx, `
-			SELECT version, is_snapshot, snapshot_markdown, reverse_patch
-			FROM document_versions
-			WHERE document_id = $1 AND version >= $2
-			ORDER BY version DESC
-		`, docID, targetVersion)
-		if err != nil {
-			return err
-		}
-		defer qrows.Close()
-		for qrows.Next() {
-			var r vrow
-			if err := qrows.Scan(&r.version, &r.isSnapshot, &r.snapshotMD, &r.reversePatch); err != nil {
-				return err
-			}
-			rows = append(rows, r)
-		}
-		return qrows.Err()
-	})
-	if err != nil {
-		return "", err
-	}
-	if targetVersion == headVer {
-		return headMD, nil
-	}
-	// If target itself is a snapshot, return directly!
-	for _, r := range rows {
-		if r.version == targetVersion && r.isSnapshot && r.snapshotMD != nil {
-			return *r.snapshotMD, nil
+		if p.Code == "23503" && p.ConstraintName == "documents_category_owner_fk" {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "category unavailable", nil)
 		}
 	}
-	// Walk backwards from headMD applying reverse patches
-	cur := headMD
-	for _, r := range rows {
-		if r.version == targetVersion {
-			return cur, nil
-		}
-		if r.reversePatch != nil {
-			cur = merge.ApplyReversePatch(cur, *r.reversePatch)
-		} else if r.isSnapshot && r.snapshotMD != nil && r.version == targetVersion {
-			return *r.snapshotMD, nil
-		}
-	}
-	return cur, nil
+	return err
 }
 
 // CreateProposal records a PR-like change proposal without altering trunk.
@@ -644,7 +637,7 @@ func (s *Service) CreateProposal(ctx context.Context, pc *domain.PrincipalContex
 }
 
 // WithdrawOrArchive transitions document lifecycle (archive | trash | withdraw | restore) and immediately bumps security_epoch.
-func (s *Service) TransitionLifecycle(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, action string) (string, error) {
+func (s *Service) TransitionLifecycle(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, action string, expected ...int) (string, error) {
 	var spaceID uuid.UUID
 	var ownershipType string
 	var ownerID uuid.UUID
@@ -681,39 +674,80 @@ func (s *Service) TransitionLifecycle(ctx context.Context, pc *domain.PrincipalC
 	}
 
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		var newEpoch int64
-		if setDeleted {
-			err := tx.QueryRow(ctx, `
+		return transitionTx(ctx, tx, s.authSvc, pc, docID, spaceID, action, newStatus, setDeleted, expected)
+	})
+	return newStatus, err
+}
+
+// TrashTx is used after the caller has locked the tree and checked admin access.
+func TrashTx(ctx context.Context, tx pgx.Tx, svc *auth.Service, pc *domain.PrincipalContext, docID, spaceID uuid.UUID) error {
+	return transitionTx(ctx, tx, svc, pc, docID, spaceID, "trash", "trashed", true, nil)
+}
+
+func transitionTx(ctx context.Context, tx pgx.Tx, svc *auth.Service, pc *domain.PrincipalContext, docID, spaceID uuid.UUID, action, newStatus string, setDeleted bool, expected []int) error {
+	var newEpoch int64
+	var currentSpace uuid.UUID
+	var version int
+	var trashed bool
+	if err := tx.QueryRow(ctx, "SELECT space_id,head_version,deleted_at IS NOT NULL FROM documents WHERE id=$1 FOR UPDATE", docID).Scan(&currentSpace, &version, &trashed); err != nil {
+		return err
+	}
+	if currentSpace != spaceID || (len(expected) > 0 && expected[0] != version) {
+		return domain.NewError(409, domain.ErrVersionMismatch, "document changed; reload before changing its state", nil)
+	}
+	if trashed && action != "restore" {
+		return domain.NewError(404, domain.ErrNotFound, "document not found", nil)
+	}
+	if _, err := svc.AuthorizeSpaceTx(ctx, tx, pc, currentSpace, "editor"); err != nil {
+		return err
+	}
+	if setDeleted {
+		// Only the uploader retains access to a detached private blob. Keep the
+		// original association for restore but exclude it from all live joins.
+		if _, err := tx.Exec(ctx, "UPDATE blob_refs SET trashed_document_id=document_id,document_id=NULL WHERE document_id=$1", docID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE publications SET withdrawn_at=NOW(),is_current=false WHERE source_document_id=$1 AND withdrawn_at IS NULL", docID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE preview_links SET revoked_at=NOW() WHERE document_id=$1 AND revoked_at IS NULL", docID); err != nil {
+			return err
+		}
+
+		err := tx.QueryRow(ctx, `
 				UPDATE documents
 				SET lifecycle_status = $2, security_epoch = security_epoch + 1, deleted_at = NOW(), deleted_by = $3, updated_at = NOW()
 				WHERE id = $1 RETURNING security_epoch
 			`, docID, newStatus, pc.ActorID).Scan(&newEpoch)
-			if err != nil {
-				return err
-			}
-		} else if action == "restore" {
-			err := tx.QueryRow(ctx, `
+		if err != nil {
+			return err
+		}
+	} else if action == "restore" {
+		if _, err := tx.Exec(ctx, "UPDATE blob_refs SET document_id=trashed_document_id,trashed_document_id=NULL WHERE trashed_document_id=$1", docID); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `
 				UPDATE documents
 				SET lifecycle_status = 'active', security_epoch = security_epoch + 1, deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
 				WHERE id = $1 RETURNING security_epoch
 			`, docID).Scan(&newEpoch)
-			if err != nil {
-				return err
-			}
-		} else {
-			err := tx.QueryRow(ctx, `
+		if err != nil {
+			return err
+		}
+	} else {
+		err := tx.QueryRow(ctx, `
 				UPDATE documents
 				SET lifecycle_status = $2, security_epoch = security_epoch + 1, updated_at = NOW()
 				WHERE id = $1 RETURNING security_epoch
 			`, docID, newStatus).Scan(&newEpoch)
-			if err != nil {
-				return err
-			}
+		if err != nil {
+			return err
 		}
+	}
 
-		// ADR-01: On withdraw/trash, immediately block access on access_bound relations (embed/snapshot/reference)
-		if newStatus == "withdrawn" || newStatus == "trashed" {
-			_, _ = tx.Exec(ctx, `
+	// ADR-01: On withdraw/trash, immediately block access on access_bound relations (embed/snapshot/reference)
+	if newStatus == "withdrawn" || newStatus == "trashed" {
+		_, _ = tx.Exec(ctx, `
 				UPDATE content_relations
 				SET relation_status = CASE
 					WHEN relation_type = 'reference' THEN 'tombstone'
@@ -723,22 +757,20 @@ func (s *Service) TransitionLifecycle(ctx context.Context, pc *domain.PrincipalC
 				revoked_at = CASE WHEN revocation_policy = 'retain_under_license' THEN revoked_at ELSE NOW() END
 				WHERE target_document_id = $1 AND relation_status = 'active'
 			`, docID)
-		}
+	}
 
-		if err := events.EmitTx(ctx, tx, domain.EventEnvelope{
-			TenantID:         pc.TenantID,
-			AggregateType:    "document",
-			AggregateID:      docID,
-			AggregateVersion: newEpoch,
-			EventType:        "document.lifecycle." + newStatus,
-			Payload:          map[string]any{"document_id": docID, "lifecycle_status": newStatus, "security_epoch": newEpoch},
-			TraceID:          pc.TraceID,
-		}, []string{events.ConsumerSearchIndexer, events.ConsumerSSEHub}, "index:doc:"+docID.String(), 0); err != nil {
-			return err
-		}
-		return s.authSvc.WriteAuditTx(ctx, tx, pc, "document."+action, "document", &docID, "allow", "", map[string]any{"status": newStatus, "security_epoch": newEpoch})
-	})
-	return newStatus, err
+	if err := events.EmitTx(ctx, tx, domain.EventEnvelope{
+		TenantID:         pc.TenantID,
+		AggregateType:    "document",
+		AggregateID:      docID,
+		AggregateVersion: newEpoch,
+		EventType:        "document.lifecycle." + newStatus,
+		Payload:          map[string]any{"document_id": docID, "lifecycle_status": newStatus, "security_epoch": newEpoch},
+		TraceID:          pc.TraceID,
+	}, []string{events.ConsumerSearchIndexer, events.ConsumerSSEHub}, "index:doc:"+docID.String(), 0); err != nil {
+		return err
+	}
+	return svc.WriteAuditTx(ctx, tx, pc, "document."+action, "document", &docID, "allow", "", map[string]any{"status": newStatus, "security_epoch": newEpoch})
 }
 
 // ListHistory returns version history metadata for a document.
@@ -752,7 +784,7 @@ func (s *Service) ListHistory(ctx context.Context, pc *domain.PrincipalContext, 
 	var out []VersionSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, version, title, content_sha256, author_principal_id, on_behalf_of_principal_id, change_source, change_summary, is_snapshot, created_at
+			SELECT id, version, title, content_sha256, author_principal_id, on_behalf_of_principal_id, change_source, change_summary, is_snapshot, created_at,(merge_metadata->>'original_content_length')::int
 			FROM document_versions
 			WHERE document_id = $1
 			ORDER BY version DESC
@@ -764,7 +796,7 @@ func (s *Service) ListHistory(ctx context.Context, pc *domain.PrincipalContext, 
 		defer rows.Close()
 		for rows.Next() {
 			var v VersionSummary
-			if err := rows.Scan(&v.ID, &v.Version, &v.Title, &v.ContentSHA256, &v.AuthorPrincipalID, &v.OnBehalfOfID, &v.ChangeSource, &v.ChangeSummary, &v.IsSnapshot, &v.CreatedAt); err != nil {
+			if err := rows.Scan(&v.ID, &v.Version, &v.Title, &v.ContentSHA256, &v.AuthorPrincipalID, &v.OnBehalfOfID, &v.ChangeSource, &v.ChangeSummary, &v.IsSnapshot, &v.CreatedAt, &v.ContentLength); err != nil {
 				return err
 			}
 			out = append(out, v)

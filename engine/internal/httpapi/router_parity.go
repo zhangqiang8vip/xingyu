@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,11 +14,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/mcp"
 	"github.com/xingyu/engine/internal/security"
+	"github.com/xingyu/engine/internal/space"
 )
 
 func randomHexToken(n int) string {
@@ -49,6 +52,7 @@ func (r *Router) recordMCPActivity(ctx context.Context, pc *domain.PrincipalCont
 }
 
 func (r *Router) registerParityRoutes() {
+	r.registerBlobCleanup()
 	// ============================================================
 	// 1. OAuth 2.1 DCR + Authorize Consent + Revoke + Clients + MCP Activity
 	// ============================================================
@@ -98,21 +102,15 @@ func (r *Router) registerParityRoutes() {
 		})
 	})
 
+	r.mux.HandleFunc("GET /api/v1/oauth/connections", r.withAuth(r.oauthConnections))
+	r.mux.HandleFunc("PATCH /api/v1/oauth/connections/{id}", r.withAuth(r.oauthConnections))
+	r.mux.HandleFunc("DELETE /api/v1/oauth/connections/{id}", r.withAuth(r.oauthConnections))
 	r.mux.HandleFunc("POST /oauth/authorize/decision", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		if pc.AuthMethod != "session" && pc.AuthMethod != "pat" {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, "FORBIDDEN", "OAuth authorization decisions require an interactive session or user PAT", nil))
 			return
 		}
-		var in struct {
-			ClientID            string   `json:"client_id"`
-			RedirectURI         string   `json:"redirect_uri"`
-			CodeChallenge       string   `json:"code_challenge"`
-			CodeChallengeMethod string   `json:"code_challenge_method"`
-			State               string   `json:"state"`
-			Scopes              []string `json:"scopes"`
-			Resource            string   `json:"resource"`
-			Decision            string   `json:"decision"`
-		}
+		var in authorizationRequest
 		if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
 			if !jsonBodyTooLarge(err) {
 				err = domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
@@ -123,6 +121,30 @@ func (r *Router) registerParityRoutes() {
 		client, err := r.svc.OAuth.ResolveClient(req.Context(), in.ClientID, in.RedirectURI)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, oauthToAppError(err))
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if pc.AuthMethod == "session" {
+			if in.Decision == "preview" {
+				nonce := fmt.Sprintf("%d-%s", time.Now().Unix()+300, domain.RandomHex(16))
+				token := consentMAC(req, pc, in, nonce)
+				if token == "" {
+					domain.WriteError(w, pc.RequestID, domain.NewError(403, domain.ErrForbiddenACL, "session cookie required", nil))
+					return
+				}
+				domain.WriteJSON(w, 200, map[string]any{"consent": token, "client_name": client.ClientName})
+				return
+			}
+			if !validConsent(req, pc, in) {
+				domain.WriteError(w, pc.RequestID, domain.NewError(400, domain.ErrBadRequest, "invalid or expired consent", nil))
+				return
+			}
+		} else {
+			in.Consent = ""
+		}
+		in.Label = strings.TrimSpace(in.Label)
+		if len([]rune(in.Label)) > 100 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(400, domain.ErrBadRequest, "invalid label", nil))
 			return
 		}
 		if in.Decision != "approve" {
@@ -163,7 +185,7 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "at least one readable scope is required", nil))
 			return
 		}
-		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, client.ClientID, client.RegMode, in.RedirectURI, in.CodeChallenge, resource, scopes, profiles, nil)
+		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, client.ClientID, client.RegMode, in.RedirectURI, in.CodeChallenge, resource, scopes, profiles, nil, in.Label, in.Consent)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, oauthToAppError(err))
 			return
@@ -333,16 +355,45 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		var in struct {
-			Name          *string    `json:"name"`
-			Description   *string    `json:"description"`
-			ParentSpaceID *uuid.UUID `json:"parent_space_id"`
-			InheritACL    *bool      `json:"inherit_acl"`
+			Name          *string         `json:"name"`
+			Description   *string         `json:"description"`
+			ParentSpaceID json.RawMessage `json:"parent_space_id"`
+			Slug          *string         `json:"slug"`
+			SortOrder     *int32          `json:"sort_order"`
+			InheritACL    *bool           `json:"inherit_acl"`
 		}
 		if err := decodeRequiredJSONBody(req.Body, spacePatchBodyMaxBytes, &in); err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
+		var parent *uuid.UUID
+		if in.ParentSpaceID != nil {
+			if err := json.Unmarshal(in.ParentSpaceID, &parent); err != nil {
+				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid parent space", nil))
+				return
+			}
+		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			// Missing means leave unchanged. Explicit null moves the space to the root.
+			if in.ParentSpaceID != nil {
+				if err := r.svc.Space.MoveInTx(req.Context(), tx, pc, id, parent); err != nil {
+					return err
+				}
+			}
+			if in.Slug != nil {
+				slug := strings.ToLower(strings.TrimSpace(*in.Slug))
+				if slug == "" || strings.ContainsAny(slug, "/\\") {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space slug", nil)
+				}
+				if _, err := tx.Exec(req.Context(), "UPDATE spaces SET slug=$2,updated_at=NOW() WHERE id=$1 AND slug<>$2", id, slug); err != nil {
+					return err
+				}
+			}
+			if in.SortOrder != nil {
+				if _, err := tx.Exec(req.Context(), "UPDATE spaces SET sort_key=$2,updated_at=NOW() WHERE id=$1 AND sort_key<>$2", id, space.SortKey(*in.SortOrder)); err != nil {
+					return err
+				}
+			}
 			if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET name = $2, updated_at = NOW() WHERE id = $1`, id, strings.TrimSpace(*in.Name)); err != nil {
 					return err
@@ -354,19 +405,14 @@ func (r *Router) registerParityRoutes() {
 				}
 			}
 			if in.InheritACL != nil {
-				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET inherit_acl = $2, updated_at = NOW() WHERE id = $1`, id, *in.InheritACL); err != nil {
-					return err
-				}
-			}
-			if in.ParentSpaceID != nil && *in.ParentSpaceID != id {
-				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET parent_space_id = $2, updated_at = NOW() WHERE id = $1`, id, *in.ParentSpaceID); err != nil {
+				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET inherit_acl = $2, inherit_parent_acl = $2, authorization_epoch = authorization_epoch + 1, updated_at = NOW() WHERE id = $1`, id, *in.InheritACL); err != nil {
 					return err
 				}
 			}
 			return nil
 		})
 		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
+			domain.WriteError(w, pc.RequestID, space.SpaceError(err))
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
@@ -382,16 +428,27 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			var docCnt, childCnt int
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM documents WHERE space_id = $1 AND deleted_at IS NULL`, id).Scan(&docCnt)
-			_ = tx.QueryRow(req.Context(), `SELECT COUNT(*) FROM spaces WHERE parent_space_id = $1`, id).Scan(&childCnt)
-			if docCnt > 0 || childCnt > 0 {
-				return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("空间非空（含 %d 篇文档、%d 个子空间），请先移空后再删除", docCnt, childCnt), nil)
+		var dest *uuid.UUID
+		if req.URL.Query().Has("move_to") {
+			target, e := uuid.Parse(req.URL.Query().Get("move_to"))
+			if e != nil {
+				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid move_to", nil))
+				return
 			}
-			_, err := tx.Exec(req.Context(), `DELETE FROM spaces WHERE id = $1`, id)
-			return err
-		})
+			dest = &target
+		}
+		switch req.URL.Query().Get("mode") {
+		case "recursive":
+			if dest != nil {
+				err = domain.NewError(400, domain.ErrBadRequest, "recursive deletion cannot move contents", nil)
+			} else {
+				err = r.svc.Space.DeleteTree(req.Context(), pc, id, req.URL.Query().Get("confirm_name"))
+			}
+		case "":
+			err = r.svc.Space.DeleteEmpty(req.Context(), pc, id, dest)
+		default:
+			err = domain.NewError(400, domain.ErrBadRequest, "unknown deletion mode", nil)
+		}
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -410,12 +467,30 @@ func (r *Router) registerParityRoutes() {
 			SizeBytes int64     `json:"size_bytes"`
 			CreatedAt time.Time `json:"created_at"`
 		}
+		var docFilter *uuid.UUID
+		if req.URL.Query().Has("document_id") {
+			id, err := uuid.Parse(req.URL.Query().Get("document_id"))
+			if err != nil {
+				domain.WriteError(w, pc.RequestID, domain.NewError(400, domain.ErrBadRequest, "invalid document_id", nil))
+				return
+			}
+			if _, err = r.svc.Doc.Get(req.Context(), pc, id); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+			docFilter = &id
+		}
+		allowed, err := r.svc.Auth.ReadableSpaceIDs(req.Context(), pc, nil)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		out := []blobRow{}
-		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `
 				SELECT id, COALESCE(original_filename, 'unnamed'), COALESCE(mime_type, 'application/octet-stream'), COALESCE(size_bytes, 0), created_at
-				FROM blobs WHERE lifecycle_state = 'finalized' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 100
-			`)
+				FROM blobs b WHERE lifecycle_state='finalized' AND deleted_at IS NULL AND ($1::uuid IS NULL OR EXISTS(SELECT 1 FROM blob_refs WHERE blob_id=b.id AND document_id=$1)) AND (uploaded_by=$2 OR $3 OR EXISTS(SELECT 1 FROM blob_refs br JOIN documents d ON br.document_id=d.id WHERE br.blob_id=b.id AND d.deleted_at IS NULL AND d.lifecycle_status<>'withdrawn' AND d.space_id=ANY($4::uuid[]))) ORDER BY created_at DESC LIMIT 100
+`, docFilter, pc.EffectiveUserID(), pc.HasScope("admin"), allowed)
 			if err != nil {
 				return err
 			}
@@ -441,19 +516,10 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
 			return
 		}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			// 只标记无引用的文件，保留对象键供现有孤儿清理流程回收。
-			tag, err := tx.Exec(req.Context(), `
-				UPDATE blobs SET lifecycle_state = 'orphan_marked'
-				WHERE id = $1 AND lifecycle_state = 'finalized' AND deleted_at IS NULL
-				  AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_id = $1)
-				  AND NOT EXISTS (SELECT 1 FROM widget_artifact_versions WHERE source_blob_id = $1 OR bundle_blob_id = $1)
-			`, id)
-			if err == nil && tag.RowsAffected() == 0 {
-				return domain.NewError(http.StatusConflict, domain.ErrConflict, "asset is in use or no longer available", nil)
-			}
-			return err
-		})
+		expected, err := expectedDocumentVersion(req)
+		if err == nil {
+			err = r.svc.Doc.RemoveAttachment(req.Context(), pc, id, expected)
+		}
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -582,6 +648,8 @@ func (r *Router) registerParityRoutes() {
 	// 5. Categories CRUD
 	// ============================================================
 	r.mux.HandleFunc("GET /api/v1/categories", r.withAuth(r.listCategories))
+	r.mux.HandleFunc("PATCH /api/v1/categories/{id}", r.withAuth(r.patchCategory))
+	r.mux.HandleFunc("PATCH /api/v1/site/settings", r.withAuth(r.patchOwnedSite))
 
 	r.mux.HandleFunc("POST /api/v1/categories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		name, slug, description, perr := parseCategoryCreate(req.Body)
@@ -612,7 +680,14 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM categories WHERE id = $1`, id)
+			tag, err := tx.Exec(req.Context(), `DELETE FROM categories WHERE id = $1 AND tenant_id=$2`, id, pc.TenantID)
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23503" && pg.ConstraintName == "documents_category_owner_fk" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "category is in use", nil)
+			}
+			if err == nil && tag.RowsAffected() == 0 {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "category not found", nil)
+			}
 			return err
 		})
 		if err != nil {
@@ -633,6 +708,8 @@ func (r *Router) registerParityRoutes() {
 
 	r.mux.HandleFunc("POST /api/v1/organizations/{id}/units", r.withAuth(r.createOrganizationUnit))
 
+	r.mux.HandleFunc("PATCH /api/v1/organizations/{id}/units/{unitId}", r.withAuth(r.moveOrganizationUnit))
+	r.mux.HandleFunc("PUT /api/v1/organizations/{id}/units/{unitId}/members/{memberId}", r.withAuth(r.assignOrganizationUnit))
 	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(r.deleteOrganizationUnit))
 
 	r.mux.HandleFunc("GET /api/v1/organizations/{id}/teams", r.withAuth(r.listOrganizationTeams))
@@ -757,6 +834,9 @@ func (r *Router) registerParityRoutes() {
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			return tx.QueryRow(req.Context(), "SELECT title,subtitle,content_markdown FROM site_pages WHERE tenant_id=$1 AND slug=$2", pc.TenantID, req.PathValue("slug")).Scan(&title, &subtitle, &content)
 		})
+		if err == pgx.ErrNoRows && req.URL.Query().Get("allow_empty") == "1" {
+			err = nil
+		}
 		if err == pgx.ErrNoRows {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "page not found", nil))
 			return
@@ -779,12 +859,7 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `
-				INSERT INTO site_pages (id, tenant_id, slug, title, subtitle, content_markdown, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, NOW())
-				ON CONFLICT (tenant_id, slug) DO UPDATE SET title = EXCLUDED.title, subtitle = EXCLUDED.subtitle, content_markdown = EXCLUDED.content_markdown, updated_at = NOW()
-			`, domain.NewID(), pc.TenantID, slug, in.Title, in.Subtitle, in.ContentMarkdown)
-			return err
+			return r.svc.Auth.SavePageTx(req.Context(), tx, pc, slug, in.Title, in.Subtitle, in.ContentMarkdown)
 		})
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
@@ -793,23 +868,8 @@ func (r *Router) registerParityRoutes() {
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "saved", "slug": slug})
 	}))
 
-	r.mux.HandleFunc("POST /public/v1/views/{slug}", func(w http.ResponseWriter, req *http.Request) {
-		slug := strings.TrimSpace(req.PathValue("slug"))
-		var tenantID uuid.UUID
-		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"view_count": 0})
-			return
-		}
-		var count int64
-		_ = r.svc.AdminPool.QueryRow(req.Context(), `
-			INSERT INTO post_views (id, tenant_id, slug, view_count, updated_at)
-			VALUES ($1, $2, $3, 1, NOW())
-			ON CONFLICT (tenant_id, slug) DO UPDATE SET view_count = post_views.view_count + 1, updated_at = NOW()
-			RETURNING view_count
-		`, domain.NewID(), tenantID, slug).Scan(&count)
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"slug": slug, "view_count": count})
-	})
-
+	r.mux.HandleFunc("POST /public/v1/views/{slug}", r.publicView)
+	r.mux.HandleFunc("POST /public/v1/sites/{handle}/views/{slug}", r.publicView)
 	r.mux.HandleFunc("GET /api/v1/stats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var spaceCnt, docCnt, pubCnt, blobCnt, orgCnt int
 		var totalViews int64
@@ -916,19 +976,29 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("GET /api/v1/admin/diagnostics", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !pc.HasScope("admin") {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "admin scope required", nil))
+			return
+		}
 		report, err := r.svc.AppPool.Doctor(req.Context())
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"healthy":           report.Healthy,
-			"postgres_version":  strings.Fields(report.PGVersion)[1],
-			"rls_forced_tables": report.RLSForcedTables,
-			"xcdp_components":   r.svc.Catalog.Count(),
-			"mcp_protocol":      mcp.ProtocolVersion,
-			"checked_at":        time.Now().UTC(),
-		})
+		out, err := r.integrityReport(req.Context(), pc.TenantID, report)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		out["healthy"] = report.Healthy
+		out["postgres_version"] = strings.Fields(report.PGVersion)[1]
+		out["rls_forced_tables"] = report.RLSForcedTables
+		out["xcdp_components"] = r.svc.Catalog.Count()
+		out["mcp_protocol"] = mcp.ProtocolVersion
+		out["checked_at"] = time.Now().UTC()
+		out["generatedAt"] = out["checked_at"]
+		domain.WriteJSON(w, http.StatusOK, out)
 	}))
 }
 

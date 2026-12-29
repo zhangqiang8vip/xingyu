@@ -27,6 +27,8 @@ type ChatSession struct {
 }
 
 type ChatCitation struct {
+	Visibility  string     `json:"visibility,omitempty"`
+	URL         string     `json:"url,omitempty"`
 	Index       int        `json:"index"`
 	DocumentID  uuid.UUID  `json:"document_id"`
 	SpaceID     *uuid.UUID `json:"space_id,omitempty"`
@@ -56,11 +58,34 @@ type ChatMessage struct {
 }
 
 type ChatService struct {
+	maxTokens  int
+	reasoning  string
 	ragSvc     *Service
 	llmBaseURL string
 	llmAPIKey  string
 	llmModel   string
 	httpClient *http.Client
+}
+
+// PrivateRequest enforces the same provider boundary for JSON and streaming chat.
+// An omitted mode permits local retrieval only, including local ranking.
+func (c *ChatService) PrivateRequest(mode string, confirmed bool) (*ChatService, error) {
+	switch mode {
+	case "", "sources":
+		r := c.ragSvc
+		local := NewService(r.appPool, r.workerPool, r.authSvc, r.catalog, nil)
+		return NewChatService(local, "", "", ""), nil
+	case "answer":
+		if !confirmed {
+			return nil, domain.NewError(400, domain.ErrBadRequest, "external processing consent required", nil)
+		}
+		if c.llmBaseURL == "" || c.llmAPIKey == "" {
+			return nil, domain.NewError(503, domain.ErrInternal, "model provider unavailable", nil)
+		}
+		return c, nil
+	default:
+		return nil, domain.NewError(400, domain.ErrBadRequest, "invalid answer mode", nil)
+	}
 }
 
 func NewChatService(ragSvc *Service, llmBaseURL, llmAPIKey, llmModel string) *ChatService {
@@ -124,6 +149,12 @@ func (c *ChatService) callLLMWithSystem(ctx context.Context, systemPrompt, quest
 			{"role": "user", "content": fmt.Sprintf("参考证据：\n%s\n\n问题：%s", contextBlock, question)},
 		},
 		"temperature": 0.2,
+	}
+	if c.maxTokens > 0 {
+		payload["max_tokens"] = c.maxTokens
+	}
+	if c.reasoning != "" && c.reasoning != "default" {
+		payload["reasoning"] = map[string]string{"effort": c.reasoning}
 	}
 	b, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.llmBaseURL+"/chat/completions", bytes.NewReader(b))
@@ -216,10 +247,10 @@ type EvalCase struct {
 }
 
 type EvalReport struct {
-	TotalCases  int     `json:"total_cases"`
-	RecallAt10  float64 `json:"recall_at_10"`
-	MRR         float64 `json:"mrr"`
-	ACLLeakages int     `json:"acl_leakages"`
+	TotalCases   int     `json:"total_cases"`
+	RecallAt10   float64 `json:"recall_at_10"`
+	MRR          float64 `json:"mrr"`
+	ACLLeakages  int     `json:"acl_leakages"`
 	AvgLatencyMs float64 `json:"avg_latency_ms"`
 }
 

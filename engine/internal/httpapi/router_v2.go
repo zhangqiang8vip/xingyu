@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ import (
 )
 
 func (r *Router) registerExtendedRoutes() {
+	for _, method := range []string{"GET", "PATCH", "POST"} {
+		r.mux.HandleFunc(method+" /api/v1/admin/public-ask-config", r.withAuth(r.publicAskConfig))
+	}
 	// ============================================================
 	// Human Auth (Login/Logout Cookie+Token, PATs, Space ACL)
 	// ============================================================
@@ -32,7 +36,7 @@ func (r *Router) registerExtendedRoutes() {
 			return
 		}
 		loginKey := "login:" + strings.ToLower(strings.TrimSpace(in.Email))
-		if !r.authLimiter.Allow(loginKey) {
+		if !r.loginLimiter.Allow(loginKey) {
 			w.Header().Set("Retry-After", "60")
 			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "登录尝试过于频繁，请稍后再试", nil))
 			return
@@ -42,6 +46,8 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, "", err)
 			return
 		}
+		r.loginLimiter.Refund(loginKey)
+		w.Header().Set("Server-Timing", fmt.Sprintf("password-hash;dur=%.2f, workspace;dur=%.2f", res.PasswordTime.Seconds()*1000, res.WorkspaceTime.Seconds()*1000))
 		http.SetCookie(w, &http.Cookie{
 			Name:     "xingyu_session",
 			Value:    res.SessionToken,
@@ -119,6 +125,21 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		if in.TTLDays < 0 || in.TTLDays > 106751 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid token lifetime", nil))
+			return
+		}
+		for _, scope := range in.Scopes {
+			if scope == "offline_access" || strings.HasPrefix(scope, "xingyu.") {
+				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported PAT scope", nil))
+				return
+			}
+		}
+		if !allowsPATGrant(pc, in.Scopes, in.Profiles) {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "requested token exceeds caller permissions", nil))
+			return
+		}
 		id, plain, err := r.svc.Auth.CreatePAT(req.Context(), pc, in.Label, in.Scopes, in.Profiles, nil, in.TTLDays)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
@@ -126,10 +147,29 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "token": plain})
 	}))
-	r.mux.HandleFunc("DELETE /api/v1/pats/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	changePAT := r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		w.Header().Set("Cache-Control", "no-store")
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid pat id", nil))
+			return
+		}
+		mode := req.URL.Query().Get("mode")
+		if mode != "" && (req.Method != http.MethodDelete || mode != "delete") {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid mode", nil))
+			return
+		}
+		if req.Method == http.MethodPatch || mode == "delete" {
+			token, err := r.svc.Auth.ReplacePAT(req.Context(), pc, id, mode == "delete")
+			if err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+			if mode == "delete" {
+				domain.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+				return
+			}
+			domain.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "token": token})
 			return
 		}
 		if err := r.svc.Auth.RevokePAT(req.Context(), pc, id); err != nil {
@@ -137,7 +177,9 @@ func (r *Router) registerExtendedRoutes() {
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
-	}))
+	})
+	r.mux.HandleFunc("DELETE /api/v1/pats/{id}", changePAT)
+	r.mux.HandleFunc("PATCH /api/v1/pats/{id}", changePAT)
 
 	// ============================================================
 	// Live SSE Event Stream (/api/v1/events/stream)
@@ -289,14 +331,48 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
 			return
 		}
-		st, err := r.svc.Doc.TransitionLifecycle(req.Context(), pc, id, "trash")
+		expected, err := expectedDocumentVersion(req)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		st, err := r.svc.Doc.TransitionLifecycle(req.Context(), pc, id, "trash", expected...)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"document_id": id, "lifecycle_status": st})
 	}))
+	r.mux.HandleFunc("POST /api/v1/spaces/{id}/import", r.withAuth(r.importText))
 	r.mux.HandleFunc("GET /api/v1/documents/{id}/versions", r.withAuth(r.listDocumentVersions))
+	r.mux.HandleFunc("GET /api/v1/documents/{id}/versions/{version}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		w.Header().Set("Cache-Control", "no-store")
+		id, e := uuid.Parse(req.PathValue("id"))
+		version, err := strconv.Atoi(req.PathValue("version"))
+		if e != nil || err != nil || version < 1 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(400, domain.ErrBadRequest, "invalid revision", nil))
+			return
+		}
+		title, md, err := r.svc.Doc.ReadVersion(req.Context(), pc, id, version)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, 200, map[string]any{"document_id": id, "version": version, "title": title, "content_markdown": md})
+	}))
+	r.mux.HandleFunc("POST /api/v1/documents/{id}/versions/compact", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		id, e := uuid.Parse(req.PathValue("id"))
+		if e != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(400, domain.ErrBadRequest, "invalid document id", nil))
+			return
+		}
+		report, err := r.svc.Doc.CompactHistory(req.Context(), pc, id)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, 200, report)
+	}))
 	r.mux.HandleFunc("POST /api/v1/documents/{id}/rollback", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
@@ -308,7 +384,12 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		res, err := r.svc.Doc.RollbackVersion(req.Context(), pc, id, targetVersion)
+		expected, err := expectedDocumentVersion(req)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		res, err := r.svc.Doc.RollbackVersion(req.Context(), pc, id, targetVersion, expected...)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -754,17 +835,34 @@ func (r *Router) registerExtendedRoutes() {
 				return
 			}
 			var in struct {
-				Question string          `json:"question"`
-				Context  *rag.AskContext `json:"context,omitempty"`
+				Question  string          `json:"question"`
+				Mode      string          `json:"mode"`
+				Confirmed bool            `json:"confirmed_external_processing"`
+				Context   *rag.AskContext `json:"context,omitempty"`
 			}
 			if err := decodeRequiredJSONBody(req.Body, 256<<10, &in); err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
-			msg, err := r.svc.Chat.AskWithContext(req.Context(), pc, id, in.Question, in.Context)
+			chat, err := r.svc.Chat.PrivateRequest(in.Mode, in.Confirmed)
 			if err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			msg, err := chat.AskWithContext(req.Context(), pc, id, in.Question, in.Context)
+			if err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+			if msg.Citations == nil {
+				msg.Citations = []rag.ChatCitation{}
+			}
+			for i, cit := range msg.Citations {
+				if cit.DocumentID != uuid.Nil {
+					msg.Citations[i].Visibility = "personal"
+					msg.Citations[i].URL = "/studio?doc=" + cit.DocumentID.String() + "&view=editor"
+				}
 			}
 			domain.WriteJSON(w, http.StatusOK, msg)
 		}))
@@ -775,13 +873,21 @@ func (r *Router) registerExtendedRoutes() {
 				return
 			}
 			var in struct {
-				Question string          `json:"question"`
-				Context  *rag.AskContext `json:"context,omitempty"`
+				Question  string          `json:"question"`
+				Mode      string          `json:"mode"`
+				Confirmed bool            `json:"confirmed_external_processing"`
+				Context   *rag.AskContext `json:"context,omitempty"`
 			}
 			if err := decodeRequiredJSONBody(req.Body, 256<<10, &in); err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
+			chat, err := r.svc.Chat.PrivateRequest(in.Mode, in.Confirmed)
+			if err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
 			flusher, ok := w.(http.Flusher)
 			if !ok {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusInternalServerError, domain.ErrInternal, "SSE unsupported", nil))
@@ -791,7 +897,7 @@ func (r *Router) registerExtendedRoutes() {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("X-Accel-Buffering", "no")
 
-			msg, err := r.svc.Chat.AskStreamWithContext(req.Context(), pc, id, in.Question, in.Context,
+			msg, err := chat.AskStreamWithContext(req.Context(), pc, id, in.Question, in.Context,
 				func(cits []rag.ChatCitation) {
 					b, _ := json.Marshal(cits)
 					fmt.Fprintf(w, "event: citations\ndata: %s\n\n", string(b))
@@ -804,7 +910,7 @@ func (r *Router) registerExtendedRoutes() {
 				},
 			)
 			if err != nil {
-				b, _ := json.Marshal(map[string]string{"error": err.Error()})
+				b, _ := json.Marshal(map[string]string{"error": "answer unavailable"})
 				fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(b))
 				flusher.Flush()
 				return
@@ -813,8 +919,10 @@ func (r *Router) registerExtendedRoutes() {
 			fmt.Fprintf(w, "event: done\ndata: %s\n\n", string(b))
 			flusher.Flush()
 		}))
-		r.mux.HandleFunc("POST /public/v1/sites/{handle}/ask", func(w http.ResponseWriter, req *http.Request) {
-			if !r.pubLimiter.Allow(req.RemoteAddr) || !r.askLimiter.Allow("ask:"+req.RemoteAddr) {
+		const sourceRoute = "POST /public/v1/sites/{handle}/ask/sources"
+		publicAsk := func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if !r.pubLimiter.Allow(req.RemoteAddr) {
 				w.Header().Set("Retry-After", "60")
 				domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "公共问答请求过于频繁，请稍后再试", nil))
 				return
@@ -840,7 +948,12 @@ func (r *Router) registerExtendedRoutes() {
 				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "question too long (max 1000 chars)", nil))
 				return
 			}
-			site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), handle, 50)
+			site, posts, err := r.svc.Pub.PublicEvidence(req.Context(), handle, in.Question, in.FocusSlug)
+			if err != nil {
+				domain.WriteError(w, "", err)
+				return
+			}
+			degraded, err := r.askBudget(req, site.ID, req.Pattern == sourceRoute)
 			if err != nil {
 				domain.WriteError(w, "", err)
 				return
@@ -862,7 +975,27 @@ func (r *Router) registerExtendedRoutes() {
 					Markdown:   md,
 				})
 			}
-			res, err := r.svc.Chat.AnswerPublicSite(
+			chat := r.svc.Chat
+			if req.Pattern == sourceRoute || degraded {
+				// Use only server-side published snapshots, with no model credentials.
+				chat = &rag.ChatService{}
+				in.SelectionText = ""
+			} else {
+				var cfg []byte
+				if err := r.svc.AdminPool.QueryRow(req.Context(), "SELECT public_qa_config FROM publication_sites WHERE id=$1", site.ID).Scan(&cfg); err != nil {
+					domain.WriteError(w, "", err)
+					return
+				}
+				if len(cfg) > 0 {
+					config, err := rag.ParsePublicQA(cfg)
+					if err != nil {
+						domain.WriteError(w, "", err)
+						return
+					}
+					chat = config.Chat()
+				}
+			}
+			res, err := chat.AnswerPublicSite(
 				req.Context(),
 				site.Handle,
 				docs,
@@ -877,8 +1010,31 @@ func (r *Router) registerExtendedRoutes() {
 				domain.WriteError(w, "", err)
 				return
 			}
+			if req.Pattern == sourceRoute || degraded {
+				if res.Citations == nil {
+					res.Citations = []rag.ChatCitation{}
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				type source struct {
+					rag.ChatCitation
+					URL        string `json:"url"`
+					Visibility string `json:"visibility"`
+				}
+				sources := make([]source, 0, len(res.Citations))
+				for _, cit := range res.Citations {
+					href := strings.TrimRight(r.svc.PublicBaseURL, "/") + "/blog/" + url.PathEscape(site.Handle) + "/" + url.PathEscape(cit.Slug)
+					sources = append(sources, source{cit, href, "public"})
+				}
+				if degraded {
+					res.Answer = "今日 AI 次数已用完，以下为原文检索结果。\n" + res.Answer
+				}
+				domain.WriteJSON(w, http.StatusOK, map[string]any{"degraded": degraded, "citations": res.Citations, "mode": "sources", "model": nil, "sources": sources, "answer": res.Answer})
+				return
+			}
 			domain.WriteJSON(w, http.StatusOK, res)
-		})
+		}
+		r.mux.HandleFunc("POST /public/v1/sites/{handle}/ask", publicAsk)
+		r.mux.HandleFunc(sourceRoute, publicAsk)
 		r.mux.HandleFunc("GET /api/v1/analytics/search-misses", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			misses, err := r.svc.RAG.ListSearchMisses(req.Context(), pc, 20)
 			if err != nil {
@@ -1165,4 +1321,19 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteJSON(w, http.StatusAccepted, res)
 		})
 	}
+}
+
+func expectedDocumentVersion(req *http.Request) ([]int, error) {
+	if len(req.Header.Values("If-Match")) == 0 {
+		return nil, nil
+	}
+	match := req.Header.Get("If-Match")
+	if len(match) > 1 && match[0] == '"' && match[len(match)-1] == '"' {
+		match = match[1 : len(match)-1]
+	}
+	v, err := strconv.Atoi(match)
+	if err != nil || v < 1 || len(req.Header.Values("If-Match")) != 1 {
+		return nil, domain.NewError(400, domain.ErrBadRequest, "invalid version", nil)
+	}
+	return []int{v}, nil
 }

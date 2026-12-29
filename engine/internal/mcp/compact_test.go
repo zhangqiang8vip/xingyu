@@ -126,11 +126,11 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer", "publisher", "admin"}}
 	bg := context.Background()
 
-	// Total surface <= 46, every non-core toolset <= 8, core = 12, names unique/dot-free, annotations complete.
+	// 46 existing tools plus attachment_upload, every non-core toolset <= 8, core = 12, names unique/dot-free, annotations complete.
 	allResp := srv.Dispatch(WithToolset(bg, "all"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	allTools := allResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(allTools) != 46 {
-		t.Fatalf("expected 46 total tools, got %d", len(allTools))
+	if len(allTools) != 47 {
+		t.Fatalf("expected 46 existing tools plus attachment_upload, got %d", len(allTools))
 	}
 	seen := map[string]bool{}
 	perToolset := map[string]int{}
@@ -154,6 +154,9 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 				t.Fatalf("tool %q missing bool annotation %s", td.Name, hint)
 			}
 		}
+	}
+	if !seen["attachment_upload"] || perToolset["admin"] != 7 {
+		t.Fatalf("expected attachment_upload and six existing admin tools: %v", perToolset)
 	}
 	if perToolset["core"] != 12 {
 		t.Fatalf("core toolset must be 12, got %d", perToolset["core"])

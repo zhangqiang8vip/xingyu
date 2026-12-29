@@ -1130,7 +1130,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				SET status = 'claimed', claimed_by_node = $4, claimed_at = NOW(), updated_at = NOW()
 				FROM picked
 				WHERE m.id = picked.id
-				RETURNING m.id, m.from_agent, m.to_agent, m.to_agents, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.metadata, m.created_at
+				RETURNING m.id, m.from_agent, m.to_agent, m.to_agents, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.metadata, m.created_at, m.conversation_id
 			`, room, claimFor, kindFilter, nodeID, limit)
 			if err != nil {
 				return err
@@ -1144,10 +1144,10 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				var id uuid.UUID
 				var fromA, toA, kind, status, body, claimedBy string
 				var toAs []string
-				var docID *uuid.UUID
+				var docID, conversationID *uuid.UUID
 				var metaBytes []byte
 				var ts time.Time
-				if rows.Scan(&id, &fromA, &toA, &toAs, &kind, &status, &docID, &body, &claimedBy, &metaBytes, &ts) == nil {
+				if rows.Scan(&id, &fromA, &toA, &toAs, &kind, &status, &docID, &body, &claimedBy, &metaBytes, &ts, &conversationID) == nil {
 					var metaMap map[string]any
 					_ = json.Unmarshal(metaBytes, &metaMap)
 					item := map[string]any{
@@ -1159,6 +1159,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 						"claimed_by_node": claimedBy,
 						"body":            body,
 						"at":              ts.Format(time.RFC3339),
+					}
+					if conversationID != nil {
+						item["conversation_id"] = *conversationID
 					}
 					if len(toAs) > 0 {
 						item["to_agents"] = toAs

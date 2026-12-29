@@ -174,7 +174,7 @@ func (r *Router) listPATs(w http.ResponseWriter, req *http.Request, pc *domain.P
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
 		return
 	}
-	opts := auth.PATListOptions{Limit: limit}
+	opts := auth.PATListOptions{Limit: limit, IncludeRevoked: req.URL.Query().Get("include_revoked") == "true"}
 	if cursor != nil {
 		opts.BeforeAt = cursor.at
 		opts.BeforeID = cursor.id

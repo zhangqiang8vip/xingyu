@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
 )
@@ -118,7 +119,16 @@ func (s *LocalVolumeStore) Delete(_ context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel, err := filepath.Rel(s.root, p)
+	if err != nil {
+		return err
+	}
+	if err := root.Remove(rel); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
@@ -182,7 +192,11 @@ func AllowedMIMEType(sniffed, filename string) (string, bool) {
 }
 
 // CreateUploadSession creates a pending blob record (Phase 1).
-func (s *Service) CreateUploadSession(ctx context.Context, pc *domain.PrincipalContext, filename string) (*BlobRecord, error) {
+func (s *Service) CreateUploadSession(ctx context.Context, pc *domain.PrincipalContext, filename string, targets ...*uuid.UUID) (*BlobRecord, error) {
+	var target *uuid.UUID
+	if len(targets) > 0 {
+		target = targets[0]
+	}
 	if filename == "" {
 		filename = "unnamed.bin"
 	}
@@ -200,25 +214,26 @@ func (s *Service) CreateUploadSession(ctx context.Context, pc *domain.PrincipalC
 	}
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			INSERT INTO blobs (id, tenant_id, content_sha256, object_key, storage_provider, mime_type, size_bytes, original_filename, lifecycle_state, uploaded_by)
-			VALUES ($1, $2, '', $3, $4, $5, 0, $6, 'pending', $7)
+			INSERT INTO blobs (id, tenant_id, content_sha256, object_key, storage_provider, mime_type, size_bytes, original_filename, lifecycle_state, uploaded_by,pending_document_id)
+			VALUES ($1, $2, '', $3, $4, $5, 0, $6, 'pending', $7,$8)
 			RETURNING created_at
-		`, rec.ID, rec.TenantID, rec.ObjectKey, rec.StorageProvider, rec.MIMEType, rec.OriginalFilename, rec.UploadedBy).Scan(&rec.CreatedAt)
+		`, rec.ID, rec.TenantID, rec.ObjectKey, rec.StorageProvider, rec.MIMEType, rec.OriginalFilename, rec.UploadedBy, target).Scan(&rec.CreatedAt)
 	})
 	if err != nil {
-		return nil, err
+		return nil, domain.WrapError(503, domain.ErrInternal, "upload metadata unavailable", err)
 	}
 	return rec, nil
 }
 
 // WriteAndFinalize streams content to BlobStore, validates Magic Bytes & size, and finalizes (Phase 2).
-func (s *Service) WriteAndFinalize(ctx context.Context, pc *domain.PrincipalContext, blobID uuid.UUID, r io.Reader, allowWidgetCode bool) (*BlobRecord, error) {
+func (s *Service) WriteAndFinalize(ctx context.Context, pc *domain.PrincipalContext, blobID uuid.UUID, r io.Reader, allowWidgetCode bool, guards ...*auth.Service) (saved *BlobRecord, failure error) {
+	var target *uuid.UUID
 	var rec BlobRecord
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT id, tenant_id, object_key, storage_provider, original_filename, lifecycle_state, uploaded_by, created_at
+			SELECT id, tenant_id, object_key, storage_provider, original_filename, lifecycle_state, uploaded_by, created_at,pending_document_id
 			FROM blobs WHERE id = $1
-		`, blobID).Scan(&rec.ID, &rec.TenantID, &rec.ObjectKey, &rec.StorageProvider, &rec.OriginalFilename, &rec.LifecycleState, &rec.UploadedBy, &rec.CreatedAt)
+		`, blobID).Scan(&rec.ID, &rec.TenantID, &rec.ObjectKey, &rec.StorageProvider, &rec.OriginalFilename, &rec.LifecycleState, &rec.UploadedBy, &rec.CreatedAt, &target)
 	})
 	if err != nil {
 		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "blob session not found", err)
@@ -230,13 +245,32 @@ func (s *Service) WriteAndFinalize(ctx context.Context, pc *domain.PrincipalCont
 		return nil, domain.NewError(http.StatusConflict, domain.ErrConflict, "blob is not in pending state", nil)
 	}
 
+	// Concurrent retries must not overwrite or remove the winning upload.
+	rec.ObjectKey += "/" + domain.NewID().String()
+	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO blob_cleanup(tenant_id,blob_id,object_key,operation,status) VALUES($1,$2,$3,'upload_rollback','writing')", pc.TenantID, blobID, rec.ObjectKey)
+		return err
+	})
+	if err != nil {
+		return nil, domain.NewError(503, domain.ErrInternal, "upload tracker unavailable", nil)
+	}
+	defer func() {
+		if failure == nil {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, e := s.reconcile(cleanup, pc.TenantID, rec.ObjectKey, true, true); e != nil {
+			failure = domain.NewError(503, domain.ErrInternal, "upload reconciliation required for "+blobID.String(), map[string]any{"attachment_id": blobID})
+		}
+	}()
 	limited := io.LimitReader(r, s.maxUploadBytes+1)
 	size, shaHex, sniffed, err := s.store.Put(ctx, rec.ObjectKey, limited)
 	if err != nil {
 		return nil, domain.WrapError(http.StatusInternalServerError, domain.ErrInternal, "store blob failed", err)
 	}
 	if size > s.maxUploadBytes {
-		_ = s.store.Delete(ctx, rec.ObjectKey)
+
 		return nil, domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrQuotaExceeded, "upload exceeds max size limit", nil)
 	}
 	mimeType := sniffed
@@ -244,7 +278,7 @@ func (s *Service) WriteAndFinalize(ctx context.Context, pc *domain.PrincipalCont
 		var ok bool
 		mimeType, ok = AllowedMIMEType(sniffed, rec.OriginalFilename)
 		if !ok {
-			_ = s.store.Delete(ctx, rec.ObjectKey)
+
 			return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrInvalidBlobMIME, "disallowed file MIME type: "+sniffed, nil)
 		}
 	}
@@ -257,16 +291,59 @@ func (s *Service) WriteAndFinalize(ctx context.Context, pc *domain.PrincipalCont
 	rec.FinalizedAt = &now
 
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			UPDATE blobs
-			SET content_sha256 = $2, mime_type = $3, size_bytes = $4, lifecycle_state = 'finalized', finalized_at = $5
+		var head uuid.UUID
+		if target != nil {
+			if len(guards) == 0 || guards[0] == nil {
+				return domain.NewError(403, domain.ErrForbiddenACL, "document authorization required", nil)
+			}
+			var space uuid.UUID
+			err := tx.QueryRow(ctx, "SELECT space_id,head_version_id FROM documents WHERE id=$1 AND deleted_at IS NULL AND lifecycle_status='active' FOR UPDATE", *target).Scan(&space, &head)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.NewError(404, domain.ErrNotFound, "document unavailable", nil)
+			}
+			if err != nil {
+				return err
+			}
+			if _, err = guards[0].AuthorizeSpaceTx(ctx, tx, pc, space, "editor"); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `
+ UPDATE blobs
+ SET pending_document_id=NULL,unbound_at=now(),object_key=$6,content_sha256 = $2, mime_type = $3, size_bytes = $4, lifecycle_state = 'finalized', finalized_at = $5
 			WHERE id = $1 AND lifecycle_state = 'pending'
-		`, rec.ID, rec.ContentSHA256, rec.MIMEType, rec.SizeBytes, now)
-		return err
+		`, rec.ID, rec.ContentSHA256, rec.MIMEType, rec.SizeBytes, now, rec.ObjectKey)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return domain.NewError(409, domain.ErrConflict, "upload already completed", nil)
+		}
+		if target != nil {
+			_, err = tx.Exec(ctx, "INSERT INTO blob_refs(tenant_id,blob_id,document_id,document_version_id,purpose) VALUES($1,$2,$3,$4,'attachment')", pc.TenantID, rec.ID, *target, head)
+			if err != nil {
+				return err
+			}
+		}
+		tag, err = tx.Exec(ctx, "DELETE FROM blob_cleanup WHERE tenant_id=$1 AND object_key=$2 AND status='writing'", pc.TenantID, rec.ObjectKey)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return domain.NewError(409, domain.ErrConflict, "upload lease expired", nil)
+		}
+		if len(guards) > 0 && guards[0] != nil {
+			return guards[0].WriteAuditTx(ctx, tx, pc, "attachment.upload", "blob", &blobID, "allow", "", map[string]any{"document_id": target})
+		}
+		return nil
 	})
 	if err != nil {
-		_ = s.store.Delete(ctx, rec.ObjectKey)
-		return nil, err
+
+		var app *domain.AppError
+		if errors.As(err, &app) {
+			return nil, err
+		}
+		return nil, domain.WrapError(503, domain.ErrInternal, "upload metadata unavailable", err)
 	}
 	return &rec, nil
 }
@@ -332,39 +409,4 @@ func (s *Service) BlobAccess(ctx context.Context, tenantID, blobID uuid.UUID) (*
 		return nil, err
 	}
 	return info, nil
-}
-
-// CleanupOrphans deletes stale pending blobs (>24h) and unreferenced orphan_marked blobs.
-func (s *Service) CleanupOrphans(ctx context.Context, adminPool *db.Pool) (int, error) {
-	rows, err := adminPool.Query(ctx, `
-		SELECT id, object_key FROM blobs
-		WHERE (lifecycle_state = 'pending' AND created_at < NOW() - INTERVAL '24 hours')
-		   OR (lifecycle_state = 'orphan_marked' AND created_at < NOW() - INTERVAL '7 days')
-		LIMIT 100
-	`)
-	if err != nil {
-		return 0, err
-	}
-	type item struct {
-		id  uuid.UUID
-		key string
-	}
-	var items []item
-	for rows.Next() {
-		var it item
-		if rows.Scan(&it.id, &it.key) == nil {
-			items = append(items, it)
-		}
-	}
-	rows.Close()
-
-	deleted := 0
-	for _, it := range items {
-		_ = s.store.Delete(ctx, it.key)
-		_, err := adminPool.Exec(ctx, `UPDATE blobs SET lifecycle_state = 'deleted', deleted_at = NOW() WHERE id = $1`, it.id)
-		if err == nil {
-			deleted++
-		}
-	}
-	return deleted, nil
 }

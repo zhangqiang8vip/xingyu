@@ -441,6 +441,7 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 
 	mcpSrv := mcp.NewServer(authSvc, spaceSvc, docSvc, ragSvc, memSvc, pubSvc, taskRuntime, catalog)
 	mcpSrv.SetDB(appPool)
+	mcpSrv.SetBlob(blobSvc)
 	mcpSrv.SetAdminPool(adminPool)
 	mcpSrv.SetFeatures(features)
 	mcpSrv.SetSSE(sseHub)

@@ -14,14 +14,16 @@ import (
 )
 
 type LoginResult struct {
-	SessionToken string    `json:"session_token"`
-	CSRFToken    string    `json:"csrf_token"`
-	PrincipalID  uuid.UUID `json:"principal_id"`
-	TenantID     uuid.UUID `json:"tenant_id"`
-	Email        string    `json:"email"`
-	Handle       string    `json:"handle"`
-	DisplayName  string    `json:"display_name"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	PasswordTime  time.Duration `json:"-"`
+	WorkspaceTime time.Duration `json:"-"`
+	SessionToken  string        `json:"session_token"`
+	CSRFToken     string        `json:"csrf_token"`
+	PrincipalID   uuid.UUID     `json:"principal_id"`
+	TenantID      uuid.UUID     `json:"tenant_id"`
+	Email         string        `json:"email"`
+	Handle        string        `json:"handle"`
+	DisplayName   string        `json:"display_name"`
+	ExpiresAt     time.Time     `json:"expires_at"`
 }
 
 // LoginPassword authenticates a human user with Argon2id and creates a revocable auth_sessions record.
@@ -47,6 +49,7 @@ func (s *Service) LoginPassword(ctx context.Context, email, password, userAgent,
 		WHERE p.email = $1 AND c.credential_type = 'password' AND c.revoked_at IS NULL
 		LIMIT 1
 	`, email).Scan(&principalID, &tenantID, &handle, &displayName, &secretHash, &status)
+	start := time.Now()
 	if errors.Is(err, pgx.ErrNoRows) || !security.VerifyPassword(password, secretHash) {
 		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "invalid email or password", nil)
 	}
@@ -56,6 +59,12 @@ func (s *Service) LoginPassword(ctx context.Context, email, password, userAgent,
 	if status != "active" {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "account is disabled", nil)
 	}
+	passwordTime := time.Since(start)
+	start = time.Now()
+	if err = s.ensurePersonalRoot(ctx, tenantID, principalID); err != nil {
+		return nil, err
+	}
+	workspaceTime := time.Since(start)
 
 	rawSess := "xy_sess_" + domain.RandomHex(24)
 	csrf := domain.RandomHex(16)
@@ -68,14 +77,16 @@ func (s *Service) LoginPassword(ctx context.Context, email, password, userAgent,
 		return nil, err
 	}
 	return &LoginResult{
-		SessionToken: rawSess,
-		CSRFToken:    csrf,
-		PrincipalID:  principalID,
-		TenantID:     tenantID,
-		Email:        email,
-		Handle:       handle,
-		DisplayName:  displayName,
-		ExpiresAt:    exp,
+		PasswordTime:  passwordTime,
+		WorkspaceTime: workspaceTime,
+		SessionToken:  rawSess,
+		CSRFToken:     csrf,
+		PrincipalID:   principalID,
+		TenantID:      tenantID,
+		Email:         email,
+		Handle:        handle,
+		DisplayName:   displayName,
+		ExpiresAt:     exp,
 	}, nil
 }
 
@@ -234,8 +245,18 @@ func (s *Service) ResetPassword(ctx context.Context, token, password string) err
 	if tag.RowsAffected() != 1 {
 		return domain.NewError(http.StatusConflict, domain.ErrConflict, "密码记录不可用", nil)
 	}
-	if _, err = tx.Exec(ctx, "UPDATE auth_sessions SET revoked_at=NOW() WHERE principal_id=$1 AND revoked_at IS NULL", pid); err != nil {
-		return err
+	// A recovered account must not leave a copied personal token, refresh
+	// grant, pending authorization code or another outstanding reset usable.
+	for _, q := range []string{
+		"UPDATE auth_sessions SET revoked_at=NOW() WHERE principal_id=$1 AND revoked_at IS NULL",
+		"UPDATE principal_credentials SET revoked_at=NOW() WHERE principal_id=$1 AND credential_type='pat' AND revoked_at IS NULL",
+		"UPDATE oauth_grants SET revoked_at=NOW() WHERE principal_id=$1 AND revoked_at IS NULL",
+		"UPDATE password_reset_tokens SET used_at=NOW() WHERE principal_id=$1 AND used_at IS NULL",
+		"UPDATE principals SET authorization_epoch=authorization_epoch+1, updated_at=now() WHERE id=$1",
+	} {
+		if _, err = tx.Exec(ctx, q, pid); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
@@ -251,6 +272,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password string) err
 }
 
 type PATSummary struct {
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
 	ID           uuid.UUID  `json:"id"`
 	Label        string     `json:"label"`
 	Scopes       []string   `json:"scopes"`
@@ -269,9 +291,10 @@ const (
 // PATListOptions selects one keyset page of active PATs ordered by
 // (created_at DESC, id DESC). Limit must be within [1, PATListMaxLimit].
 type PATListOptions struct {
-	Limit    int
-	BeforeAt time.Time
-	BeforeID uuid.UUID
+	IncludeRevoked bool
+	Limit          int
+	BeforeAt       time.Time
+	BeforeID       uuid.UUID
 }
 
 // PATPage is one keyset page of PATs plus the caller's total for the tenant.
@@ -292,8 +315,15 @@ func (s *Service) ListPATsPage(ctx context.Context, pc *domain.PrincipalContext,
 	hasBefore := opts.BeforeID != uuid.Nil
 	page := &PATPage{PATs: []PATSummary{}}
 	const ownerFilter = `principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat' AND revoked_at IS NULL`
+	if opts.IncludeRevoked {
+		return s.patPage(ctx, pc, opts, limit, hasBefore, page, `principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat'`)
+	}
+	return s.patPage(ctx, pc, opts, limit, hasBefore, page, ownerFilter)
+}
+
+func (s *Service) patPage(ctx context.Context, pc *domain.PrincipalContext, opts PATListOptions, limit int, hasBefore bool, page *PATPage, ownerFilter string) (*PATPage, error) {
 	rows, err := s.adminPool.Query(ctx, `
-		SELECT id, label, scopes, tool_profiles, last_used_at, expires_at, created_at
+		SELECT id, label, scopes, tool_profiles, last_used_at, expires_at, created_at, revoked_at
 		FROM principal_credentials
 		WHERE `+ownerFilter+`
 		  AND (NOT $3::boolean
@@ -307,7 +337,7 @@ func (s *Service) ListPATsPage(ctx context.Context, pc *domain.PrincipalContext,
 	}
 	for rows.Next() {
 		var p PATSummary
-		if err := rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt, &p.RevokedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -388,18 +389,46 @@ func (s *Service) CreatePAT(ctx context.Context, pc *domain.PrincipalContext, la
 	}
 	id := domain.NewID()
 	prefix := "xy_pat_" + domain.RandomHex(4)
-	plain := prefix + "_" + domain.RandomHex(24)
+	plain := prefix + domain.RandomHex(28)
 	hash := security.SHA256Hex(plain)
 	var exp *time.Time
 	if ttlDays > 0 {
 		t := time.Now().UTC().Add(time.Duration(ttlDays) * 24 * time.Hour)
 		exp = &t
 	}
-	_, err := s.adminPool.Exec(ctx, `
+	tx, err := s.adminPool.Begin(ctx)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize issuance per owner. Count in a separate statement so a
+	// waiter sees the preceding issuer's commit under READ COMMITTED.
+	var owner uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT id FROM principals
+		WHERE id=$1 AND status='active' FOR UPDATE`,
+		pc.EffectiveUserID()).Scan(&owner)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	var active int
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM principal_credentials
+		WHERE principal_id=$1 AND tenant_id=$2 AND credential_type='pat'
+		  AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())`,
+		owner, pc.TenantID).Scan(&active)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	if active >= 30 {
+		return uuid.Nil, "", domain.NewError(http.StatusConflict, domain.ErrConflict, "active PAT limit reached", nil)
+	}
+	_, err = tx.Exec(ctx, `
 		INSERT INTO principal_credentials (id, principal_id, tenant_id, credential_type, identifier, secret_hash, scopes, tool_profiles, allowed_space_ids, label, expires_at)
 		VALUES ($1, $2, $3, 'pat', $4, $5, $6, $7, $8, $9, $10)
 	`, id, pc.EffectiveUserID(), pc.TenantID, prefix, hash, scopes, profiles, allowedSpaces, label, exp)
 	if err != nil {
+		return uuid.Nil, "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, "", err
 	}
 	return id, plain, nil
@@ -415,8 +444,8 @@ func (s *Service) RevokePAT(ctx context.Context, pc *domain.PrincipalContext, cr
 
 	tag, err := tx.Exec(ctx, `
 		UPDATE principal_credentials SET revoked_at = NOW()
-		WHERE id = $1 AND principal_id = $2 AND revoked_at IS NULL
-	`, credID, pc.EffectiveUserID())
+		WHERE id = $1 AND principal_id = $2 AND tenant_id = $3 AND credential_type='pat' AND revoked_at IS NULL
+	`, credID, pc.EffectiveUserID(), pc.TenantID)
 	if err != nil {
 		return err
 	}
@@ -425,6 +454,40 @@ func (s *Service) RevokePAT(ctx context.Context, pc *domain.PrincipalContext, cr
 	}
 	_, _ = tx.Exec(ctx, `UPDATE principals SET authorization_epoch = authorization_epoch + 1, updated_at = NOW() WHERE id = $1`, pc.EffectiveUserID())
 	return tx.Commit(ctx)
+}
+
+// ReplacePAT rotates an active secret without extending its lifetime, or permanently removes it.
+func (s *Service) ReplacePAT(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID, remove bool) (string, error) {
+	tx, err := s.adminPool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const owned = " WHERE id=$1 AND tenant_id=$2 AND principal_id=$3 AND credential_type='pat'"
+	query := "DELETE FROM principal_credentials" + owned
+	args := []any{id, pc.TenantID, pc.EffectiveUserID()}
+	plain := ""
+	if !remove {
+		prefix := "xy_pat_" + domain.RandomHex(4)
+		plain = prefix + domain.RandomHex(28)
+		query = "UPDATE principal_credentials SET identifier=$4,secret_hash=$5,last_used_at=NULL" + owned +
+			" AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())"
+		args = append(args, prefix, security.SHA256Hex(plain))
+	}
+	tag, err := tx.Exec(ctx, query, args...)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() != 1 {
+		return "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "PAT not found", nil)
+	}
+	if _, err = tx.Exec(ctx, "UPDATE principals SET authorization_epoch=authorization_epoch+1,updated_at=NOW() WHERE id=$1", pc.EffectiveUserID()); err != nil {
+		return "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return plain, nil
 }
 
 // CreateDelegation creates a dedicated Agent Principal (if needed) and binds a scoped delegation to the human delegator.
@@ -520,6 +583,20 @@ func (s *Service) AuthorizeSpace(ctx context.Context, pc *domain.PrincipalContex
 	if pc == nil {
 		return "", domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
 	}
+	var role string
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var err error
+		role, err = s.AuthorizeSpaceTx(ctx, tx, pc, spaceID, minRole)
+		return err
+	})
+	return role, err
+}
+
+// AuthorizeSpaceTx checks access inside the caller's tenant transaction.
+func (s *Service) AuthorizeSpaceTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, spaceID uuid.UUID, minRole string) (string, error) {
+	if pc == nil {
+		return "", domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
 	// Check PAT/delegation space whitelist ceiling
 	if len(pc.AllowedSpaceIDs) > 0 {
 		allowed := false
@@ -537,13 +614,14 @@ func (s *Service) AuthorizeSpace(ctx context.Context, pc *domain.PrincipalContex
 	var denied bool
 	var maxRank int
 	var bestRole string
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 			WITH effective_ancestors AS (
 				SELECT sc.ancestor_id, sc.depth
 				FROM space_closure sc
-				WHERE sc.descendant_id = $1
-				  AND NOT EXISTS (
+				JOIN spaces target ON target.id=sc.descendant_id
+                JOIN workspaces ws ON ws.id=target.workspace_id AND ws.archived_at IS NULL
+                WHERE sc.descendant_id = $1
+                  AND NOT EXISTS (
 					SELECT 1
 					FROM space_closure mid
 					JOIN spaces s_mid ON s_mid.id = mid.ancestor_id
@@ -577,7 +655,6 @@ func (s *Service) AuthorizeSpace(ctx context.Context, pc *domain.PrincipalContex
 				END) FILTER (WHERE effect = 'allow'), 0)
 			FROM matched
 		`, spaceID, pc.EffectiveUserID(), pc.ActorID).Scan(&denied, &maxRank)
-	})
 	if err != nil {
 		return "", err
 	}
@@ -602,7 +679,8 @@ func (s *Service) ReadableSpaceIDs(ctx context.Context, pc *domain.PrincipalCont
 				SELECT sc.descendant_id AS space_id, sc.ancestor_id
 				FROM space_closure sc
 				JOIN spaces s_desc ON s_desc.id = sc.descendant_id
-				WHERE s_desc.deleted_at IS NULL
+				JOIN workspaces ws ON ws.id=s_desc.workspace_id AND ws.archived_at IS NULL
+                WHERE s_desc.deleted_at IS NULL
 				  AND NOT EXISTS (
 					SELECT 1
 					FROM space_closure mid
@@ -677,6 +755,10 @@ func (s *Service) GrantACL(ctx context.Context, pc *domain.PrincipalContext, sub
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'direct', 'active', $9)
 		`, grantID, pc.TenantID, in.subjectType, in.subjectID, in.resourceType, in.resourceID, in.role, in.effect, pc.EffectiveUserID())
 		if err != nil {
+			var check interface{ SQLState() string }
+			if in.resourceType == "workspace" && errors.As(err, &check) && check.SQLState() == "23514" {
+				return aclForbidden("personal workspace cannot be shared")
+			}
 			return err
 		}
 		newEpoch = s.bumpResourceEpochTx(ctx, tx, in.resourceType, in.resourceID)
@@ -748,16 +830,34 @@ func (s *Service) bumpResourceEpochTx(ctx context.Context, tx pgx.Tx, resourceTy
 }
 
 // WriteAuditTx appends an immutable audit record inside an active tenant transaction.
+type auditReceiptKey struct{}
+
+// CaptureAuditReceipt tracks the last successful audit insert within a tool call.
+// The caller may expose it only after the operation and its transaction succeed.
+func CaptureAuditReceipt(ctx context.Context) (context.Context, func() *uuid.UUID) {
+	var id atomic.Pointer[uuid.UUID]
+	return context.WithValue(ctx, auditReceiptKey{}, &id), id.Load
+}
+
 func (s *Service) WriteAuditTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, action, resourceType string, resourceID *uuid.UUID, result, reason string, meta map[string]any) error {
+	_, err := s.WriteAuditReceiptTx(ctx, tx, pc, action, resourceType, resourceID, result, reason, meta)
+	return err
+}
+
+func (s *Service) WriteAuditReceiptTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, action, resourceType string, resourceID *uuid.UUID, result, reason string, meta map[string]any) (uuid.UUID, error) {
 	if meta == nil {
 		meta = map[string]any{}
 	}
 	b, _ := json.Marshal(meta)
+	id := domain.NewID()
 	_, err := tx.Exec(ctx, `
 		INSERT INTO audit_events (id, tenant_id, actor_principal_id, on_behalf_of_principal_id, action, resource_type, resource_id, result, reason_code, request_id, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, domain.NewID(), pc.TenantID, pc.ActorID, pc.OnBehalfOfID, action, resourceType, resourceID, result, reason, pc.RequestID, b)
-	return err
+	`, id, pc.TenantID, pc.ActorID, pc.OnBehalfOfID, action, resourceType, resourceID, result, reason, pc.RequestID, b)
+	if out, ok := ctx.Value(auditReceiptKey{}).(*atomic.Pointer[uuid.UUID]); ok && err == nil {
+		out.Store(&id)
+	}
+	return id, err
 }
 
 func intersectUUIDs(a, b []uuid.UUID) []uuid.UUID {
@@ -772,4 +872,19 @@ func intersectUUIDs(a, b []uuid.UUID) []uuid.UUID {
 		}
 	}
 	return out
+}
+
+func (s *Service) SavePageTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, slug, title, subtitle, markdown string) error {
+	if !(pc.HasScope(ScopeAdminManage) || pc.HasScope("admin")) || len(pc.AllowedSpaceIDs) > 0 {
+		return domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "site administration required", nil)
+	}
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `INSERT INTO site_pages (tenant_id,slug,title,subtitle,content_markdown)
+ VALUES ($1,$2,$3,$4,$5)
+ ON CONFLICT (tenant_id,slug) DO UPDATE SET title=EXCLUDED.title, subtitle=EXCLUDED.subtitle,
+ content_markdown=EXCLUDED.content_markdown,updated_at=NOW() RETURNING id`, pc.TenantID, slug, title, subtitle, markdown).Scan(&id)
+	if err != nil {
+		return err
+	}
+	return s.WriteAuditTx(ctx, tx, pc, "page.update", "site_page", &id, "allow", "", nil)
 }

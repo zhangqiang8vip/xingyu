@@ -202,6 +202,10 @@ func (r *Router) createOrganizationUnit(w http.ResponseWriter, req *http.Request
 		}
 		if in.ParentUnitID != nil {
 			if err := requireOrgUnitInOrganization(req.Context(), tx, pc.TenantID, orgID, *in.ParentUnitID, "parent_unit_id"); err != nil {
+				var app *domain.AppError
+				if errors.As(err, &app) && app.HTTPStatus == 400 {
+					return domain.NewError(409, domain.ErrConflict, "parent must belong to organization", nil)
+				}
 				return err
 			}
 		}
@@ -387,8 +391,11 @@ func (r *Router) deleteOrganizationUnit(w http.ResponseWriter, req *http.Request
 		return
 	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(req.Context(), `DELETE FROM organization_units WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, unitID, orgID, pc.TenantID)
-		return err
+		tag, err := tx.Exec(req.Context(), `DELETE FROM organization_units WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, unitID, orgID, pc.TenantID)
+		if err == nil && tag.RowsAffected() == 0 {
+			return domain.NewError(404, domain.ErrNotFound, "unit not found", nil)
+		}
+		return unitConstraintError(err)
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)

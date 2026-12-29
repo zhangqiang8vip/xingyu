@@ -800,7 +800,15 @@ func (c *ChatService) AnswerPublicSite(
 			score float64
 		}
 		var hits []candidateHit
-		broad := isBroadFocusIntent(q) && focusSlug == ""
+		// Remove generic overview wording before deciding whether a question
+		// has a specific topic. Never pad topic results with unrelated posts.
+		topic := strings.NewReplacer("这个网站", "", "网站", "", "本站", "", "主要", "", "关于", "", "哪些", "", "分享", "", "技术经验", "", "有什么", "", "相关的", "", "技术实践", "", "什么", "", "都", "", "有", "", "了", "", "和", "").Replace(q)
+		keywords := extractQueryTokens(topic)
+		overview := strings.Contains(q, "网站") || strings.Contains(q, "本站")
+		if overview && len(keywords) > 0 {
+			tokens = keywords
+		}
+		broad := (isBroadFocusIntent(q) || overview && len(keywords) == 0) && focusSlug == ""
 		for _, d := range docs {
 			if focusSlug != "" && d.Slug == focusSlug {
 				continue

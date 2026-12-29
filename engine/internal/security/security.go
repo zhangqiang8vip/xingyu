@@ -300,6 +300,16 @@ func NewRateLimiter(rpm int) *RateLimiter {
 	}
 }
 
+// Refund returns a single successful login's reservation. Concurrent failed
+// attempts against the same account still consume their own budget.
+func (rl *RateLimiter) Refund(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if b := rl.buckets[key]; b != nil && b.tokens < float64(rl.rpm) {
+		b.tokens++
+	}
+}
+
 func (rl *RateLimiter) Allow(key string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

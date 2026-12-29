@@ -36,6 +36,10 @@ func (r *Router) listSpaceDocuments(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	if req.URL.Query().Has("scope") {
+		r.spaceReading(w, req, pc, id, limit)
+		return
+	}
 	var listCursor *doc.DocumentListCursor
 	if rawCursor := strings.TrimSpace(req.URL.Query().Get("cursor")); rawCursor != "" {
 		c, ok := doc.DecodeDocumentListCursor(rawCursor)

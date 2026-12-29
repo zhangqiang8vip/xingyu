@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -20,6 +19,7 @@ import (
 	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/components"
 	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/doc"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/rag"
 	"github.com/xingyu/engine/internal/security"
@@ -65,7 +65,15 @@ func (a *AuthorCredit) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type ReaderLink struct {
+	PublicID uuid.UUID `json:"publicId"`
+	Slug     string    `json:"slug"`
+	Title    string    `json:"title"`
+}
+
 type Publication struct {
+	Previous             *ReaderLink    `json:"-"`
+	Next                 *ReaderLink    `json:"-"`
 	ID                   uuid.UUID      `json:"id"`
 	SiteID               uuid.UUID      `json:"site_id"`
 	LogicalPublicationID uuid.UUID      `json:"logical_publication_id"`
@@ -88,70 +96,11 @@ type Publication struct {
 	WithdrawnAt          *time.Time     `json:"withdrawn_at,omitempty"`
 }
 
-type publicListCacheEntry struct {
-	site      *Site
-	posts     []Publication
-	expiresAt time.Time
-}
-
-type publicListInflight struct {
-	done  chan struct{}
-	site  *Site
-	posts []Publication
-	err   error
-}
-
-type publicBlobCacheEntry struct {
-	tenantID  uuid.UUID
-	ok        bool
-	expiresAt time.Time
-}
-
-type publicBlobInflight struct {
-	done     chan struct{}
-	tenantID uuid.UUID
-	ok       bool
-}
-
-type publicPostCacheEntry struct {
-	site      *Site
-	post      *Publication
-	expiresAt time.Time
-}
-
-type publicPostInflight struct {
-	done chan struct{}
-	site *Site
-	post *Publication
-	err  error
-}
-
 type Service struct {
-	appPool      *db.Pool
-	authSvc      *auth.Service
-	catalog      *components.Catalog
-	publicBase   string
-	listMu       sync.Mutex
-	listCache    map[string]publicListCacheEntry
-	listInflight map[string]*publicListInflight
-	blobMu       sync.Mutex
-	blobCache    map[uuid.UUID]publicBlobCacheEntry
-	blobInflight map[uuid.UUID]*publicBlobInflight
-	postMu       sync.Mutex
-	postCache    map[string]publicPostCacheEntry
-	postInflight map[string]*publicPostInflight
-}
-
-func (s *Service) invalidatePublicListCache() {
-	s.listMu.Lock()
-	s.listCache = nil
-	s.listMu.Unlock()
-	s.blobMu.Lock()
-	s.blobCache = nil
-	s.blobMu.Unlock()
-	s.postMu.Lock()
-	s.postCache = nil
-	s.postMu.Unlock()
+	appPool    *db.Pool
+	authSvc    *auth.Service
+	catalog    *components.Catalog
+	publicBase string
 }
 
 func NewService(appPool *db.Pool, authSvc *auth.Service, catalog *components.Catalog, publicBase string) *Service {
@@ -164,6 +113,7 @@ func NewService(appPool *db.Pool, authSvc *auth.Service, catalog *components.Cat
 }
 
 type PublishInput struct {
+	RequireHead       bool           `json:"-"`
 	SiteID            uuid.UUID      `json:"site_id"`
 	DocumentID        uuid.UUID      `json:"document_id"`
 	DocumentVersionID uuid.UUID      `json:"document_version_id"`
@@ -286,12 +236,18 @@ func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in P
 		if err := tx.QueryRow(ctx, `SELECT handle FROM publication_sites WHERE id = $1 AND status = 'active'`, in.SiteID).Scan(&siteHandle); err != nil {
 			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "publication site not found", err)
 		}
-		return tx.QueryRow(ctx, `
-			SELECT d.space_id, dv.title, COALESCE(dv.snapshot_markdown, d.content_markdown)
+		var revision int
+		if err := tx.QueryRow(ctx, `
+			SELECT d.space_id, dv.title, dv.version
 			FROM documents d
 			JOIN document_versions dv ON dv.id = $2 AND dv.document_id = d.id
 			WHERE d.id = $1 AND d.deleted_at IS NULL
-		`, in.DocumentID, in.DocumentVersionID).Scan(&spaceID, &title, &md)
+		`, in.DocumentID, in.DocumentVersionID).Scan(&spaceID, &title, &revision); err != nil {
+			return err
+		}
+		var readErr error
+		md, readErr = doc.ReconstructTx(ctx, tx, in.DocumentID, revision)
+		return readErr
 	})
 	if err != nil {
 		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "document version not found", err)
@@ -325,12 +281,18 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 	var tags []string
 	var e2eeEnabled bool
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			SELECT d.workspace_id, d.space_id, dv.title, d.summary, COALESCE(dv.snapshot_markdown, d.content_markdown), d.tags, d.e2ee_enabled
+		var revision int
+		if err := tx.QueryRow(ctx, `
+			SELECT d.workspace_id, d.space_id, dv.title, d.summary, dv.version, d.tags, d.e2ee_enabled
 			FROM documents d
 			JOIN document_versions dv ON dv.id = $2 AND dv.document_id = d.id
 			WHERE d.id = $1 AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
-		`, in.DocumentID, in.DocumentVersionID).Scan(&workspaceID, &spaceID, &title, &summary, &md, &tags, &e2eeEnabled)
+		`, in.DocumentID, in.DocumentVersionID).Scan(&workspaceID, &spaceID, &title, &summary, &revision, &tags, &e2eeEnabled); err != nil {
+			return err
+		}
+		var readErr error
+		md, readErr = doc.ReconstructTx(ctx, tx, in.DocumentID, revision)
+		return readErr
 	})
 	if err != nil {
 		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "document version not found", err)
@@ -352,6 +314,15 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 	var publishedAt time.Time
 
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Serialize publishing against document updates, transfers and deletion.
+		var head uuid.UUID
+		errLock := tx.QueryRow(ctx, "SELECT head_version_id FROM documents WHERE id=$1 AND space_id=$2 AND deleted_at IS NULL AND lifecycle_status='active' AND e2ee_enabled=$3 FOR UPDATE", in.DocumentID, spaceID, e2eeEnabled).Scan(&head)
+		if errors.Is(errLock, pgx.ErrNoRows) || (errLock == nil && in.RequireHead && head != in.DocumentVersionID) {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "document version changed", nil)
+		}
+		if errLock != nil {
+			return errLock
+		}
 		// Check if this (site_id, source_document_id) already has a logical_publication_id
 		var existingLogical uuid.UUID
 		var maxRev int
@@ -364,7 +335,20 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 		if err == nil {
 			logicalID = existingLogical
 			rev = maxRev + 1
-			_, _ = tx.Exec(ctx, `UPDATE publications SET is_current = FALSE WHERE logical_publication_id = $1 AND is_current = TRUE`, logicalID)
+			if in.Visibility == "public" {
+				// Remember only formerly public names. Never make a draft, unlisted
+				// name or an alias of another publication discoverable.
+				if _, err := tx.Exec(ctx, `INSERT INTO publication_redirects(tenant_id,site_id,old_slug,target_logical_pub_id,target_slug,http_code)
+ SELECT tenant_id,site_id,slug,logical_publication_id,$2,301 FROM publications
+ WHERE logical_publication_id=$1 AND is_current AND withdrawn_at IS NULL AND visibility='public' AND slug<>$2
+ ON CONFLICT(site_id,old_slug) DO UPDATE SET target_slug=EXCLUDED.target_slug
+ WHERE publication_redirects.target_logical_pub_id=EXCLUDED.target_logical_pub_id`, logicalID, in.Slug); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, `UPDATE publications SET is_current = FALSE WHERE logical_publication_id = $1 AND is_current = TRUE`, logicalID); err != nil {
+				return err
+			}
 		} else {
 			logicalID = domain.NewID()
 			rev = 1
@@ -424,7 +408,7 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 	if err != nil {
 		return nil, err
 	}
-	s.invalidatePublicListCache()
+
 	return &Publication{
 		ID:                   pubID,
 		SiteID:               in.SiteID,
@@ -447,14 +431,31 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 
 // Retract immediately blocks public access, bumps security_epoch, and purges public chunks.
 func (s *Service) Retract(ctx context.Context, pc *domain.PrincipalContext, logicalPubID uuid.UUID) error {
+	return s.RetractVersion(ctx, pc, logicalPubID, uuid.Nil)
+}
+func (s *Service) RetractVersion(ctx context.Context, pc *domain.PrincipalContext, logicalPubID, expectedID uuid.UUID) error {
+	var spaceID uuid.UUID
+	if err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT d.space_id FROM publications p JOIN documents d ON d.id=p.source_document_id WHERE p.logical_publication_id=$1 AND p.is_current AND p.withdrawn_at IS NULL", logicalPubID).Scan(&spaceID)
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "active publication not found", nil)
+		}
+		return err
+	}
+	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "editor"); err != nil {
+		return err
+	}
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var siteID, docID uuid.UUID
 		err := tx.QueryRow(ctx, `
 			UPDATE publications
 			SET withdrawn_at = NOW(), security_epoch = security_epoch + 1
 			WHERE logical_publication_id = $1 AND is_current = TRUE AND withdrawn_at IS NULL
-			RETURNING site_id, source_document_id
-		`, logicalPubID).Scan(&siteID, &docID)
+ AND ($2::uuid='00000000-0000-0000-0000-000000000000' OR id=$2)
+ AND source_document_id IN (SELECT d.id FROM documents d WHERE d.id=publications.source_document_id AND d.space_id=$3 FOR SHARE)
+ RETURNING site_id, source_document_id
+ `, logicalPubID, expectedID, spaceID).Scan(&siteID, &docID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "active publication not found", nil)
 		}
@@ -464,63 +465,34 @@ func (s *Service) Retract(ctx context.Context, pc *domain.PrincipalContext, logi
 		_, _ = tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = TRUE AND publication_site_id = $2`, docID, siteID)
 		return s.authSvc.WriteAuditTx(ctx, tx, pc, "publication.retract", "publication", &logicalPubID, "allow", "", nil)
 	})
-	if err == nil {
-		s.invalidatePublicListCache()
-	}
+
 	return err
 }
 
 // ListPublicPosts reads ONLY published public snapshots via WithPublicReadTx (never touches private documents!).
-// Uses 5s bounded micro-cache + in-flight singleflight deduplication; invalidated immediately on Publish/Retract.
+// Reload on every request: a different node may withdraw or trash a source.
 func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limit int) (*Site, []Publication, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	key := fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(handleOrHost)), limit)
-	now := time.Now()
-
-	s.listMu.Lock()
-	if s.listCache != nil {
-		if hit, ok := s.listCache[key]; ok && now.Before(hit.expiresAt) {
-			s.listMu.Unlock()
-			return hit.site, hit.posts, nil
-		}
-	}
-	if s.listInflight != nil {
-		if call, ok := s.listInflight[key]; ok {
-			s.listMu.Unlock()
-			select {
-			case <-call.done:
-				return call.site, call.posts, call.err
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			}
-		}
-	} else {
-		s.listInflight = make(map[string]*publicListInflight)
-	}
-	call := &publicListInflight{done: make(chan struct{})}
-	s.listInflight[key] = call
-	s.listMu.Unlock()
-
 	var site Site
 	var posts []Publication
 	var err error
-	defer func() {
-		call.site, call.posts, call.err = &site, posts, err
-		s.listMu.Lock()
-		delete(s.listInflight, key)
-		if err == nil {
-			if s.listCache == nil || len(s.listCache) >= 128 {
-				s.listCache = make(map[string]publicListCacheEntry)
-			}
-			s.listCache[key] = publicListCacheEntry{site: &site, posts: posts, expiresAt: time.Now().Add(5 * time.Second)}
-		}
-		s.listMu.Unlock()
-		close(call.done)
-	}()
+	err = s.readPublicSnapshots(ctx, handleOrHost, limit, "", "", &site, &posts)
+	return &site, posts, err
+}
 
-	err = s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+// PublicEvidence reads current snapshots. A withdrawal must take effect
+// before a snapshot can be submitted to a model, even across engine replicas.
+func (s *Service) PublicEvidence(ctx context.Context, handle, question, focus string) (*Site, []Publication, error) {
+	var site Site
+	var posts []Publication
+	err := s.readPublicSnapshots(ctx, handle, 50, strings.TrimSpace(question), focus, &site, &posts)
+	return &site, posts, err
+}
+
+func (s *Service) readPublicSnapshots(ctx context.Context, handleOrHost string, limit int, question, focus string, site *Site, posts *[]Publication) error {
+	return s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
 			FROM publication_sites
@@ -535,9 +507,11 @@ func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limi
 			       authors_snapshot, tags_snapshot, published_at
 			FROM publications
 			WHERE site_id = $1 AND is_current = TRUE AND visibility = 'public' AND withdrawn_at IS NULL
-			ORDER BY published_at DESC
+			ORDER BY ($3::text<>'' AND slug=$3) DESC,
+			         ($4::text<>'' AND strpos(lower(snapshot_title),lower($4))>0) DESC,
+			         published_at DESC
 			LIMIT $2
-		`, site.ID, limit)
+		`, site.ID, limit, focus, question)
 		if err != nil {
 			return err
 		}
@@ -552,11 +526,11 @@ func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limi
 			}
 			_ = json.Unmarshal(authorsRaw, &p.Authors)
 			p.FallbackMarkdown = s.catalog.RenderFallbackMarkdown(p.SnapshotMarkdown)
-			posts = append(posts, p)
+
+			*posts = append(*posts, p)
 		}
 		return rows.Err()
 	})
-	return &site, posts, err
 }
 
 var (
@@ -603,124 +577,41 @@ func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID)
 		return uuid.Nil, false
 	}
 
-	now := time.Now()
-	s.blobMu.Lock()
-	if s.blobCache != nil {
-		if entry, ok := s.blobCache[blobID]; ok && now.Before(entry.expiresAt) {
-			s.blobMu.Unlock()
-			return entry.tenantID, entry.ok
-		}
-	}
-	if s.blobInflight == nil {
-		s.blobInflight = make(map[uuid.UUID]*publicBlobInflight)
-	}
-	if inflight, ok := s.blobInflight[blobID]; ok {
-		s.blobMu.Unlock()
-		select {
-		case <-inflight.done:
-			return inflight.tenantID, inflight.ok
-		case <-ctx.Done():
-			return uuid.Nil, false
-		}
-	}
-	inflight := &publicBlobInflight{done: make(chan struct{})}
-	s.blobInflight[blobID] = inflight
-	s.blobMu.Unlock()
-
-	defer func() {
-		s.blobMu.Lock()
-		delete(s.blobInflight, blobID)
-		s.blobMu.Unlock()
-		close(inflight.done)
-	}()
-
-	needle := "/blobs/" + strings.ToLower(blobID.String())
-	var tenantID uuid.UUID
+	// Do not reuse an authorization decision across requests. A URL in a
+	// code example or pasted text is not a grant of public access.
+	var tenant uuid.UUID
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			SELECT p.tenant_id
-			FROM publications p
-			JOIN publication_sites s ON s.id = p.site_id
-			WHERE s.status = 'active'
-			  AND p.is_current = TRUE
-			  AND p.withdrawn_at IS NULL
-			  AND p.visibility IN ('public', 'unlisted')
-			  AND strpos(lower(p.snapshot_markdown), $1) > 0
-			LIMIT 1
-		`, needle).Scan(&tenantID)
+		rows, err := tx.Query(ctx, `SELECT p.tenant_id,p.snapshot_markdown FROM publications p
+ JOIN publication_sites s ON s.id=p.site_id WHERE s.status='active' AND p.is_current AND p.withdrawn_at IS NULL
+ AND p.visibility IN ('public','unlisted') AND strpos(lower(p.snapshot_markdown),$1)>0`, "/blobs/"+blobID.String())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t uuid.UUID
+			var md string
+			if err := rows.Scan(&t, &md); err != nil {
+				return err
+			}
+			ids, err := doc.MarkdownBlobIDs(md)
+			if err != nil {
+				continue
+			}
+			for _, id := range ids {
+				if id == blobID {
+					tenant = t
+					return nil
+				}
+			}
+		}
+		return rows.Err()
 	})
-	ok := err == nil && tenantID != uuid.Nil
-	if !ok {
-		tenantID = uuid.Nil
-	}
-	inflight.tenantID = tenantID
-	inflight.ok = ok
-
-	// Only cache when context was not cancelled so transient aborts don't poison negative cache.
-	if ctx.Err() == nil {
-		ttl := 30 * time.Second
-		if !ok {
-			ttl = 5 * time.Second
-		}
-		s.blobMu.Lock()
-		if s.blobCache == nil || len(s.blobCache) >= 1024 {
-			s.blobCache = make(map[uuid.UUID]publicBlobCacheEntry, 64)
-		}
-		s.blobCache[blobID] = publicBlobCacheEntry{
-			tenantID:  tenantID,
-			ok:        ok,
-			expiresAt: time.Now().Add(ttl),
-		}
-		s.blobMu.Unlock()
-	}
-
-	return tenantID, ok
+	return tenant, err == nil && tenant != uuid.Nil
 }
 
-// GetPublicPost reads a single public or unlisted post snapshot via WithPublicReadTx
-// with a bounded 15s micro-cache + panic-safe singleflight (invalidated on Publish/Withdraw).
 func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) (*Site, *Publication, error) {
 	normHandle := strings.ToLower(strings.TrimSpace(handleOrHost))
-	cacheKey := normHandle + "\x00" + slug
-
-	now := time.Now()
-	s.postMu.Lock()
-	if s.postCache != nil {
-		if entry, ok := s.postCache[cacheKey]; ok && now.Before(entry.expiresAt) {
-			s.postMu.Unlock()
-			siteCopy := *entry.site
-			postCopy := *entry.post
-			return &siteCopy, &postCopy, nil
-		}
-	}
-	if s.postInflight == nil {
-		s.postInflight = make(map[string]*publicPostInflight)
-	}
-	if inflight, ok := s.postInflight[cacheKey]; ok {
-		s.postMu.Unlock()
-		select {
-		case <-inflight.done:
-			if inflight.err != nil {
-				return nil, nil, inflight.err
-			}
-			siteCopy := *inflight.site
-			postCopy := *inflight.post
-			return &siteCopy, &postCopy, nil
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		}
-	}
-	inflight := &publicPostInflight{done: make(chan struct{})}
-	s.postInflight[cacheKey] = inflight
-	s.postMu.Unlock()
-
-	defer func() {
-		s.postMu.Lock()
-		delete(s.postInflight, cacheKey)
-		s.postMu.Unlock()
-		close(inflight.done)
-	}()
-
 	var site Site
 	var p Publication
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
@@ -737,7 +628,9 @@ func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) 
 			       canonical_url, visibility, snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
 			       authors_snapshot, tags_snapshot, published_at
 			FROM publications
-			WHERE site_id = $1 AND slug = $2 AND is_current = TRUE AND withdrawn_at IS NULL AND visibility IN ('public', 'unlisted')
+			WHERE site_id=$1 AND is_current AND withdrawn_at IS NULL AND visibility IN ('public','unlisted')
+ AND (slug=$2 OR (visibility='public' AND logical_publication_id::text=$2))
+ ORDER BY (slug=$2) DESC LIMIT 1
 		`, site.ID, slug).Scan(&p.ID, &p.SiteID, &p.LogicalPublicationID, &p.Revision, &p.Slug, &p.SourceDocumentID, &p.DocumentVersionID,
 			&p.CanonicalURL, &p.Visibility, &p.Title, &p.Summary, &p.SnapshotMarkdown, &p.SnapshotHash,
 			&authorsRaw, &p.Tags, &p.PublishedAt); err != nil {
@@ -745,30 +638,29 @@ func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) 
 		}
 		_ = json.Unmarshal(authorsRaw, &p.Authors)
 		p.FallbackMarkdown = s.catalog.RenderFallbackMarkdown(p.SnapshotMarkdown)
+		if p.Visibility == "public" {
+			const columns = "SELECT logical_publication_id,slug,snapshot_title FROM publications WHERE site_id=$1 AND is_current AND withdrawn_at IS NULL AND visibility='public' AND (published_at,id)"
+			for _, direction := range []struct {
+				order string
+				out   **ReaderLink
+			}{
+				{">($2,$3) ORDER BY published_at ASC,id ASC LIMIT 1", &p.Previous},
+				{"<($2,$3) ORDER BY published_at DESC,id DESC LIMIT 1", &p.Next},
+			} {
+				var neighbor ReaderLink
+				err := tx.QueryRow(ctx, columns+direction.order, site.ID, p.PublishedAt, p.ID).Scan(&neighbor.PublicID, &neighbor.Slug, &neighbor.Title)
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				*direction.out = &neighbor
+			}
+		}
 		return nil
 	})
-	if err != nil {
-		inflight.err = err
-		return &site, &p, err
-	}
-
-	siteStored := site
-	postStored := p
-	inflight.site = &siteStored
-	inflight.post = &postStored
-
-	s.postMu.Lock()
-	if s.postCache == nil || len(s.postCache) >= 512 {
-		s.postCache = make(map[string]publicPostCacheEntry, 32)
-	}
-	s.postCache[cacheKey] = publicPostCacheEntry{
-		site:      &siteStored,
-		post:      &postStored,
-		expiresAt: time.Now().Add(15 * time.Second),
-	}
-	s.postMu.Unlock()
-
-	return &site, &p, nil
+	return &site, &p, err
 }
 
 // RenderRSS generates a clean RSS 2.0 XML feed using static fallback markdown (never raw JS widgets).

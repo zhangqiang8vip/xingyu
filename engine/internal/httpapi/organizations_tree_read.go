@@ -259,8 +259,11 @@ func (r *Router) listOrganizationUnits(w http.ResponseWriter, req *http.Request,
 	hasCursor, curCreatedAt, curID := orgTreeKeysetArgs(cursor)
 	var page orgTreePage[orgTreeUnitRow]
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		if err := requireOrgInTenant(req.Context(), tx, pc.TenantID, orgID); err != nil {
+			return err
+		}
 		rows, qerr := tx.Query(req.Context(), `
-			SELECT id, parent_unit_id, name, description, created_at
+            SELECT id, parent_unit_id, name, description, created_at
 			FROM organization_units
 			WHERE organization_id = $1
 			  AND (NOT $2::boolean OR created_at > $3 OR (created_at = $3 AND id > $4))

@@ -26,18 +26,21 @@ type DocumentSummary struct {
 }
 
 // RollbackVersion reconstructs targetVersion and commits it as a new forward head_version (never destroys history).
-func (s *Service) RollbackVersion(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, targetVersion int) (*UpdateResult, error) {
+func (s *Service) RollbackVersion(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, targetVersion int, expected ...int) (*UpdateResult, error) {
 	cur, err := s.Get(ctx, pc, docID)
 	if err != nil {
 		return nil, err
+	}
+	if len(expected) > 0 && expected[0] != cur.HeadVersion {
+		return nil, invalidRevision()
 	}
 	md, err := s.ReconstructVersion(ctx, pc.TenantID, docID, targetVersion)
 	if err != nil {
 		return nil, err
 	}
 	return s.Update(ctx, pc, UpdateInput{
-		DocumentID:      docID,
-		BaseVersion:     cur.HeadVersion,
+		DocumentID:  docID,
+		BaseVersion: cur.HeadVersion, RequireExactVersion: true,
 		ContentMarkdown: md,
 		ChangeSummary:   fmt.Sprintf("rollback to version %d", targetVersion),
 	})

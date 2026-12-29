@@ -52,7 +52,8 @@ var (
 		"mcp:write":         "knowledge:write",
 		"knowledge:propose": "knowledge:read", // legacy read-only fallback; propose requires explicit write grant
 	}
-	pkceValuePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
+	pkceVerifierPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+	pkceValuePattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
 )
 
 // PublicOAuthScopes returns the scopes an OAuth client may request. Admin is never OAuth-grantable.
@@ -467,7 +468,7 @@ func (o *OAuthService) RegisterClient(ctx context.Context, tenantID uuid.UUID, c
 }
 
 // IssueAuthCode creates a short-lived PKCE S256 authorization code.
-func (o *OAuthService) IssueAuthCode(ctx context.Context, pc *domain.PrincipalContext, clientID, regMode, redirectURI, codeChallenge, audience string, scopes, profiles []string, delegationID *uuid.UUID) (string, error) {
+func (o *OAuthService) IssueAuthCode(ctx context.Context, pc *domain.PrincipalContext, clientID, regMode, redirectURI, codeChallenge, audience string, scopes, profiles []string, delegationID *uuid.UUID, approval ...string) (string, error) {
 	if !pkceValuePattern.MatchString(codeChallenge) {
 		return "", newOAuthError(http.StatusBadRequest, "invalid_request", "code_challenge (S256) is required and must be a base64url value of 43-128 chars")
 	}
@@ -480,14 +481,26 @@ func (o *OAuthService) IssueAuthCode(ctx context.Context, pc *domain.PrincipalCo
 	if len(profiles) == 0 {
 		return "", newOAuthError(http.StatusBadRequest, "invalid_scope", "at least one readable scope is required")
 	}
+	var label string
+	var digest *string
+	if len(approval) == 2 {
+		label = approval[0]
+		if approval[1] != "" {
+			hash := security.SHA256Hex(approval[1])
+			digest = &hash
+		}
+	}
 	code := "xy_code_" + domain.RandomHex(24)
 	codeHash := security.SHA256Hex(code)
 	familyID := domain.NewID()
 	err := o.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO oauth_grants (id, tenant_id, principal_id, delegation_id, client_id, client_reg_mode, grant_type, token_family_id, token_hash, code_challenge, redirect_uri, audience, scopes, tool_profiles, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'auth_code', $7, $8, $9, $10, $11, $12, $13, NOW() + INTERVAL '5 minutes')
-		`, domain.NewID(), pc.TenantID, pc.EffectiveUserID(), delegationID, clientID, regMode, familyID, codeHash, codeChallenge, redirectURI, audience, scopes, profiles)
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO oauth_grants (id, tenant_id, principal_id, delegation_id, client_id, client_reg_mode, grant_type, token_family_id, token_hash, code_challenge, redirect_uri, audience, scopes, tool_profiles, connection_label,consent_digest,expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'auth_code', $7, $8, $9, $10, $11, $12, $13,$14,$15, NOW() + INTERVAL '5 minutes') ON CONFLICT (consent_digest) WHERE consent_digest IS NOT NULL DO NOTHING
+		`, domain.NewID(), pc.TenantID, pc.EffectiveUserID(), delegationID, clientID, regMode, familyID, codeHash, codeChallenge, redirectURI, audience, scopes, profiles, label, digest)
+		if err == nil && tag.RowsAffected() != 1 {
+			return domain.NewError(400, domain.ErrBadRequest, "consent already used", nil)
+		}
 		return err
 	})
 	return code, err
@@ -688,7 +701,7 @@ func (o *OAuthService) RotateRefreshToken(ctx context.Context, refreshToken, cli
 }
 
 func verifyPKCES256(verifier, expectedChallenge string) bool {
-	if !pkceValuePattern.MatchString(verifier) {
+	if !pkceVerifierPattern.MatchString(verifier) {
 		return false
 	}
 	sum := sha256.Sum256([]byte(verifier))

@@ -70,7 +70,10 @@ func ApplyReversePatch(curr, patchJSON string) string {
 	var out []string
 	pos := 0
 	for _, op := range ops {
-		if op.S > pos && op.S <= len(currLines) {
+		if op.S < pos || op.E < op.S || op.E > len(currLines) {
+			return curr
+		}
+		if op.S > pos {
 			out = append(out, currLines[pos:op.S]...)
 		}
 		out = append(out, op.L...)

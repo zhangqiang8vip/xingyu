@@ -52,10 +52,12 @@ func (s *Service) ResolveRedirect(ctx context.Context, handleOrHost, oldSlug str
 	var code int
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT r.target_slug, r.http_code
+			SELECT p.slug, r.http_code
 			FROM publication_redirects r
 			JOIN publication_sites s ON s.id = r.site_id
-			WHERE (s.handle = $1 OR s.custom_domain = $1) AND r.old_slug = $2
+			JOIN publications p ON p.site_id=r.site_id AND p.logical_publication_id=r.target_logical_pub_id
+ WHERE (s.handle = $1 OR s.custom_domain = $1) AND r.old_slug = $2 AND s.status='active'
+ AND p.is_current AND p.visibility='public' AND p.withdrawn_at IS NULL AND p.slug<>r.old_slug
 		`, strings.ToLower(handleOrHost), oldSlug).Scan(&targetSlug, &code)
 	})
 	if err != nil {

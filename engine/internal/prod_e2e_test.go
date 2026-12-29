@@ -189,15 +189,15 @@ func TestProductionReadinessFrontendContract(t *testing.T) {
 	}
 	_ = meAfterResp.Body.Close()
 
-	// 4. Core Catalog (26 components) + Document Versions + Rollback + Moderated Comments + Streaming Chat SSE
+	// 4. Core Catalog (27 components) + Document Versions + Rollback + Moderated Comments + Streaming Chat SSE
 	catReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/catalog/components", nil)
 	catReq.Header.Set("Authorization", "Bearer "+boot.AdminPAT)
 	catResp, _ := http.DefaultClient.Do(catReq)
 	var catBody map[string]any
 	_ = json.NewDecoder(catResp.Body).Decode(&catBody)
 	_ = catResp.Body.Close()
-	if catBody["count"].(float64) != 26 {
-		t.Fatalf("expected 26 core components, got %v", catBody["count"])
+	if catResp.StatusCode != http.StatusOK || catBody["count"] != float64(27) {
+		t.Fatalf("expected 27 core components, got %v", catBody["count"])
 	}
 
 	d, err := docSvc.Create(ctx, adminPC, doc.CreateInput{

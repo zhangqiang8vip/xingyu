@@ -273,15 +273,26 @@ func (s *Service) ProvisionSCIMUser(ctx context.Context, tenantID uuid.UUID, ema
 	if err != nil {
 		return nil, err
 	}
-	// Grant viewer access to the tenant's first workspace if present
-	_, _ = tx.Exec(ctx, `SELECT set_config('app.current_tenant_id', $1, true)`, tenantID.String())
-	var wsID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM workspaces WHERE tenant_id = $1 ORDER BY created_at ASC LIMIT 1`, tenantID).Scan(&wsID); err == nil {
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO acl_grants (id, tenant_id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source, grant_status)
-			VALUES ($1, $2, 'user', $3, 'workspace', $4, 'viewer', 'allow', 'system', 'active')
-			ON CONFLICT DO NOTHING
-		`, domain.NewID(), tenantID, principalID, wsID)
+	// Directory provisioning never enrolls another user in a personal workspace.
+	// Keep the existing organization viewer assignment when one is available.
+	if _, err = tx.Exec(ctx, `SELECT set_config('app.current_tenant_id', $1, true)`, tenantID.String()); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `
+        WITH target AS (
+          SELECT id FROM workspaces WHERE tenant_id=$2 AND workspace_type='organization' AND archived_at IS NULL ORDER BY created_at,id LIMIT 1
+        ), membership AS (
+          SELECT 'workspace'::text AS kind,id FROM target
+          UNION ALL SELECT 'tenant',$2::uuid WHERE NOT EXISTS (SELECT 1 FROM target)
+        )
+        INSERT INTO acl_grants (id,tenant_id,subject_type,subject_id,resource_type,resource_id,role,effect,grant_source,grant_status)
+        SELECT $1,$2,'user',$3,m.kind,m.id,'viewer','allow','system','active'
+        FROM membership m WHERE NOT EXISTS (
+          SELECT 1 FROM acl_grants WHERE tenant_id=$2 AND subject_type='user' AND subject_id=$3 AND resource_type=m.kind AND resource_id=m.id
+          AND effect='allow' AND grant_status='active' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())
+        )
+    `, domain.NewID(), tenantID, principalID); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

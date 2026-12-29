@@ -2,6 +2,7 @@ package space
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,6 +17,8 @@ import (
 
 // Space represents a knowledge governance boundary.
 type Space struct {
+	InvalidParent      bool       `json:"-"`
+	ActivityID         *uuid.UUID `json:"-"`
 	ID                 uuid.UUID  `json:"id"`
 	TenantID           uuid.UUID  `json:"tenant_id"`
 	WorkspaceID        uuid.UUID  `json:"workspace_id"`
@@ -50,6 +53,7 @@ func NewService(pool *db.Pool, authSvc *auth.Service, maxDepth int) *Service {
 }
 
 type CreateSpaceInput struct {
+	SortOrder        int32      `json:"sort_order"`
 	WorkspaceID      uuid.UUID  `json:"workspace_id"`
 	ParentSpaceID    *uuid.UUID `json:"parent_space_id,omitempty"`
 	Slug             string     `json:"slug"`
@@ -102,13 +106,52 @@ func (s *Service) CreateSpace(ctx context.Context, pc *domain.PrincipalContext, 
 		Name:               in.Name,
 		Description:        in.Description,
 		Depth:              depth,
-		SortKey:            "a0",
+		SortKey:            SortKey(in.SortOrder),
 		InheritParentACL:   inherit,
 		WritePolicy:        in.WritePolicy,
 		AuthorizationEpoch: 1,
 	}
 
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if sp.ParentSpaceID == nil {
+			var owner uuid.UUID
+			var kind string
+			err := tx.QueryRow(ctx, "SELECT owner_principal_id,workspace_type FROM workspaces WHERE id=$1 AND tenant_id=$2 AND archived_at IS NULL FOR SHARE", sp.WorkspaceID, pc.TenantID).Scan(&owner, &kind)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.NewError(404, domain.ErrNotFound, "workspace not found", nil)
+			}
+			if err != nil {
+				return err
+			}
+			if owner != pc.EffectiveUserID() {
+				if kind == "personal" {
+					return domain.NewError(403, domain.ErrForbiddenACL, "personal workspace owner required", nil)
+				}
+				var allowed bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM acl_grants WHERE resource_type='workspace' AND resource_id=$1 AND subject_type='user' AND subject_id=$2
+                  AND role IN ('owner','admin') AND grant_status='active' AND effect='allow' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()))`, sp.WorkspaceID, pc.EffectiveUserID()).Scan(&allowed); err != nil {
+					return err
+				}
+				if !allowed {
+					return domain.NewError(403, domain.ErrForbiddenACL, "workspace admin required", nil)
+				}
+			}
+		}
+		if sp.ParentSpaceID != nil {
+			if err := lockTree(ctx, tx, pc.TenantID); err != nil {
+				return err
+			}
+			// A simultaneous move may have changed inherited permissions and depth.
+			if _, err := s.authSvc.AuthorizeSpaceTx(ctx, tx, pc, *sp.ParentSpaceID, "admin"); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT depth+1 FROM spaces WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL FOR SHARE`, *sp.ParentSpaceID, sp.WorkspaceID).Scan(&sp.Depth); err != nil {
+				return err
+			}
+			if sp.Depth > s.maxDepth {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "max space nesting depth exceeded", nil)
+			}
+		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO spaces (id, tenant_id, workspace_id, parent_space_id, slug, name, description, depth, sort_key, inherit_parent_acl, write_policy)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -141,10 +184,12 @@ func (s *Service) CreateSpace(ctx context.Context, pc *domain.PrincipalContext, 
 				return err
 			}
 		}
-		return s.authSvc.WriteAuditTx(ctx, tx, pc, "space.create", "space", &sp.ID, "allow", "", map[string]any{"name": sp.Name})
+		activity, err := s.authSvc.WriteAuditReceiptTx(ctx, tx, pc, "space.create", "space", &sp.ID, "allow", "", map[string]any{"name": sp.Name})
+		sp.ActivityID = &activity
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, SpaceError(err)
 	}
 	return sp, nil
 }
@@ -154,9 +199,21 @@ func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalCo
 	if limit <= 0 || limit > 50 {
 		limit = 50
 	}
+	return s.listReadable(ctx, pc, workspaceID, limit)
+}
+
+// ListReadableTree returns all authorized nodes together, so a page boundary
+// cannot separate children from their parents. The ordinary MCP list stays bounded.
+func (s *Service) ListReadableTree(ctx context.Context, pc *domain.PrincipalContext) ([]Space, error) {
+	return s.listReadable(ctx, pc, nil, 0)
+}
+func (s *Service) listReadable(ctx context.Context, pc *domain.PrincipalContext, workspaceID *uuid.UUID, limit int) ([]Space, error) {
 	ids, err := s.authSvc.ReadableSpaceIDs(ctx, pc, nil)
 	if err != nil || len(ids) == 0 {
 		return []Space{}, err
+	}
+	if limit == 0 {
+		limit = len(ids)
 	}
 	var out []Space
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -184,9 +241,10 @@ func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalCo
 				       count(*) - 1 AS descendants, sum(v.docs)::bigint AS total_docs
 				FROM tree t JOIN visible v ON v.id = t.id GROUP BY t.root
 			)
-			SELECT s.id, s.tenant_id, s.workspace_id, s.parent_space_id, s.slug, s.name, s.description,
+			SELECT s.id, s.tenant_id, s.workspace_id, CASE WHEN s.parent_space_id=ANY($1::uuid[]) THEN s.parent_space_id END, s.slug, s.name, s.description,
 			       s.depth, s.sort_key, s.inherit_parent_acl, s.write_policy, s.authorization_epoch, s.created_at,
-			       t.children, s.docs, t.descendants, t.total_docs
+			       t.children, s.docs, t.descendants, t.total_docs,
+ s.parent_space_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM spaces p WHERE p.id=s.parent_space_id AND p.workspace_id=s.workspace_id AND p.deleted_at IS NULL)
 			FROM page s JOIN totals t ON t.root = s.id ORDER BY s.depth, s.sort_key, s.created_at
 		`, ids, workspaceID, limit, pc.TenantID)
 		if err != nil {
@@ -197,7 +255,7 @@ func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalCo
 			var sp Space
 			if err := rows.Scan(&sp.ID, &sp.TenantID, &sp.WorkspaceID, &sp.ParentSpaceID, &sp.Slug, &sp.Name, &sp.Description,
 				&sp.Depth, &sp.SortKey, &sp.InheritParentACL, &sp.WritePolicy, &sp.AuthorizationEpoch, &sp.CreatedAt,
-				&sp.ChildCount, &sp.DocumentCount, &sp.DescendantCount, &sp.TotalDocumentCount); err != nil {
+				&sp.ChildCount, &sp.DocumentCount, &sp.DescendantCount, &sp.TotalDocumentCount, &sp.InvalidParent); err != nil {
 				return err
 			}
 			out = append(out, sp)
@@ -222,4 +280,74 @@ func slugify(s string) string {
 		return "space-" + domain.RandomHex(3)
 	}
 	return res
+}
+
+type UpdateInput struct {
+	Name, Description, WritePolicy string
+	SortOrder                      *int32
+	SetParent                      bool
+	Parent                         *uuid.UUID
+}
+
+// UpdateSpace locks the tree before checking inherited permissions. A failed
+// move, policy change or audit insert must roll back the entire operation.
+func (s *Service) UpdateSpace(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID, in UpdateInput) (*Space, []string, error) {
+	sp := &Space{ID: id}
+	changes := []string{}
+	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if err := lockTree(ctx, tx, pc.TenantID); err != nil {
+			return err
+		}
+		if _, err := s.authSvc.AuthorizeSpaceTx(ctx, tx, pc, id, "admin"); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, "SELECT name,slug,description,sort_key,write_policy,parent_space_id,depth FROM spaces WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", id).Scan(&sp.Name, &sp.Slug, &sp.Description, &sp.SortKey, &sp.WritePolicy, &sp.ParentSpaceID, &sp.Depth); err != nil {
+			return err
+		}
+		if in.SetParent {
+			if err := s.moveWithReceipt(ctx, tx, pc, id, in.Parent, &sp.ActivityID); err != nil {
+				return err
+			}
+			if sp.ActivityID != nil {
+				sp.ParentSpaceID = in.Parent
+				if err := tx.QueryRow(ctx, "SELECT depth FROM spaces WHERE id=$1", id).Scan(&sp.Depth); err != nil {
+					return err
+				}
+				changes = append(changes, "parent_space_id")
+			}
+		}
+		before := len(changes)
+		if v := strings.TrimSpace(in.Name); v != "" && v != sp.Name {
+			sp.Name = v
+			changes = append(changes, "name")
+		}
+		if v := strings.TrimSpace(in.Description); v != "" && v != sp.Description {
+			sp.Description = v
+			changes = append(changes, "description")
+		}
+		if in.SortOrder != nil && SortKey(*in.SortOrder) != sp.SortKey {
+			sp.SortKey = SortKey(*in.SortOrder)
+			changes = append(changes, "sort_order")
+		}
+		if v := strings.TrimSpace(in.WritePolicy); v != "" && v != sp.WritePolicy {
+			if v != "direct" && v != "ai_propose_only" && v != "all_propose" {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid write_policy", nil)
+			}
+			sp.WritePolicy = v
+			changes = append(changes, "write_policy")
+		}
+		if before == len(changes) {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, "UPDATE spaces SET name=$2,description=$3,sort_key=$4,write_policy=$5,updated_at=NOW() WHERE id=$1", id, sp.Name, sp.Description, sp.SortKey, sp.WritePolicy); err != nil {
+			return err
+		}
+		activity, err := s.authSvc.WriteAuditReceiptTx(ctx, tx, pc, "space.update", "space", &id, "allow", "", map[string]any{"changed_fields": changes})
+		sp.ActivityID = &activity
+		return err
+	})
+	if err != nil {
+		return nil, nil, SpaceError(err)
+	}
+	return sp, changes, nil
 }

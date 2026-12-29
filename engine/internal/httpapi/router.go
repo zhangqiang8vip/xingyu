@@ -80,6 +80,7 @@ type Router struct {
 	pubLimiter      *security.RateLimiter
 	mcpLimiter      *security.RateLimiter
 	authLimiter     *security.RateLimiter
+	loginLimiter    *security.RateLimiter
 	resetLimiter    *security.RateLimiter
 	askLimiter      *security.RateLimiter
 	oauthLimiter    *security.RateLimiter
@@ -109,6 +110,7 @@ func NewRouter(svc Services) *Router {
 		pubLimiter:      security.NewRateLimiter(svc.PublicRPM),
 		mcpLimiter:      security.NewRateLimiter(svc.MCPRPM),
 		authLimiter:     security.NewRateLimiter(10),
+		loginLimiter:    security.NewRateLimiter(5),
 		resetLimiter:    security.NewRateLimiter(10),
 		askLimiter:      security.NewRateLimiter(10),
 		oauthLimiter:    security.NewRateLimiter(60),
@@ -205,6 +207,10 @@ func (r *Router) withAuth(fn func(http.ResponseWriter, *http.Request, *domain.Pr
 		pc, err := r.authenticate(req)
 		if err != nil {
 			domain.WriteError(w, "", err)
+			return
+		}
+		if !allowsStudioMutation(pc, req.Method, req.URL.Path) {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "insufficient write scope", nil))
 			return
 		}
 		fn(w, req, pc)
@@ -382,6 +388,7 @@ func (r *Router) registerRoutes() {
 	// Core Authenticated REST API (/api/v1/*)
 	// ============================================================
 	r.mux.HandleFunc("GET /api/v1/me", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if pc.ActorType != "user" {
 			domain.WriteJSON(w, http.StatusOK, pc)
 			return
@@ -672,7 +679,13 @@ func (r *Router) registerRoutes() {
 		}))
 	}
 	r.mux.HandleFunc("GET /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
+		var spaces []space.Space
+		var err error
+		if req.URL.Query().Get("tree") == "1" {
+			spaces, err = r.svc.Space.ListReadableTree(req.Context(), pc)
+		} else {
+			spaces, err = r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
+		}
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -785,12 +798,24 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
 	r.mux.HandleFunc("POST /api/v1/blobs/upload-sessions", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		filename, err := parseBlobUploadFilename(req.Body)
+		var document *uuid.UUID
+		filename, err := parseBlobUploadFilename(req.Body, &document)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		rec, err := r.svc.Blob.CreateUploadSession(req.Context(), pc, filename)
+		if document != nil {
+			d, err := r.svc.Doc.Get(req.Context(), pc, *document)
+			if err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+			if _, err = r.svc.Auth.AuthorizeSpace(req.Context(), pc, d.SpaceID, "editor"); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+		}
+		rec, err := r.svc.Blob.CreateUploadSession(req.Context(), pc, filename, document)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -803,7 +828,7 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid blob id", nil))
 			return
 		}
-		rec, err := r.svc.Blob.WriteAndFinalize(req.Context(), pc, id, req.Body, false)
+		rec, err := r.svc.Blob.WriteAndFinalize(req.Context(), pc, id, req.Body, false, r.svc.Auth)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -955,6 +980,11 @@ func (r *Router) registerRoutes() {
 		handle := req.PathValue("handle")
 		slug := req.PathValue("slug")
 		site, post, err := r.svc.Pub.GetPublicPost(req.Context(), handle, slug)
+		if err != nil && req.URL.Query().Get("resolve_history") == "1" {
+			if current, _, ok := r.svc.Pub.ResolveRedirect(req.Context(), handle, slug); ok {
+				site, post, err = r.svc.Pub.GetPublicPost(req.Context(), handle, current)
+			}
+		}
 		if err != nil {
 			if targetSlug, code, ok := r.svc.Pub.ResolveRedirect(req.Context(), handle, slug); ok {
 				http.Redirect(w, req, "/public/v1/sites/"+handle+"/posts/"+targetSlug, code)
@@ -966,7 +996,7 @@ func (r *Router) registerRoutes() {
 		if r.svc.Stats != nil {
 			r.svc.Stats.RecordView(site.TenantID, site.ID, post.LogicalPublicationID, req.RemoteAddr, req.UserAgent(), req.Referer())
 		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "post": post})
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "post": post, "previousPost": post.Previous, "nextPost": post.Next})
 	})
 	r.mux.HandleFunc("GET /public/v1/sites/{handle}/rss.xml", func(w http.ResponseWriter, req *http.Request) {
 		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 30)

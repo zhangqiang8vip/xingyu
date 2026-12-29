@@ -26,6 +26,17 @@ func TestToolsReportUnavailableServicesInsteadOfPanicking(t *testing.T) {
 			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
 		})
 	}
+
+	// A writer profile alone must never elevate a read-only scope, even if
+	// the tool is invoked through a legacy dotted alias.
+	for _, name := range []string{"document_create", "document.create", "document_archive", "document_update", "document_patch", "space_manage", "space_update", "space_create"} {
+		r := call(name, "{}")
+		result, ok := r.Result.(map[string]any)
+		if !ok || result["isError"] != true {
+			t.Fatalf("%s: read-only scope did not reject write", name)
+		}
+	}
+	pc.Scopes["knowledge:write"] = true
 	id := uuid.NewString()
 	pubArgs := `"site_id":"` + id + `","document_id":"` + id + `","document_version_id":"` + id + `"`
 

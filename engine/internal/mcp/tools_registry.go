@@ -83,7 +83,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. memory_type is one of episodic, semantic, procedural, contextual (default semantic), scope_type is one of user, workspace, space, task (default user), source_type is one of user_explicit, agent_inferred, document_extract, task_event (default agent_inferred); any other enum value is rejected with 400; optional idempotency_key (at most 128 bytes, no whitespace or control characters) makes retries safe: a replay by the same owner returns the original memory with deduplicated=true even if the payload differs, and the key is stored hashed only. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "scope_id": str, "source_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
 
 		// Docs advanced (6)
-		{Name: "document_update", Profile: "writer", Toolset: "docs", Description: "Advanced whole-document overwrite; use only when document_patch cannot express the edit. encrypt=true/false toggles E2EE (existing E2EE preserved by default). Returns update result.", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "encrypt": boolT, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
+		{Name: "document_update", Profile: "writer", Toolset: "docs", Description: "Advanced whole-document overwrite requires base_version from document_get; use only when document_patch cannot express the edit. encrypt=true/false toggles E2EE (existing E2EE preserved by default). Send sort_order as an independent integer metadata edit. Returns update result.", InputSchema: obj(map[string]any{"sort_order": map[string]any{"type": "integer"}, "document_id": str, "base_version": num, "title": str, "content_markdown": str, "encrypt": boolT, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id", "base_version")},
 		{Name: "document_propose", Profile: "writer", Toolset: "docs", Description: "Submit a PR-style modification proposal without directly editing. Use when review is required; returns proposal_id/status. Review with proposal_review or view via knowledge_health(view='proposals').", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "proposed_title": str, "proposed_markdown": str, "rationale": str, "idempotency_key": str}, "document_id", "proposed_markdown")},
 		{Name: "proposal_review", Profile: "writer", Toolset: "docs", Description: "Approve or reject an open document proposal. Use after knowledge_health(view='proposals') returns an id. Returns the review result.", InputSchema: obj(map[string]any{"proposal_id": str, "decision": enum("approve", "reject"), "note": str}, "proposal_id", "decision")},
 		{Name: "conflict_resolve", Profile: "writer", Toolset: "docs", Description: "Resolve an open 3-way merge conflict with converged Markdown. Use after knowledge_health(view='conflicts') returns a conflict_id. Returns resolved version.", InputSchema: obj(map[string]any{"conflict_id": str, "resolved_markdown": str}, "conflict_id", "resolved_markdown")},
@@ -97,14 +97,15 @@ func registerCoreTools() []ToolDef {
 
 		// Publish (2)
 		{Name: "publication_preview", Profile: "publisher", Toolset: "publish", Description: "Dry-run publish preview with secret/PII scan. Use before publication_apply(action='publish'); returns preview and security findings. visibility is one of public, unlisted, members_only, password (default public; anything else is rejected with 400); a slug (when given) must be 1-80 characters of letters, digits, '.', '_' or '-' starting with a letter or digit, or it is rejected with 400 before any DB access.", InputSchema: obj(map[string]any{"site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str})},
-		{Name: "publication_apply", Profile: "publisher", Toolset: "publish", Description: "Apply a publication action: action=publish creates an immutable public snapshot (auto_redact=true sanitizes secrets/private IPs); action=retract withdraws it. Use preview first; returns publication or retraction receipt. visibility must be one of public, unlisted, members_only, password (default public; anything else is rejected with 400); slug (when given) must be 1-80 characters of letters, digits, '.', '_' or '-' starting with a letter or digit, canonical_url (when given) must be an absolute http(s) URL up to 2048 characters, and authors is limited to 20 entries with a non-empty display_name, role author|co_author|editor|ai_assisted (default author) and a contribution_note up to 500 characters, all rejected with 400 before any DB access; a publish whose slug is already used by another current (not withdrawn) publication on the same site is rejected with 409 CONFLICT `slug already exists` without writing anything (withdrawn publications free their slug).", InputSchema: obj(map[string]any{"action": enum("publish", "retract"), "site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str, "canonical_url": str, "auto_redact": boolT, "logical_publication_id": str, "idempotency_key": str})},
+		{Name: "publication_apply", Profile: "publisher", Toolset: "publish", Description: "Apply a publication action: action=publish creates an immutable public snapshot (auto_redact=true sanitizes secrets/private IPs); action=retract withdraws it. Use preview first; returns publication or retraction receipt. Publish requires current document_version_id. Retract requires logical_publication_id and the confirmed publication_id (publication.id). visibility must be one of public, unlisted, members_only, password (default public; anything else is rejected with 400); slug (when given) must be 1-80 characters of letters, digits, '.', '_' or '-' starting with a letter or digit, canonical_url (when given) must be an absolute http(s) URL up to 2048 characters, and authors is limited to 20 entries with a non-empty display_name, role author|co_author|editor|ai_assisted (default author) and a contribution_note up to 500 characters, all rejected with 400 before any DB access; a publish whose slug is already used by another current (not withdrawn) publication on the same site is rejected with 409 CONFLICT `slug already exists` without writing anything (withdrawn publications free their slug).", InputSchema: obj(map[string]any{"action": enum("publish", "retract"), "site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str, "canonical_url": str, "auto_redact": boolT, "logical_publication_id": str, "publication_id": str, "idempotency_key": str})},
 
 		// Admin (6)
-		{Name: "space_manage", Profile: "writer", Toolset: "admin", Description: "Manage spaces: action=create|update|invite. Use for space metadata, write_policy (direct/ai_propose_only/all_propose), or invite URL; returns space or invite token. invite validates before DB access (§148): resource_type space|workspace|org_group, role blank = viewer or one of owner|admin|editor|commenter|viewer|publisher|member, max_uses<=10000, ttl_hours<=8760 (400 otherwise); only space admin / workspace owner-admin / tenant admin may invite and never with a role above their own (403).", InputSchema: obj(map[string]any{"action": enum("create", "update", "invite"), "space_id": str, "name": str, "slug": str, "parent_space_id": str, "description": str, "write_policy": str, "role": str, "max_uses": num, "ttl_hours": num}, "action")},
+		{Name: "space_manage", Profile: "writer", Toolset: "admin", Description: "Manage spaces: action=create|update|invite|delete. Delete requires mode=recursive with exact confirm_name or mode=move with move_to. Use for space metadata, write_policy (direct/ai_propose_only/all_propose), or invite URL; returns space or invite token. invite validates before DB access (§148): resource_type space|workspace|org_group, role blank = viewer or one of owner|admin|editor|commenter|viewer|publisher|member, max_uses<=10000, ttl_hours<=8760 (400 otherwise); only space admin / workspace owner-admin / tenant admin may invite and never with a role above their own (403).", InputSchema: obj(map[string]any{"action": enum("create", "update", "invite", "delete"), "mode": enum("move", "recursive"), "move_to": str, "confirm_name": str, "space_id": str, "name": str, "slug": str, "sort_order": map[string]any{"type": "integer"}, "parent_space_id": map[string]any{"type": []string{"string", "null"}}, "description": str, "write_policy": str, "role": str, "max_uses": num, "ttl_hours": num}, "action")},
 		{Name: "space_members", Profile: "reader", Toolset: "admin", Description: "List collaborators and active ACL grants for a space. Use for access audits; returns member grants.", InputSchema: obj(map[string]any{"space_id": str}, "space_id")},
 		{Name: "access_manage", Profile: "admin", Toolset: "admin", Description: "Manage ACL: action=grant adds an allow/deny grant; action=revoke revokes a grant or agent delegation. Use only for access changes; returns grant_id/new_epoch or revoked. grant validates before DB access (§148): subject_type user|agent|group|public|share_token (subject_id required except public/share_token), resource_type tenant|workspace|space|document|publication_site, role owner|admin|editor|commenter|viewer|publisher|member, effect allow|deny (blank = allow), non-zero resource_id (400 otherwise); the caller must administer the target resource (space admin, workspace owner/admin, or tenant owner/admin for other types) and never grants a role ranked above their own (403 cannot grant a role higher than your own). revoke validates before DB access (§149): grant_id and delegation_id must not be the zero uuid (400 otherwise); revoking a grant requires administering the grant's resource and never revokes a role ranked above your own (403 cannot revoke a role higher than your own); a delegation can only be revoked by its delegating human or a tenant owner/admin.", InputSchema: obj(map[string]any{"action": enum("grant", "revoke"), "subject_type": str, "subject_id": str, "resource_type": str, "resource_id": str, "role": str, "effect": str, "grant_id": str, "delegation_id": str, "idempotency_key": str}, "action")},
 		{Name: "page_get", Profile: "reader", Toolset: "admin", Description: "Read a standalone site page by slug. Use for site content, not knowledge documents; returns title/subtitle/content_markdown.", InputSchema: obj(map[string]any{"slug": str}, "slug")},
 		{Name: "page_update", Profile: "writer", Toolset: "admin", Description: "Create or update a standalone site page by slug. Use for site pages, not knowledge documents; returns updated status.", InputSchema: obj(map[string]any{"slug": str, "title": str, "subtitle": str, "content_markdown": str}, "slug", "content_markdown")},
+		{Name: "attachment_upload", Profile: "writer", Toolset: "admin", Description: "Use to upload a small base64 attachment, optionally binding it to a writable document. Returns metadata and a durable audit receipt.", InputSchema: obj(map[string]any{"filename": str, "content_base64": str, "document_id": str}, "filename", "content_base64")},
 		{Name: "attachment_list", Profile: "reader", Toolset: "admin", Description: "List uploaded media attachments. Use when looking for blob ids or filenames; returns paginated metadata. limit is 1..50 (default 20).", InputSchema: obj(map[string]any{"limit": num})},
 	}
 	return finalizeToolDefs(defs)
@@ -114,9 +115,14 @@ func finalizeToolDefs(defs []ToolDef) []ToolDef {
 	destructive := map[string]bool{
 		"document_patch": true, "document_update": true, "conflict_resolve": true,
 		"document_archive": true, "room_rewind": true, "publication_apply": true,
-		"access_manage": true, "space_manage": true, "page_update": true,
+		"access_manage": true, "space_manage": true, "page_update": true, "attachment_upload": true,
 	}
 	for i := range defs {
+		switch defs[i].Name {
+		case "document_create", "document_update", "document_patch":
+			defs[i].Description += blockGuide
+		}
+		defs[i].OutputSchema = readOutputSchema(defs[i].Name)
 		readOnly := defs[i].Profile == "reader" && defs[i].Name != "room_read" && defs[i].Name != "room_wait"
 		defs[i].Annotations = map[string]any{
 			"readOnlyHint":    readOnly,
@@ -126,4 +132,24 @@ func finalizeToolDefs(defs []ToolDef) []ToolDef {
 		}
 	}
 	return defs
+}
+
+func readOutputSchema(name string) map[string]any {
+	fields := map[string]any{"ok": map[string]any{"type": "boolean"}}
+	required := []string{"ok"}
+	add := func(key, kind string) { fields[key] = map[string]any{"type": kind}; required = append(required, key) }
+	switch name {
+	case "space_list":
+		add("spaces", "array")
+		add("hint", "string")
+		add("parent", "null")
+	case "document_list":
+		add("documents", "array")
+		add("hint", "string")
+		add("detail", "string")
+	case "document_get": // Hit, section, outline and full reads have different fields.
+	default:
+		return nil
+	}
+	return map[string]any{"type": "object", "properties": fields, "required": required}
 }

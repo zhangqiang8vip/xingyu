@@ -2,9 +2,13 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/xingyu/engine/internal/storage"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xingyu/engine/internal/agent"
 	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/collab"
@@ -125,13 +130,14 @@ type RPCError struct {
 }
 
 type ToolDef struct {
-	Name        string         `json:"name"`
-	Title       string         `json:"title,omitempty"`
-	Profile     string         `json:"-"`
-	Toolset     string         `json:"-"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	Annotations map[string]any `json:"annotations,omitempty"`
+	Name         string         `json:"name"`
+	Title        string         `json:"title,omitempty"`
+	Profile      string         `json:"-"`
+	Toolset      string         `json:"-"`
+	Description  string         `json:"description"`
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+	InputSchema  map[string]any `json:"inputSchema"`
+	Annotations  map[string]any `json:"annotations,omitempty"`
 	// Meta is the MCP `_meta` object. Claude Code honors `anthropic/alwaysLoad: true`
 	// to keep critical read tools out of deferred tool search.
 	Meta map[string]any `json:"_meta,omitempty"`
@@ -165,6 +171,7 @@ type Server struct {
 	llmAPIKey     string
 	llmModel      string
 	appPool       *db.Pool
+	blobSvc       *storage.Service
 	adminPool     *db.Pool
 	features      map[string]bool
 	tools         []ToolDef
@@ -174,6 +181,7 @@ type Server struct {
 	roomWaiters      map[string]map[chan struct{}]struct{}
 }
 
+func (s *Server) SetBlob(blob *storage.Service) { s.blobSvc = blob }
 func (s *Server) SetDB(pool *db.Pool) {
 	s.appPool = pool
 }
@@ -401,6 +409,19 @@ func xingyuServerIcons() []map[string]any {
 	}}
 }
 
+const blockGuide = " Markdown supports xingyu-block (quiz_result, metric_grid, status_list, timeline, comparison, flashcards, chart, steps, sources) and xingyu-document. 显式传入 space_id；任务状态和事件日期须有依据。"
+
+func (s *Server) instructions() string {
+	if s.catalog == nil {
+		return serverInstructions
+	}
+	names := make([]string, 0, s.catalog.Count())
+	for _, component := range s.catalog.List() {
+		names = append(names, component.Type)
+	}
+	return serverInstructions + blockGuide + " Read xingyu://document-components/v1 for render-only component schemas: " + strings.Join(names, ", ") + "."
+}
+
 const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (10 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
 	"READ ORDER (important): 先检索，未命中再读大纲/全文。XINGYU 是全空间通用知识库，适用于所有空间和领域（研发、运维、安全、医疗卫健、政务、项目、学习、生活等），中英文和自然语言关键词均可。ONLY for questions about content stored in XINGYU; do NOT call knowledge_search for local files, code edits, shell commands, live web, or chit-chat. For a question about stored knowledge, call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
 	"Only if knowledge_search misses or the question is broad: document_list -> document_get(mode='section'|'hit'); use document_get(mode='outline') only as a last resort for open-ended browsing, never pull outlines of several large docs before searching. " +
@@ -425,12 +446,12 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 				"serverInfo": map[string]any{
 					"name":        "xingyu-engine",
 					"title":       "XINGYU Knowledge",
-					"version":     "2.0.0",
+					"version":     "2.1.0",
 					"description": "XINGYU 知识库与协作 MCP 服务",
 					"websiteUrl":  "https://zhangwansen.click",
 					"icons":       xingyuServerIcons(),
 				},
-				"instructions": serverInstructions,
+				"instructions": s.instructions(),
 				"capabilities": map[string]any{
 					"tools":     map[string]any{"listChanged": true},
 					"resources": map[string]any{"listChanged": false},
@@ -476,6 +497,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
 					{"uri": "xingyu://memories/confirmed", "name": "Scoped Long-Term Memories", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/content-protocol/v1", "name": "XCDP v1 Protocol", "mimeType": "application/json"},
+					{"uri": "xingyu://document-components/v1", "name": "Document components v1", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/catalogs/core/v1", "name": "Core Component Catalog v1 (27 components)", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/artifacts/policy/v1", "name": "L3 Sandboxed Artifact Policy", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/components", "name": "Core Components (compat alias)", "mimeType": "application/json"},
@@ -507,9 +529,24 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32602, Message: "invalid tool call params"}}
 		}
-		res, err := s.callTool(ctx, pc, p.Name, p.Arguments)
+
+		switch p.Name {
+		case "attachment_upload", "upload_attachment", "document_create", "document.create", "document_update", "document.update", "document_patch", "document.patch", "document_archive", "document.archive", "space_manage", "space_create", "space_update":
+			if !pc.HasProfile("writer") || !pc.HasScope("knowledge:write") {
+				detail := map[string]any{"error": "insufficient_scope", "required_scope": "knowledge:write"}
+				data, _ := json.Marshal(detail)
+				return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"isError": true, "structuredContent": detail, "content": []map[string]any{{"type": "text", "text": string(data)}}}}
+			}
+		}
+		callCtx, receipt := auth.CaptureAuditReceipt(ctx)
+		res, err := s.callTool(callCtx, pc, p.Name, p.Arguments)
 		if err != nil {
-			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32000, Message: err.Error()}}
+			var pgErr *pgconn.PgError
+			message := err.Error()
+			if errors.As(err, &pgErr) {
+				message = "database operation failed"
+			}
+			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32000, Message: message, Data: map[string]any{"ok": false}}}
 		}
 		var text string
 		if raw, ok := res.(rawTextResponse); ok {
@@ -518,13 +555,30 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			b, _ := json.Marshal(res)
 			text = string(b)
 		}
-		return RPCResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"content": []map[string]any{{"type": "text", "text": text}},
-			},
+		result := map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}
+		if readOutputSchema(p.Name) != nil || receipt() != nil {
+			var fields map[string]any
+			if json.Unmarshal([]byte(text), &fields) == nil && fields != nil {
+				fields["ok"] = true
+				if id := receipt(); id != nil {
+					if _, exists := fields["receipt"]; !exists {
+						meta := map[string]any{"activity_id": *id}
+						if changes, ok := fields["changed_fields"]; ok {
+							meta["changed_fields"] = changes
+						}
+						fields["receipt"] = meta
+					}
+				}
+				if p.Name == "space_list" {
+					fields["parent"] = nil
+				}
+				if p.Name == "document_list" {
+					fields["detail"] = "minimal"
+				}
+				result["structuredContent"] = fields
+			}
 		}
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: result}
 	default:
 		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: "method not found: " + req.Method}}
 	}
@@ -535,7 +589,7 @@ func (s *Server) readResource(id json.RawMessage, uri string) RPCResponse {
 	switch uri {
 	case "xingyu://capabilities/content-protocol/v1":
 		payload = s.catalog.ContentProtocolSpecJSON()
-	case "xingyu://capabilities/catalogs/core/v1", "xingyu://capabilities/components":
+	case "xingyu://document-components/v1", "xingyu://capabilities/catalogs/core/v1", "xingyu://capabilities/components":
 		payload = s.catalog.CoreCatalogJSON()
 	case "xingyu://capabilities/artifacts/policy/v1":
 		payload = s.catalog.ArtifactPolicyJSON()
@@ -1020,6 +1074,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 		}
 		var in struct {
+			SortOrder       *int32        `json:"sort_order"`
 			DocumentID      string        `json:"document_id"`
 			BaseVersion     int           `json:"base_version"`
 			Title           string        `json:"title"`
@@ -1047,12 +1102,27 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 				ChangeSummary: in.ChangeSummary,
 			})
 		}
+		if in.SortOrder != nil {
+			if len(in.Ops) > 0 || in.ContentMarkdown != "" || in.Title != "" || in.Encrypt != nil {
+				return nil, domain.NewError(400, domain.ErrBadRequest, "send sort_order separately", nil)
+			}
+			if existing.E2EEEnabled {
+				return nil, domain.NewError(400, domain.ErrBadRequest, "cannot reorder encrypted document", nil)
+			}
+			res, err := s.docSvc.Update(ctx, pc, doc.UpdateInput{DocumentID: existing.ID, BaseVersion: in.BaseVersion, RequireExactVersion: true, SortOrder: in.SortOrder, ContentMarkdown: existing.ContentMarkdown, ChangeSummary: in.ChangeSummary})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"document_id": existing.ID, "head_version": res.HeadVersion, "changed_fields": []string{"sort_order"}}, nil
+		}
 		if in.ContentMarkdown == "" {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "provide ops[] (preferred, token-saving) or content_markdown", nil)
 		}
 		baseVer := in.BaseVersion
 		if baseVer <= 0 {
-			baseVer = existing.HeadVersion
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "base_version required for whole-document overwrite", nil)
+		} else if baseVer != existing.HeadVersion {
+			return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "文档已由其他编辑者更新，请重新读取", nil)
 		}
 		wantEncrypt := existing.E2EEEnabled
 		if in.Encrypt != nil {
@@ -1063,14 +1133,15 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if envParsed, parseErr := guomi.ParseDocEnvelope(in.ContentMarkdown); parseErr == nil {
 				eTrue := true
 				return s.docSvc.Update(ctx, pc, doc.UpdateInput{
-					DocumentID:      existing.ID,
-					BaseVersion:     baseVer,
-					Title:           in.Title,
-					ContentMarkdown: in.ContentMarkdown,
-					E2EEEnabled:     &eTrue,
-					E2EEKID:         envParsed.KID,
-					E2EEAlg:         guomi.SuiteID,
-					ChangeSummary:   in.ChangeSummary,
+					DocumentID:          existing.ID,
+					BaseVersion:         baseVer,
+					RequireExactVersion: true,
+					Title:               in.Title,
+					ContentMarkdown:     in.ContentMarkdown,
+					E2EEEnabled:         &eTrue,
+					E2EEKID:             envParsed.KID,
+					E2EEAlg:             guomi.SuiteID,
+					ChangeSummary:       in.ChangeSummary,
 				})
 			}
 			kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, pc, in.PublicKey, in.PrivateKey)
@@ -1093,14 +1164,15 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			}
 			eTrue := true
 			res, err := s.docSvc.Update(ctx, pc, doc.UpdateInput{
-				DocumentID:      existing.ID,
-				BaseVersion:     baseVer,
-				Title:           env.MaskTitle,
-				ContentMarkdown: sealedJSON,
-				E2EEEnabled:     &eTrue,
-				E2EEKID:         env.KID,
-				E2EEAlg:         guomi.SuiteID,
-				ChangeSummary:   in.ChangeSummary,
+				DocumentID:          existing.ID,
+				BaseVersion:         baseVer,
+				RequireExactVersion: true,
+				Title:               env.MaskTitle,
+				ContentMarkdown:     sealedJSON,
+				E2EEEnabled:         &eTrue,
+				E2EEKID:             env.KID,
+				E2EEAlg:             guomi.SuiteID,
+				ChangeSummary:       in.ChangeSummary,
 			})
 			if err != nil {
 				return nil, err
@@ -1120,12 +1192,13 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			eFlag = &eFalse
 		}
 		return s.docSvc.Update(ctx, pc, doc.UpdateInput{
-			DocumentID:      existing.ID,
-			BaseVersion:     baseVer,
-			Title:           in.Title,
-			ContentMarkdown: in.ContentMarkdown,
-			E2EEEnabled:     eFlag,
-			ChangeSummary:   in.ChangeSummary,
+			DocumentID:          existing.ID,
+			BaseVersion:         baseVer,
+			RequireExactVersion: true,
+			Title:               in.Title,
+			ContentMarkdown:     in.ContentMarkdown,
+			E2EEEnabled:         eFlag,
+			ChangeSummary:       in.ChangeSummary,
 		})
 
 	case "document.propose":
@@ -1251,29 +1324,36 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		}
 		// Security Sanitize Guard: scan before publishing to public web
 		var findings []SanitizeFinding
-		if s.docSvc != nil {
-			if d, derr := s.docSvc.Get(ctx, pc, in.DocumentID); derr == nil {
-				var redacted string
-				redacted, findings = SanitizeMarkdown(d.ContentMarkdown)
-				if len(findings) > 0 {
-					if !in.AutoRedact {
-						return nil, domain.NewError(http.StatusConflict, domain.ErrConflict,
-							fmt.Sprintf("publish blocked: detected %d sensitive secret/internal-IP pattern(s); review via publication_preview or re-call with auto_redact=true", len(findings)),
-							map[string]any{"findings": findings})
-					}
-					upd, uerr := s.docSvc.Update(ctx, pc, doc.UpdateInput{
-						DocumentID:      d.ID,
-						BaseVersion:     d.HeadVersion,
-						ContentMarkdown: redacted,
-						ChangeSummary:   fmt.Sprintf("auto-redacted %d sensitive pattern(s) before publish", len(findings)),
-					})
-					if uerr != nil {
-						return nil, uerr
-					}
-					if upd.HeadVersionID != nil {
-						in.PublishInput.DocumentVersionID = *upd.HeadVersionID
-					}
-				}
+		in.RequireHead = true
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+		}
+		d, derr := s.docSvc.Get(ctx, pc, in.DocumentID)
+		if derr != nil {
+			return nil, derr
+		}
+		if d.HeadVersionID == nil || *d.HeadVersionID != in.DocumentVersionID {
+			return nil, domain.NewError(http.StatusConflict, domain.ErrConflict, "document version changed", nil)
+		}
+		var redacted string
+		redacted, findings = SanitizeMarkdown(d.ContentMarkdown)
+		if len(findings) > 0 {
+			if !in.AutoRedact {
+				return nil, domain.NewError(http.StatusConflict, domain.ErrConflict,
+					fmt.Sprintf("publish blocked: detected %d sensitive secret/internal-IP pattern(s); review via publication_preview or re-call with auto_redact=true", len(findings)),
+					map[string]any{"findings": findings})
+			}
+			upd, uerr := s.docSvc.Update(ctx, pc, doc.UpdateInput{
+				DocumentID:      d.ID,
+				BaseVersion:     d.HeadVersion,
+				ContentMarkdown: redacted,
+				ChangeSummary:   fmt.Sprintf("auto-redacted %d sensitive pattern(s) before publish", len(findings)),
+			})
+			if uerr != nil {
+				return nil, uerr
+			}
+			if upd.HeadVersionID != nil {
+				in.PublishInput.DocumentVersionID = *upd.HeadVersionID
 			}
 		}
 		// If delegation requires human approval, park inside agent_tasks with approval_digest
@@ -1283,6 +1363,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			}
 			var payload map[string]any
 			_ = json.Unmarshal(raw, &payload)
+			payload["document_version_id"] = in.DocumentVersionID.String()
 			task, err := s.tasks.SubmitApprovalTask(ctx, pc, "publication.publish", "publisher", in.IdempotencyKey, payload)
 			if err != nil {
 				return nil, err
@@ -1314,12 +1395,16 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		}
 		var in struct {
 			LogicalPublicationID uuid.UUID `json:"logical_publication_id"`
+			PublicationID        uuid.UUID `json:"publication_id"`
 		}
 		_ = json.Unmarshal(raw, &in)
 		if s.pubSvc == nil {
 			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "publication service unavailable", nil)
 		}
-		if err := s.pubSvc.Retract(ctx, pc, in.LogicalPublicationID); err != nil {
+		if in.PublicationID == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "confirmed publication_id required", nil)
+		}
+		if err := s.pubSvc.RetractVersion(ctx, pc, in.LogicalPublicationID, in.PublicationID); err != nil {
 			return nil, err
 		}
 		return map[string]any{"logical_publication_id": in.LogicalPublicationID, "public_access_blocked": true}, nil
@@ -1471,10 +1556,36 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return s.callTool(ctx, pc, "space_create", raw)
 		case "update":
 			return s.callTool(ctx, pc, "space_update", raw)
+		case "delete":
+			var d struct {
+				ID      uuid.UUID  `json:"space_id"`
+				Mode    string     `json:"mode"`
+				Confirm string     `json:"confirm_name"`
+				To      *uuid.UUID `json:"move_to"`
+			}
+			if err := json.Unmarshal(raw, &d); err != nil || d.ID == uuid.Nil {
+				return nil, domain.NewError(400, domain.ErrBadRequest, "invalid space id", nil)
+			}
+			if s.spaceSvc == nil {
+				return nil, domain.NewError(503, domain.ErrInternal, "space service unavailable", nil)
+			}
+			var err error
+			switch {
+			case d.Mode == "recursive" && d.To == nil:
+				err = s.spaceSvc.DeleteTree(ctx, pc, d.ID, d.Confirm)
+			case d.Mode == "move" && d.To != nil:
+				err = s.spaceSvc.DeleteEmpty(ctx, pc, d.ID, d.To)
+			default:
+				return nil, domain.NewError(400, domain.ErrBadRequest, "use recursive with confirm_name or move with move_to", nil)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"deleted": true, "space_id": d.ID}, nil
 		case "invite":
 			return s.callTool(ctx, pc, "space_invite", raw)
 		default:
-			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, update or invite", nil)
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, update, delete or invite", nil)
 		}
 
 	case "access_manage":
@@ -1743,12 +1854,15 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 		}
 		var in struct {
+			SortOrder     int32  `json:"sort_order"`
 			Name          string `json:"name"`
 			Slug          string `json:"slug"`
 			ParentSpaceID string `json:"parent_space_id"`
 			Description   string `json:"description"`
 		}
-		_ = json.Unmarshal(raw, &in)
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
 		if strings.TrimSpace(in.Name) == "" {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name is required", nil)
 		}
@@ -1773,7 +1887,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			slug = "space-" + uuid.NewString()[:8]
 		}
 		sp, err := s.spaceSvc.CreateSpace(ctx, pc, space.CreateSpaceInput{
-			WorkspaceID:   wsID,
+			WorkspaceID: wsID, SortOrder: in.SortOrder,
 			ParentSpaceID: parentPtr,
 			Name:          strings.TrimSpace(in.Name),
 			Slug:          slug,
@@ -1782,63 +1896,53 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err != nil {
 			return nil, err
 		}
-		return compactSpace(sp), nil
+		out := compactSpace(sp)
+		out["receipt"] = map[string]any{"activity_id": sp.ActivityID}
+		return out, nil
 
 	case "space_update":
 		if !pc.HasProfile("writer") {
 			return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 		}
 		var in struct {
+			SortOrder     *int32 `json:"sort_order"`
 			SpaceID       string `json:"space_id"`
 			Name          string `json:"name"`
 			Description   string `json:"description"`
 			ParentSpaceID string `json:"parent_space_id"`
 			WritePolicy   string `json:"write_policy"`
 		}
-		_ = json.Unmarshal(raw, &in)
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
 		sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)
 		if err != nil {
 			return nil, err
 		}
-		if s.appPool != nil {
-			err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-				if nm := strings.TrimSpace(in.Name); nm != "" {
-					if _, e := tx.Exec(ctx, `UPDATE spaces SET name = $1, updated_at = NOW() WHERE id = $2`, nm, sp.ID); e != nil {
-						return e
-					}
-					sp.Name = nm
-				}
-				if desc := strings.TrimSpace(in.Description); desc != "" {
-					if _, e := tx.Exec(ctx, `UPDATE spaces SET description = $1, updated_at = NOW() WHERE id = $2`, desc, sp.ID); e != nil {
-						return e
-					}
-					sp.Description = desc
-				}
-				if pidStr := strings.TrimSpace(in.ParentSpaceID); pidStr != "" {
-					psp, perr := s.resolveSpaceByAnyID(ctx, pc, pidStr)
-					if perr != nil {
-						return perr
-					}
-					if _, e := tx.Exec(ctx, `UPDATE spaces SET parent_space_id = $1, updated_at = NOW() WHERE id = $2`, psp.ID, sp.ID); e != nil {
-						return e
-					}
-					sp.ParentSpaceID = &psp.ID
-				}
-				if wp := strings.TrimSpace(in.WritePolicy); wp != "" {
-					if wp != "direct" && wp != "ai_propose_only" && wp != "all_propose" {
-						return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "write_policy must be direct, ai_propose_only, or all_propose", nil)
-					}
-					if _, e := tx.Exec(ctx, `UPDATE spaces SET write_policy = $1, updated_at = NOW() WHERE id = $2`, wp, sp.ID); e != nil {
-						return e
-					}
-				}
-				return nil
-			})
+
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		parentRaw, hasParent := fields["parent_space_id"]
+		input := space.UpdateInput{Name: in.Name, Description: in.Description, WritePolicy: in.WritePolicy, SortOrder: in.SortOrder, SetParent: hasParent}
+		if hasParent && string(parentRaw) != "null" {
+			if strings.TrimSpace(in.ParentSpaceID) == "" {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "use null to detach a space", nil)
+			}
+			parent, err := s.resolveSpaceByAnyID(ctx, pc, in.ParentSpaceID)
 			if err != nil {
 				return nil, err
 			}
+			input.Parent = &parent.ID
 		}
-		return compactSpace(sp), nil
+		updated, changes, err := s.spaceSvc.UpdateSpace(ctx, pc, sp.ID, input)
+		if err != nil {
+			return nil, err
+		}
+		out := compactSpace(updated)
+		out["receipt"] = map[string]any{"activity_id": updated.ActivityID, "changed_fields": changes}
+		return out, nil
 
 	case "proposal_list":
 		var in struct {
@@ -1972,21 +2076,63 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if title == "" {
 			title = in.Slug
 		}
-		if s.appPool != nil {
-			err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-				_, e := tx.Exec(ctx, `
-					INSERT INTO site_pages (tenant_id, slug, title, subtitle, content_markdown)
-					VALUES ($1, $2, $3, $4, $5)
-					ON CONFLICT (tenant_id, slug) DO UPDATE SET title = EXCLUDED.title, subtitle = EXCLUDED.subtitle, content_markdown = EXCLUDED.content_markdown, updated_at = NOW()`,
-					pc.TenantID, in.Slug, title, in.Subtitle, in.ContentMarkdown)
-				return e
-			})
-			if err != nil {
-				return nil, err
-			}
+		if s.appPool == nil || s.authSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "page service unavailable", nil)
+		}
+		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			return s.authSvc.SavePageTx(ctx, tx, pc, in.Slug, title, in.Subtitle, in.ContentMarkdown)
+		})
+		if err != nil {
+			return nil, err
 		}
 		return map[string]any{"slug": in.Slug, "updated": true}, nil
 
+	case "attachment_upload", "upload_attachment":
+		if s.blobSvc == nil || s.authSvc == nil {
+			return nil, domain.NewError(503, domain.ErrInternal, "attachment service unavailable", nil)
+		}
+		var in struct {
+			Filename string `json:"filename"`
+			Data     string `json:"content_base64"`
+			Document string `json:"document_id"`
+			Legacy   string `json:"post_identifier"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil || strings.TrimSpace(in.Filename) == "" || in.Data == "" {
+			return nil, domain.NewError(400, domain.ErrBadRequest, "filename and content_base64 required", nil)
+		}
+		data, err := base64.StdEncoding.Strict().DecodeString(in.Data)
+		if err != nil || len(data) == 0 {
+			return nil, domain.NewError(400, domain.ErrBadRequest, "invalid base64 content", nil)
+		}
+		var target *uuid.UUID
+		if in.Document == "" {
+			in.Document = in.Legacy
+		}
+		if in.Document != "" {
+			d, e := s.resolveDocByAnyID(ctx, pc, in.Document)
+			if e != nil {
+				return nil, e
+			}
+			if _, e = s.authSvc.AuthorizeSpace(ctx, pc, d.SpaceID, "editor"); e != nil {
+				return nil, e
+			}
+			target = &d.ID
+		} else if len(pc.AllowedSpaceIDs) > 0 {
+			return nil, domain.NewError(403, domain.ErrScopeInsufficient, "document_id required for scoped uploads", nil)
+		}
+		sess, err := s.blobSvc.CreateUploadSession(ctx, pc, in.Filename, target)
+		if err != nil {
+			return nil, err
+		}
+		rec, err := s.blobSvc.WriteAndFinalize(ctx, pc, sess.ID, bytes.NewReader(data), false, s.authSvc)
+		if err != nil {
+			_ = s.appPool.WithTenantTx(context.WithoutCancel(ctx), pc.TenantID, func(tx pgx.Tx) error {
+				_, e := tx.Exec(ctx, "DELETE FROM blobs WHERE id=$1 AND lifecycle_state='pending'", sess.ID)
+				return e
+			})
+			return nil, err
+		}
+		return map[string]any{"attachment": map[string]any{"id": rec.ID, "filename": rec.OriginalFilename, "mime_type": rec.MIMEType, "size_bytes": rec.SizeBytes, "document_id": target}}, nil
 	case "attachment_list":
 		var in struct {
 			Limit *int `json:"limit"`
@@ -2000,8 +2146,12 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return map[string]any{"total": 0, "attachments": []any{}}, nil
 		}
 		items := make([]map[string]any, 0)
-		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-			rows, e := tx.Query(ctx, `SELECT id, original_filename, mime_type, size_bytes, created_at FROM blobs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT $1`, limit)
+		allowed, err := s.authSvc.ReadableSpaceIDs(ctx, pc, nil)
+		if err != nil {
+			return nil, err
+		}
+		err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			rows, e := tx.Query(ctx, `SELECT id, original_filename, mime_type, size_bytes, created_at FROM blobs WHERE deleted_at IS NULL AND lifecycle_state='finalized' AND (uploaded_by=$2 OR $3 OR EXISTS(SELECT FROM blob_refs br JOIN documents d ON d.id=br.document_id WHERE br.blob_id=blobs.id AND d.deleted_at IS NULL AND d.lifecycle_status<>'withdrawn' AND d.space_id=ANY($4::uuid[]))) ORDER BY created_at DESC LIMIT $1`, limit, pc.ActorID, pc.HasScope("admin"), allowed)
 			if e != nil {
 				return e
 			}
