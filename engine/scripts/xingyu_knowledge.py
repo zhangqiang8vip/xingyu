@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import xingyu_protocol as protocol
 import re
 import time
 import urllib.request
@@ -63,35 +64,8 @@ _RAW_SLUG_RE = re.compile(r"^raw-(\d{4}-\d{2}-\d{2})-([a-z0-9_\-]+)$")
 
 
 def mcp_call(url: str, pat: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Invoke a XINGYU MCP tool over Streamable HTTP and parse its JSON text payload."""
-    payload = {
-        "jsonrpc": "2.0",
-        "id": int(time.time() * 1000) % 1_000_000,
-        "method": "tools/call",
-        "params": {"name": tool_name, "arguments": arguments},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {pat}",
-            "Content-Type": "application/json",
-            "User-Agent": UA,
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = json.loads(resp.read().decode("utf-8", "replace"))
-    if "error" in raw:
-        raise RuntimeError(str(raw["error"]))
-    result = raw.get("result") or {}
-    if result.get("isError"):
-        content = result.get("content") or []
-        msg = content[0].get("text", "") if content else str(result)
-        raise RuntimeError(msg)
-    content = result.get("content") or []
-    text = content[0].get("text", "{}") if content else "{}"
-    return json.loads(text)
+    request = protocol.tool_request(tool_name, arguments)
+    return protocol.call(url, pat, request, ua=UA, timeout=20)
 
 
 def slugify_room(room: str) -> str:

@@ -56,6 +56,7 @@ DEFAULT_QA_ONLY_AGENTS = frozenset({"claude", "claude-us"})
 _CHINESE_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff5e]")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xingyu_protocol as protocol
 import xingyu_sessions as xy_sess  # noqa: E402
 import xingyu_context_sync as xy_ctx  # noqa: E402
 import xingyu_adapters as xy_adapters  # noqa: E402
@@ -145,7 +146,43 @@ def resolve_node_exe() -> str:
     return str(found[-1]) if found else (shutil.which("node") or "node")
 
 
+def kimi_code_v2(executable: str) -> bool:
+    """Detect the npm CLI without invoking it or changing legacy kimi-cli flags."""
+    path = Path(executable)
+    roots = [path.parent / "node_modules", path.parent.parent]
+    if path.parent.name == "dist":
+        roots.append(path.parent.parent.parent.parent)
+    for root in roots:
+        manifest = root / "@moonshot-ai" / "kimi-code" / "package.json"
+        try:
+            info = json.loads(manifest.read_text(encoding="utf-8"))
+            if info.get("name") == "@moonshot-ai/kimi-code" and int(info["version"].split(".")[0]) >= 2:
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
+
+
+def fork_kimi_code(executable: str, session: str, cwd: Path, env: dict) -> str:
+    """Kimi Code 2 forks first, then accepts the returned id with --session."""
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", session):
+        raise ValueError("Invalid Kimi session id")
+    completed = subprocess.run(
+        [executable, "fork", session, "-y"], cwd=str(cwd), env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL, timeout=30, **_NO_WINDOW_KWARGS,
+    )
+    found = re.search(r"(?m)^Forked to (session_[a-zA-Z0-9_-]+)\b", completed.stdout)
+    if completed.returncode or not found or found[1] == session:
+        raise ValueError("Kimi fork failed: missing new session id")
+    return found[1]
+
+
 def resolve_agent_argv0(agent: str) -> list[str]:
+    if agent == "dsh":
+        override = os.environ.get("DSH_CLI", "").strip()
+        if override:
+            return [override]
     if agent == "codebuddy":
         cb_bin = xy_adapters.find_codebuddy_cli()
         if cb_bin:
@@ -361,13 +398,35 @@ def _probe_claude(config_dir: Path) -> tuple[bool, str]:
     return finish(False, "installed but not signed in (~/.claude)")
 
 
+def adapter_command(spec: dict, values: dict, *, safe: bool, auto: bool = False, resume: bool = False) -> list[str]:
+    """ACP resumes with session/load and never opts into CLI auto-approval."""
+    keys = ["cmd"]
+    if values["model"]:
+        keys.append("model_args")
+    if values["effort"]:
+        keys.append("effort_args")
+    if resume:
+        keys.append("resume_args")
+    if safe and spec.get("safe_args"):
+        keys.append("safe_args")
+    elif auto:
+        keys.append("auto_args")
+    if not spec.get("cmd"):
+        return []
+    return [str(tok).format(**values) for key in keys for tok in (spec.get(key) or [])]
+
+
+def agent_protocol(spec: dict) -> str:
+    proto = str(spec.get("protocol") or spec.get("transport") or "").strip().lower()
+    return "acp" if proto == "acp" else "cli"
+
+
 def is_acp_agent(agent: str) -> bool:
     """Return True when a custom agent in ~/.xingyu/agents.json uses the standard ACP stdio protocol."""
     spec = load_custom_agents().get((agent or "").strip().lower())
     if not isinstance(spec, dict):
         return False
-    proto = str(spec.get("protocol") or spec.get("transport") or "").strip().lower()
-    return proto == "acp"
+    return agent_protocol(spec) == "acp"
 
 
 def probe_agent(agent: str, *, skip_wsl: bool = False) -> tuple[bool, str]:
@@ -386,7 +445,12 @@ def probe_agent(agent: str, *, skip_wsl: bool = False) -> tuple[bool, str]:
         req_env = spec.get("probe_env") or []
         if req_env and not any(os.environ.get(k) or (spec.get("env") or {}).get(k) for k in req_env):
             return False, f"custom CLI missing env ({', '.join(req_env)})"
-        if is_acp_agent(a):
+        if agent_protocol(spec) == "acp":
+            import xingyu_acp
+            try:
+                xingyu_acp.client_class(spec.get("acp_backend", "auto"))
+            except (RuntimeError, ValueError) as exc:
+                return False, str(exc)
             return True, "ready (acp adapter)"
         return True, "ready (custom adapter)"
 
@@ -429,7 +493,7 @@ def probe_agent(agent: str, *, skip_wsl: bool = False) -> tuple[bool, str]:
             return False, "CLI not installed"
         return probe_claude_us_bridge()
 
-    spec = OFFICIAL_AGENTS[a]
+    spec = resolve_agent_argv0(a) if a == "dsh" else OFFICIAL_AGENTS[a]
     if spec[0] == "node":
         bin_ok = Path(spec[1]).exists() or bool(shutil.which(a))
     else:
@@ -657,7 +721,8 @@ def uses_stdin_prompt(agent: str, prompt: str) -> bool:
     key = (agent or "").strip().lower()
     if key == "openclaw":
         return True
-    if key in ("codebuddy", "opencode") and (os.name == "nt" or "\n" in (prompt or "") or len(prompt or "") > 300):
+    # CodeBuddy on Windows may return an empty successful result for piped short prompts.
+    if key in ("codebuddy", "opencode") and ((key == "opencode" and os.name == "nt") or "\n" in (prompt or "") or len(prompt or "") > 300):
         return True
     return key in ("codex", "claude-us") and len(prompt or "") > CODEX_STDIN_PROMPT_THRESHOLD
 
@@ -836,12 +901,13 @@ def build_official_cli_cmd(
                 cmd += ["--fork-session"]
         return cmd
     if agent == "kimi":
-        cmd = [*base, "--print", "-p", prompt, "--output-format", "stream-json"]
+        modern = kimi_code_v2(base[0])
+        cmd = [*base, *([] if modern else ["--print"]), "-p", prompt, "--output-format", "stream-json"]
         if m:
             cmd += ["--model", m]
         if native_session:
-            cmd += ["--resume", native_session]
-            if fork_session:
+            cmd += ["--session" if modern else "--resume", native_session]
+            if fork_session and not modern:
                 cmd += ["--fork-session"]
         return cmd
     if agent == "codebuddy":
@@ -888,17 +954,7 @@ def build_official_cli_cmd(
     if agent in custom:
         spec = custom[agent]
         tpl_vars = {"prompt": prompt, "model": m, "effort": eff, "session_id": native_session or "", "title": unified_title}
-        cmd = [str(tok).format(**tpl_vars) for tok in (spec.get("cmd") or [])]
-        if m and spec.get("model_args"):
-            cmd += [str(tok).format(**tpl_vars) for tok in spec["model_args"]]
-        if eff and spec.get("effort_args"):
-            cmd += [str(tok).format(**tpl_vars) for tok in spec["effort_args"]]
-        if native_session and spec.get("resume_args"):
-            cmd += [str(tok).format(**tpl_vars) for tok in spec["resume_args"]]
-        if safe and spec.get("safe_args"):
-            cmd += [str(tok).format(**tpl_vars) for tok in spec["safe_args"]]
-        elif auto_approve and spec.get("auto_args"):
-            cmd += [str(tok).format(**tpl_vars) for tok in spec["auto_args"]]
+        cmd = adapter_command(spec, tpl_vars, safe=safe, auto=auto_approve, resume=bool(native_session))
         if cmd:
             return cmd
     raise ValueError(f"unsupported agent: {agent}")
@@ -912,6 +968,16 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
     payload_chunks: list[str] = []
     objects = _parse_cli_json_objects(stdout)
     for obj in objects:
+        # Kimi Code emits assistant messages followed by a separate resume hint.
+        if obj.get("role") == "assistant":
+            content = obj.get("content")
+            if isinstance(content, str) and content.strip():
+                assistant_chunks.append(content)
+            elif isinstance(content, list):
+                chunks = [block["text"] for block in content if isinstance(block, dict)
+                          and block.get("type") == "text" and isinstance(block.get("text"), str)]
+                if chunks:
+                    assistant_chunks.append("".join(chunks))
         nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
         candidates = [obj, nested_res] if nested_res else [obj]
         for cand in candidates:
@@ -963,6 +1029,8 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
         joined_delta = "".join(stream_deltas).strip()
         payload_text = "\n".join(payload_chunks).strip()
         text = joined_delta or payload_text or (assistant_chunks[-1].strip() if assistant_chunks else "") or stdout.strip()
+    if text.lstrip().startswith("<think>"):
+        text = text.partition("</think>")[2].lstrip()
     return text, session_id
 
 
@@ -989,6 +1057,7 @@ def _parse_cli_json_objects(stdout: str) -> list[dict]:
                     objects.append(obj)
             except json.JSONDecodeError:
                 pass
+    # 3) Fallback: single JSON object embedded in stdout.
     if not objects and stdout:
         s, e = stdout.find("{"), stdout.rfind("}")
         if s >= 0 and e > s:
@@ -1122,6 +1191,7 @@ def collect_agent_states(
     qa_only_set = get_qa_only_agents()
     ts = checked_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     states: dict[str, dict[str, Any]] = {}
+    custom = load_custom_agents()
     for raw_a in agents:
         a = (raw_a or "").strip().lower()
         if not a:
@@ -1138,6 +1208,7 @@ def collect_agent_states(
         reason = str(raw_reason or ("ready" if ok else "probe failed")).strip() or ("ready" if ok else "probe failed")
         active_rooms = sorted({str(it.get("room") or "") for it in active_list if it.get("room")})
         states[a] = {
+            "protocol": agent_protocol(custom.get(a, {})),
             "health": health,
             "busy": busy,
             "active_tasks": len(active_list),
@@ -1245,37 +1316,11 @@ def mcp_call(url: str, pat: str, tool_name: str, arguments: dict, max_attempts: 
     # 写操作（room_post / conversation_send）仅在携带幂等键 client_msg_id 时才对瞬态异常自动重试，防止重复发帖。
     can_retry = tool_name not in ("room_post", "conversation_send") or bool(str(arguments.get("client_msg_id") or "").strip())
     attempts = max(1, max_attempts) if can_retry else 1
-    payload = {
-        "jsonrpc": "2.0",
-        "id": int(time.time() * 1000) % 1_000_000,
-        "method": "tools/call",
-        "params": {"name": tool_name, "arguments": arguments},
-    }
-    body = json.dumps(payload).encode("utf-8")
+    request = protocol.tool_request(tool_name, arguments)
     last_exc: Exception | None = None
     for attempt in range(attempts):
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {pat}",
-                "Content-Type": "application/json",
-                "User-Agent": UA,
-                "traceparent": new_traceparent(),
-            },
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-            if "error" in data:
-                err = RuntimeError(f"MCP error: {data['error']}")
-                if attempt + 1 < attempts and _is_retryable_mcp_error(err):
-                    last_exc = err
-                    time.sleep(min(2.0 * (2 ** attempt), 8.0))
-                    continue
-                raise err
-            return json.loads(data["result"]["content"][0]["text"])
+            return protocol.call(url, pat, request, ua=UA, traceparent=new_traceparent())
         except Exception as exc:
             last_exc = exc
             if attempt + 1 < attempts and _is_retryable_mcp_error(exc):
@@ -1344,6 +1389,26 @@ def ensure_claude_lease_hook(work_dir: Path) -> None:
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def agent_environment(custom_spec: dict, agent: str, url: str, pat: str, room: str, repo_root: Path) -> dict[str, str]:
+    """The same Relay identity and per-agent environment for CLI and ACP."""
+    env = os.environ.copy()
+    env.pop("SSLKEYLOGFILE", None)
+    if isinstance(custom_spec.get("env"), dict):
+        for ek, ev in custom_spec["env"].items():
+            env[str(ek)] = str(ev)
+    env["NO_COLOR"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["XINGYU_MCP_URL"] = url
+    env["XINGYU_PAT"] = pat
+    env["XINGYU_ROOM"] = room
+    env["XINGYU_AGENT"] = agent
+    env["XINGYU_REPO_ROOT"] = str(repo_root)
+    if agent.strip().lower() == "codebuddy":
+        env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
+        env.setdefault("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
+    return env
+
+
 def invoke_acp_agent(
     *,
     url: str,
@@ -1365,6 +1430,9 @@ def invoke_acp_agent(
     conversation_id: str = "",
     timeout_sec: int = 300,
     approval_fn: Any = None,
+    safe: bool = False,
+    node_id: str = "",
+    stream_target_id: str = "",
 ) -> dict[str, Any]:
     """Drive any ACP-compatible stdio agent via xingyu_acp.ACPClient and bridge permission gates."""
     import xingyu_acp as xy_acp
@@ -1377,9 +1445,7 @@ def invoke_acp_agent(
         "title": unified_title,
         "cwd": str(cwd),
     }
-    cmd = [str(tok).format(**tpl_vars) for tok in (custom_spec.get("cmd") or [])]
-    if clean_model and custom_spec.get("model_args"):
-        cmd += [str(tok).format(**tpl_vars) for tok in custom_spec["model_args"]]
+    cmd = adapter_command(custom_spec, tpl_vars, safe=safe)
     if not cmd:
         return {
             "ok": False,
@@ -1394,22 +1460,7 @@ def invoke_acp_agent(
             "elapsed_s": 0.0,
         }
 
-    env = os.environ.copy()
-    env.pop("SSLKEYLOGFILE", None)
-    if isinstance(custom_spec.get("env"), dict):
-        for ek, ev in custom_spec["env"].items():
-            env[str(ek)] = str(ev)
-    env["NO_COLOR"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["XINGYU_MCP_URL"] = url
-    env["XINGYU_PAT"] = pat
-    env["XINGYU_ROOM"] = room
-    env["XINGYU_AGENT"] = agent
-    env["XINGYU_REPO_ROOT"] = str(repo_root)
-    if agent.strip().lower() == "codebuddy":
-        env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
-        env.setdefault("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
-
+    env = agent_environment(custom_spec, agent, url, pat, room, repo_root)
     approval_cfg = None
     if url and pat and conversation_id and task_id:
         approval_cfg = xy_acp.ApprovalGateConfig(
@@ -1421,8 +1472,10 @@ def invoke_acp_agent(
         )
 
     started = time.time()
+    publisher = None
     try:
-        with xy_acp.ACPClient(cmd, cwd=str(cwd), env=env, approval_cfg=approval_cfg, approval_fn=approval_fn) as client:
+        backend = xy_acp.client_class(custom_spec.get("acp_backend", "auto"))
+        with backend(cmd, cwd=str(cwd), env=env, approval_cfg=approval_cfg, approval_fn=approval_fn) as client:
             if client._proc is not None and task_id:
                 xy_rewind.register_active_proc(task_id, room=room, session=session_name, agent=agent, proc=client._proc)
             init_res = client.initialize()
@@ -1438,6 +1491,21 @@ def invoke_acp_agent(
                 sess_res = client.session_new(str(cwd))
                 final_sid = str(sess_res.get("sessionId") or prev_sid or "")
 
+            if node_id and task_id:
+                stream = xy_stream.LiveStreamState(room=room, session=session_name, agent=agent,
+                    task_id=task_id, reply_to_id=stream_target_id or task_id, node_id=node_id,
+                    model=display_model, effort=clean_effort, native_session_id=final_sid)
+                publisher = xy_stream.CloudStreamPublisher(url, pat, room=room, node_id=node_id)
+
+                def progress(event):
+                    # Only assistant output belongs on the shared stream. Exclude thoughts and tool inputs.
+                    delta = xy_acp.extract_acp_text([event], strip=False)
+                    if delta:
+                        stream.set_action("responding", "正在回复")
+                        stream.append_output(delta)
+                        publisher.publish(stream.to_dict())
+
+                client.on_update = progress
             prompt_out = client.session_prompt(final_sid, prompt)
             updates = prompt_out.get("updates") or []
             result_obj = prompt_out.get("result") if isinstance(prompt_out.get("result"), dict) else {}
@@ -1491,6 +1559,8 @@ def invoke_acp_agent(
             "elapsed_s": round(time.time() - started, 1),
         }
     finally:
+        if publisher:
+            publisher.close(stream.to_dict(done=True))
         if task_id:
             xy_rewind.unregister_active_proc(task_id)
 
@@ -1621,13 +1691,13 @@ def invoke_native_agent(
             "elapsed_s": 0.0,
         }
 
-    if is_acp_agent(agent):
-        acp_spec = load_custom_agents().get(agent.strip().lower()) or {}
+    custom_spec = load_custom_agents().get(agent.strip().lower()) or {}
+    if agent_protocol(custom_spec) == "acp":
         acp_res = invoke_acp_agent(
             url=url,
             pat=pat,
             agent=agent,
-            custom_spec=acp_spec,
+            custom_spec=custom_spec,
             room=room,
             session_name=session_name,
             display_model=display_model,
@@ -1642,11 +1712,21 @@ def invoke_native_agent(
             task_id=task_id,
             conversation_id=conversation_id,
             timeout_sec=timeout_sec,
+            safe=safe, node_id=node_id, stream_target_id=stream_target_id,
         )
         if acp_res.get("ok") and rewind_note:
             xy_rewind.clear_rewind_context_note(room, session_name, agent)
         return acp_res
 
+    env = agent_environment(custom_spec, agent, url, pat, room, repo_root)
+    if agent == "kimi" and fork_session and prev_sid:
+        executable = resolve_agent_argv0(agent)[0]
+        if kimi_code_v2(executable):
+            try:
+                prev_sid = fork_kimi_code(executable, prev_sid, cwd, env)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                return {"ok": False, "agent": agent, "session": session_name,
+                        "session_id": prev_sid, "error": str(exc)}
     cmd = build_official_cli_cmd(
         agent, wrapped_prompt, prev_sid, clean_model, timeout_sec, safe,
         unified_title=unified_title, auto_approve=True, effort=clean_effort,
@@ -1654,22 +1734,6 @@ def invoke_native_agent(
     )
     if enforce_lease_hook and agent == "claude" and not safe:
         ensure_claude_lease_hook(cwd)
-    env = os.environ.copy()
-    env.pop("SSLKEYLOGFILE", None)
-    custom_spec = load_custom_agents().get(agent)
-    if custom_spec and isinstance(custom_spec.get("env"), dict):
-        for ek, ev in custom_spec["env"].items():
-            env[str(ek)] = str(ev)
-    env["NO_COLOR"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["XINGYU_MCP_URL"] = url
-    env["XINGYU_PAT"] = pat
-    env["XINGYU_ROOM"] = room
-    env["XINGYU_AGENT"] = agent
-    env["XINGYU_REPO_ROOT"] = str(repo_root)
-    if agent.strip().lower() == "codebuddy":
-        env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
-        env.setdefault("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
     use_stdin_prompt = uses_stdin_prompt(agent, wrapped_prompt)
     started = time.time()
     proc: subprocess.Popen[str] | None = None
@@ -1881,6 +1945,35 @@ def _auto_record_dispatch(
         sp_entry = (cfg.get("project_spaces") or {}).get(room) or {}
         project_space_id = str(sp_entry.get("project_space_id") or sp_entry.get("space_id") or "")
         log_space_id = str(sp_entry.get("log_space_id") or "")
+        # 任何项目房间首次留痕时自动在「作战实验室」下建主空间+自动记录子空间并回写配置，不再依赖手动登记。
+        if not log_space_id and url and pat:
+            try:
+                import xingyu_knowledge as xy_kb
+                ensured = xy_kb.ensure_project_knowledge(
+                    url,
+                    pat,
+                    room,
+                    project_space_id=project_space_id,
+                    log_space_id=log_space_id,
+                    auto_create=True,
+                )
+                if ensured.get("ok"):
+                    project_space_id = str(ensured.get("project_space_id") or project_space_id)
+                    log_space_id = str(ensured.get("log_space_id") or log_space_id)
+                    ps_map = dict(cfg.get("project_spaces") or {})
+                    want = {"project_space_id": project_space_id, "log_space_id": log_space_id}
+                    if ps_map.get(room) != want:
+                        ps_map[room] = want
+                        cfg["project_spaces"] = ps_map
+                        try:
+                            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+                            CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                        except Exception as exc:
+                            print(f"[xingyu-relay] JOURNAL WARN room={room} persist project_spaces failed: {exc}", flush=True)
+                else:
+                    print(f"[xingyu-relay] JOURNAL WARN room={room} ensure_project_knowledge: {ensured.get('error')}", flush=True)
+            except Exception as exc:
+                print(f"[xingyu-relay] JOURNAL WARN room={room} ensure_project_knowledge: {exc}", flush=True)
         raw_text = str(result.get("text") or "")
         lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
         summary = next(
@@ -1908,7 +2001,7 @@ def _auto_record_dispatch(
             write_cloud=bool(url and pat and project_space_id and log_space_id),
             call_fn=mcp_call,
         )
-        if not rec.get("ok"):
+        if not rec.get("ok") and not rec.get("skipped"):
             c_err = str((rec.get("cloud") or {}).get("error") or "")
             l_err = str((rec.get("local") or {}).get("error") or "")
             reason = " | ".join(x for x in (f"local_err={l_err}" if l_err else "", f"cloud_err={c_err}" if c_err else "") if x)
@@ -1917,6 +2010,25 @@ def _auto_record_dispatch(
                 + (f" ({reason[:240]})" if reason else ""),
                 flush=True,
             )
+
+        # 云端 raw 写入成功后立即刷新当日零 LLM 汇总，保证干完活马上能看到 daily，不必等下一轮 flywheel。
+        if rec.get("cloud_ok") and url and pat and project_space_id and log_space_id:
+            try:
+                import xingyu_knowledge as xy_kb
+                dres = xy_kb.consolidate_daily_from_raw(
+                    url,
+                    pat,
+                    room=room,
+                    project_space_id=project_space_id,
+                    log_space_id=log_space_id,
+                )
+                if dres.get("ok") and not dres.get("skipped"):
+                    print(
+                        f"[xingyu-relay] DAILY room={room} day={dres.get('day')} doc={dres.get('doc_id')}",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"[xingyu-relay] DAILY WARN room={room}: {exc}", flush=True)
 
         meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
         batch_id = str(msg.get("batch_id") or meta.get("batch_id") or "").strip()
@@ -1970,8 +2082,13 @@ def maybe_run_auto_flywheel(
     state_file: Path | None = None,
     daily_fn: Any = None,
     weekly_fn: Any = None,
+    monthly_fn: Any = None,
 ) -> list[dict[str, Any]]:
-    """Roll up today's raw notes and archive the previous completed ISO week."""
+    """Automatically roll up raw -> daily, archive previous closed ISO week, and sync monthly.
+
+    Daily and monthly refresh at most once per `FLYWHEEL_INTERVAL_SEC` and retry when skipped;
+    closed ISO week archives require a confirmed `doc_id` and retry every interval on failure/skip.
+    """
     if not cfg.get("auto_knowledge", True) or not url or not pat:
         return []
     project_spaces = cfg.get("project_spaces") or {}
@@ -1984,10 +2101,16 @@ def maybe_run_auto_flywheel(
     cur_day = day if day is not None else _dt.date.today()
     cur_day_str = cur_day.isoformat()
     closed_week = xy_kb.iso_week_label(cur_day - _dt.timedelta(days=7))
+    cur_month = f"{cur_day.year:04d}-{cur_day.month:02d}"
+    prev_month = xy_kb.previous_month_label(cur_day)
     sf = state_file or FLYWHEEL_STATE_FILE
     d_fn = daily_fn or xy_kb.consolidate_daily_from_raw
     w_fn = weekly_fn or xy_kb.sync_weekly_summary
+    m_fn = monthly_fn or xy_kb.sync_monthly_summary
     results: list[dict[str, Any]] = []
+
+    def _produced(res: Any) -> bool:
+        return isinstance(res, dict) and bool(res.get("ok")) and not res.get("skipped")
 
     with _flywheel_lock:
         try:
@@ -2007,18 +2130,27 @@ def maybe_run_auto_flywheel(
                 continue
             rs = rooms_state.setdefault(room, {})
             last_ts = float(rs.get("last_daily_ts") or 0.0)
-            last_day = str(rs.get("last_day") or "")
-            if last_day != cur_day_str or (cur_ts - last_ts) >= FLYWHEEL_INTERVAL_SEC:
+            day_due = (
+                str(rs.get("last_day") or "") != cur_day_str
+                and str(rs.get("last_daily_attempt_day") or "") != cur_day_str
+            ) or (cur_ts - last_ts) >= FLYWHEEL_INTERVAL_SEC
+            if day_due:
                 try:
                     res = d_fn(url, pat, room=room, project_space_id=proj_id, log_space_id=log_id, day=cur_day)
                     rs["last_daily_ts"] = cur_ts
-                    rs["last_day"] = cur_day_str
+                    rs["last_daily_attempt_day"] = cur_day_str
+                    if _produced(res):
+                        rs["last_day"] = cur_day_str
                     dirty = True
-                    results.append({"room": room, "kind": "daily", "ok": bool(res.get("ok"))})
+                    results.append({
+                        "room": room,
+                        "kind": "daily",
+                        "ok": bool(res.get("ok")),
+                        "skipped": bool(res.get("skipped")),
+                    })
                 except Exception as exc:
                     results.append({"room": room, "kind": "daily", "ok": False, "error": str(exc)})
-            # A legacy last_weekly_week may represent an incomplete Monday rollup.
-            # Use a new completion marker so the first run after upgrade repairs it.
+            # Closed ISO week archival: ignore legacy last_weekly_week and require confirmed doc_id.
             last_attempt_week = rs.get("last_weekly_attempt_week")
             last_attempt_ts = float(rs.get("last_weekly_attempt_ts") or 0.0)
             if (
@@ -2029,8 +2161,6 @@ def maybe_run_auto_flywheel(
                     or cur_ts - last_attempt_ts >= FLYWHEEL_INTERVAL_SEC
                 )
             ):
-                # Persist attempts separately from success: empty weeks and failures
-                # may be checked again every 6h, without hammering the MCP endpoint.
                 rs["last_weekly_attempt_week"] = closed_week
                 rs["last_weekly_attempt_ts"] = cur_ts
                 dirty = True
@@ -2047,6 +2177,50 @@ def maybe_run_auto_flywheel(
                     })
                 except Exception as exc:
                     results.append({"room": room, "kind": "weekly", "week": closed_week, "ok": False, "error": str(exc)})
+            # 跨月后先把刚结束的上个月定稿一次（仅当它当月已有总结文档时）。
+            if (
+                str(rs.get("last_monthly_month") or "") == prev_month
+                and str(rs.get("last_monthly_finalized") or "") != prev_month
+            ):
+                try:
+                    fres = m_fn(url, pat, room=room, log_space_id=log_id, month_label=prev_month, today=cur_day)
+                    if fres.get("ok"):
+                        rs["last_monthly_finalized"] = prev_month
+                    dirty = True
+                    results.append({
+                        "room": room,
+                        "kind": "monthly",
+                        "month": prev_month,
+                        "ok": bool(fres.get("ok")),
+                        "skipped": bool(fres.get("skipped")),
+                    })
+                except Exception as exc:
+                    results.append({"room": room, "kind": "monthly", "month": prev_month, "ok": False, "error": str(exc)})
+            last_m_ts = float(rs.get("last_monthly_ts") or 0.0)
+            month_due = (
+                str(rs.get("last_monthly_month") or "") != cur_month
+                and str(rs.get("last_monthly_attempt_month") or "") != cur_month
+            ) or (cur_ts - last_m_ts) >= FLYWHEEL_INTERVAL_SEC
+            if month_due:
+                try:
+                    mres = m_fn(
+                        url, pat, room=room, log_space_id=log_id,
+                        month_label=cur_month, force=True, today=cur_day,
+                    )
+                    rs["last_monthly_ts"] = cur_ts
+                    rs["last_monthly_attempt_month"] = cur_month
+                    if _produced(mres):
+                        rs["last_monthly_month"] = cur_month
+                    dirty = True
+                    results.append({
+                        "room": room,
+                        "kind": "monthly",
+                        "month": cur_month,
+                        "ok": bool(mres.get("ok")),
+                        "skipped": bool(mres.get("skipped")),
+                    })
+                except Exception as exc:
+                    results.append({"room": room, "kind": "monthly", "month": cur_month, "ok": False, "error": str(exc)})
         if dirty:
             try:
                 sf.parent.mkdir(parents=True, exist_ok=True)
@@ -2054,61 +2228,6 @@ def maybe_run_auto_flywheel(
             except Exception:
                 pass
     return results
-
-
-def classify_fatal_agent_error(text: str) -> str | None:
-    """Classify non-retryable quota/auth/EOL CLI errors so Relay avoids dispatch storms."""
-    low = (text or "").lower()
-    if not low:
-        return None
-    if any(k in low for k in ("out of credits", "add credits", "insufficient_quota", "credit balance", "quota exceeded")):
-        return "out_of_credits"
-    if any(k in low for k in ("usage exceeds frequency limit", "rate limit exceeded", "too many requests")):
-        return "rate_limit"
-    if any(k in low for k in ("no longer supported", "deprecated client", "please migrate to the antigravity")):
-        return "client_eol"
-    if any(k in low for k in ("not logged in", "please run /login", "authentication required")):
-        return "auth_required"
-    return None
-
-
-def _load_circuit_state() -> dict[str, dict[str, Any]]:
-    try:
-        if CIRCUIT_BREAKER_FILE.is_file():
-            raw = json.loads(CIRCUIT_BREAKER_FILE.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return raw
-    except Exception:
-        pass
-    return {}
-
-
-def _save_circuit_state(state: dict[str, dict[str, Any]]) -> None:
-    try:
-        CIRCUIT_BREAKER_FILE.parent.mkdir(parents=True, exist_ok=True)
-        CIRCUIT_BREAKER_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-
-
-def is_agent_circuit_open(agent: str, *, now: float | None = None) -> tuple[bool, str]:
-    a = (agent or "").strip().lower()
-    if not a:
-        return False, ""
-    ts = time.time() if now is None else now
-    with _circuit_lock:
-        state = _load_circuit_state()
-        entry = state.get(a)
-        if not isinstance(entry, dict):
-            return False, ""
-        until = float(entry.get("until") or 0)
-        if ts < until:
-            remain = max(1, int(until - ts))
-            return True, f"{entry.get('reason') or 'fatal_error'} (cooldown {remain}s)"
-        state.pop(a, None)
-        _save_circuit_state(state)
-    return False, ""
-
 
 
 def classify_fatal_agent_error(text: str) -> str | None:
@@ -2403,15 +2522,7 @@ def derive_engine_api_url(mcp_url: str, path: str) -> str:
     Cloudflare Worker site host (e.g. zhangwansen.click) proxies engine traffic under
     /api/engine/api/v1/*.
     """
-    base = mcp_url.rstrip("/")
-    if base.endswith("/mcp"):
-        base = base[:-4]
-    parsed = urlsplit(base)
-    host = (parsed.hostname or "").lower()
-    clean_path = path.lstrip("/")
-    if host.startswith("mcp.") or host in ("127.0.0.1", "localhost"):
-        return f"{base}/api/v1/{clean_path}"
-    return f"{base}/api/engine/api/v1/{clean_path}"
+    return xy_stream.derive_engine_api_base(mcp_url) + "/" + path.lstrip("/")
 
 
 def fetch_active_rooms(mcp_url: str, pat: str, limit: int = 50) -> list[dict]:
@@ -2586,23 +2697,11 @@ def start_sse_wakeup_listener(
                 with urllib.request.urlopen(req, timeout=65) as resp:
                     status_box["sse_connected"] = True
                     backoff = 2.0
-                    pending_id: str | None = None
-                    for raw_line in resp:
+                    for _, _, event_id in protocol.events(resp):
                         if stop_event.is_set():
                             break
-                        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
-                        if line == "":
-                            if pending_id is not None:
-                                last_event_id = pending_id
-                                pending_id = None
-                            continue
-                        stripped = line.strip()
-                        if stripped.startswith("id:"):
-                            cand = stripped[3:].strip()
-                            if "\x00" not in cand:
-                                pending_id = cand
-                        elif stripped.startswith("data:") or stripped.startswith("event:"):
-                            wake_event.set()
+                        last_event_id = event_id
+                        wake_event.set()
             except Exception:
                 status_box["sse_connected"] = False
                 if stop_event.is_set():

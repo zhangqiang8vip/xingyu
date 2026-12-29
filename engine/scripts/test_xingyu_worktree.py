@@ -97,6 +97,15 @@ class TestXingyuWorktree(unittest.TestCase):
             self.assertEqual(r2["linked_dirs"], [])
             self.assertEqual(r2["copied_files"], [])
 
+            # Untracked siblings of a shared symlink must still block cleanup.
+            sibling = worktree / "site" / "draft.md"
+            sibling.write_text("wip", encoding="utf-8")
+            blocked = wt.cleanup_worktree(repo, worktree, branch="agent/task-a")
+            self.assertEqual(blocked["reason"], "dirty_worktree")
+            self.assertEqual(blocked["dirty_count"], 1)
+            self.assertTrue((worktree / "site" / "node_modules" / "pkg.txt").exists())
+            sibling.unlink()
+
             # Clean removal must NOT wipe real main repo node_modules
             clean_ok = wt.cleanup_worktree(repo, worktree, branch="agent/task-a")
             self.assertTrue(clean_ok["ok"], clean_ok)

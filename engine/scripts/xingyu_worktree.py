@@ -506,10 +506,25 @@ def cleanup_worktree(
             if name and name != "HEAD":
                 branch = name
 
-    # 2) Refuse dirty worktree unless force=True.
+    # Git reports directory symlinks as files, so an ignore rule such as
+    # node_modules/ does not hide them on Unix. Only exempt exact, untracked
+    # links to the configured source. Never exempt a directory or tracked edit.
+    cfg = load_xingyu_config(repo_dir)
+    shared = list(cfg.get("shared_dirs", [])) + list(cfg.get("shared_files", []))
     if not force:
-        st = subprocess.run(["git", "status", "--porcelain"], cwd=str(wt_dir), capture_output=True, text=True)
-        dirty_lines = [ln for ln in st.stdout.splitlines() if ln.strip()] if st.returncode == 0 else []
+        generated = set()
+        for rel in shared:
+            src = _resolve_within(repo_dir, rel)
+            dst = _resolve_within(wt_dir, rel)
+            if src and dst and _is_link_or_junction(dst) and src.exists() and dst.resolve() == src.resolve():
+                generated.add("?? " + dst.relative_to(wt_dir).as_posix())
+        st = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            cwd=str(wt_dir), capture_output=True,
+        )
+        if st.returncode:
+            return {"ok": False, "reason": "status_failed", "message": os.fsdecode(st.stderr).strip()}
+        dirty_lines = [ln for ln in os.fsdecode(st.stdout).split("\0") if ln and ln not in generated]
         if dirty_lines:
             return {
                 "ok": False,
@@ -537,9 +552,8 @@ def cleanup_worktree(
             }
 
     # 4) Remove shared junctions/symlinks FIRST so git/rmdir can never traverse into main repo directories.
-    cfg = load_xingyu_config(repo_dir)
     unlinked: list[str] = []
-    for rel in list(cfg.get("shared_dirs", [])) + list(cfg.get("shared_files", [])):
+    for rel in shared:
         cand = _resolve_within(wt_dir, rel)
         if cand and _is_link_or_junction(cand):
             if _remove_link_only(cand):

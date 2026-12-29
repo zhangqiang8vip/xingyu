@@ -27,6 +27,7 @@ import argparse
 import datetime as _dt
 import hashlib
 import json
+import xingyu_protocol as protocol
 import os
 import re
 import time
@@ -113,27 +114,8 @@ BOOTSTRAP_NOTICE_EN = (
 
 
 def mcp_call(url: str, pat: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    payload = {
-        "jsonrpc": "2.0",
-        "id": int(time.time() * 1000) % 1_000_000,
-        "method": "tools/call",
-        "params": {"name": tool_name, "arguments": arguments},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {pat}",
-            "Content-Type": "application/json",
-            "User-Agent": UA,
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8", "replace"))
-    if "error" in data:
-        raise RuntimeError(str(data["error"]))
-    return json.loads(data["result"]["content"][0]["text"])
+    request = protocol.tool_request(tool_name, arguments)
+    return protocol.call(url, pat, request, ua=UA, timeout=20)
 
 
 def slug_part(text: str, fallback: str = "item") -> str:

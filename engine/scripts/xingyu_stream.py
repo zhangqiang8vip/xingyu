@@ -13,6 +13,7 @@ XINGYU Real-Time CLI Stream Collector, Local Live Snapshot & Cloud Zero-DB Publi
 from __future__ import annotations
 
 import json
+import xingyu_protocol as protocol
 import os
 import queue
 import re
@@ -22,6 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -587,9 +589,12 @@ def watch_local_streams(
 # ---------------------------------------------------------------------------
 
 def derive_engine_api_base(mcp_url: str) -> str:
-    base = (mcp_url or "").strip().rstrip("/")
-    if base.endswith("/mcp"):
-        base = base[:-4]
+    parsed = urlsplit((mcp_url or "").strip())
+    path = parsed.path.rstrip("/").removesuffix("/mcp")
+    base = parsed._replace(path=path, query="", fragment="").geturl()
+    host = (parsed.hostname or "").lower()
+    if host.startswith("mcp.") or host in ("127.0.0.1", "localhost", "::1"):
+        return f"{base}/api/v1"
     return f"{base}/api/engine/api/v1"
 
 
@@ -730,33 +735,25 @@ def _watch_claude_us_sse(
     target = f"{base_url.rstrip('/')}/api/events"
 
     def _run() -> None:
-        cur_event = ""
         try:
             req = urllib.request.Request(
                 target,
                 headers={"Accept": "text/event-stream", "Cache-Control": "no-cache", "User-Agent": UA},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
-                for raw in resp:
+                for cur_event, data, _ in protocol.events(resp):
                     if stop_evt.is_set():
                         break
-                    ln = raw.decode("utf-8", "replace").strip()
-                    if not ln:
-                        cur_event = ""
+                    try:
+                        payload = json.loads(data)
+                    except ValueError:
                         continue
-                    if ln.startswith("event:"):
-                        cur_event = ln[6:].strip()
-                    elif ln.startswith("data:"):
-                        try:
-                            payload = json.loads(ln[5:].strip())
-                        except Exception:
-                            continue
-                        st_obj = payload.get("status") if cur_event == "init" and isinstance(payload, dict) else payload
-                        if isinstance(st_obj, dict):
-                            s_code = str(st_obj.get("state") or "")
-                            s_det = str(st_obj.get("detail") or "")
-                            if s_code in ("translating", "typing", "generating", "error"):
-                                on_status(s_code, s_det)
+                    st_obj = payload.get("status") if cur_event == "init" and isinstance(payload, dict) else payload
+                    if isinstance(st_obj, dict):
+                        s_code = str(st_obj.get("state") or "")
+                        s_det = str(st_obj.get("detail") or "")
+                        if s_code in ("translating", "typing", "generating", "error"):
+                            on_status(s_code, s_det)
         except Exception:
             pass
 

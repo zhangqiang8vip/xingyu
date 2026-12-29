@@ -24,6 +24,7 @@ Optional:
 from __future__ import annotations
 
 import json
+import xingyu_protocol as protocol
 import os
 import sys
 import time
@@ -53,36 +54,17 @@ def normalize_resource_key(file_path: str, repo_root: str) -> str:
 
 
 def acquire_lease(url: str, pat: str, room: str, resource_key: str, agent: str, ttl_minutes: int) -> tuple[bool, str]:
-    payload = {
-        "jsonrpc": "2.0",
-        "id": int(time.time() * 1000) % 1_000_000,
-        "method": "tools/call",
-        "params": {
-            "name": "room_lease",
-            "arguments": {
-                "room": room,
-                "resource_key": resource_key,
-                "agent_name": agent,
-                "action": "acquire",
-                "ttl_minutes": ttl_minutes,
-                "note": "auto-acquired by PreToolUse hard lease guard",
-            },
-        },
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {pat}",
-            "Content-Type": "application/json",
-            "User-Agent": "XingyuLeaseGuard/1.0",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=6) as resp:
-        data = json.loads(resp.read().decode("utf-8", "replace"))
-    if "error" in data:
-        return False, str(data["error"].get("message") or data["error"])
+    request = protocol.tool_request("room_lease", {
+        "room": room, "resource_key": resource_key, "agent_name": agent,
+        "action": "acquire", "ttl_minutes": ttl_minutes,
+        "note": "auto-acquired by PreToolUse hard lease guard",
+    })
+    try:
+        result = protocol.call(url, pat, request, ua="XingyuLeaseGuard/1.0", timeout=6)
+        if not isinstance(result, dict) or result.get("leased") is not True:
+            return False, "MCP did not confirm the lease"
+    except protocol.ToolError as exc:
+        return False, str(exc)
     return True, "leased"
 
 

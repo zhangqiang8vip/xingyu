@@ -71,6 +71,30 @@ class TestCheckpointRewind(unittest.TestCase):
             self.assertEqual((repo / "app.py").read_text(encoding="utf-8"), "v = 999 // broken\n")
             self.assertTrue((repo / "bad.txt").exists())
 
+    def test_restore_worktree_snapshot_preserves_ai_journal(self) -> None:
+        """回退代码快照不得删除快照之后写入的 .ai 日/周留痕。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = _init_repo(Path(td))
+            (repo / "app.py").write_text("v = 2\n", encoding="utf-8")
+            snap_sha = xy_rw.capture_worktree_snapshot(repo, label="before-journal")
+
+            ai_daily = repo / ".ai" / "daily"
+            ai_daily.mkdir(parents=True, exist_ok=True)
+            record = ai_daily / "2026-12-25-100000-codex-demo.md"
+            record.write_text("record\n", encoding="utf-8")
+            ai_weekly = repo / ".ai" / "weekly"
+            ai_weekly.mkdir(parents=True, exist_ok=True)
+            weekly = ai_weekly / "2026-W52.md"
+            weekly.write_text("weekly\n", encoding="utf-8")
+            (repo / "bad.txt").write_text("oops\n", encoding="utf-8")
+
+            res = xy_rw.restore_worktree_snapshot(repo, snap_sha)
+            self.assertTrue(res["ok"], res)
+            self.assertIn("bad.txt", res["removed_files"])
+            self.assertFalse((repo / "bad.txt").exists())
+            self.assertTrue(record.is_file())
+            self.assertTrue(weekly.is_file())
+
     def test_cli_jsonl_watermark_truncate_and_local_rewind_auto_sync(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)

@@ -9,12 +9,24 @@ description = "XINGYU Local Multi-Agent War Room Relay, Doctor, Pipeline, Parall
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+protocols = ["agent-client-protocol>=1.1.0,<1.2", "mcp>=1.20,<2", "httpx-sse>=0.4,<0.5"]
+acp = ["agent-client-protocol>=1.1.0,<1.2"]
+
 [project.scripts]
 xingyu = "xingyu:main"
 
 [tool.setuptools]
 py-modules = [
     "xingyu",
+    "xingyu_protocol",
+    "xingyu_worktree",
+    "xingyu_stream",
+    "xingyu_session_index",
+    "xingyu_rewind",
+    "xingyu_approval",
+    "xingyu_adapters",
+    "xingyu_acp",
     "xingyu_agent_bootstrap",
     "xingyu_agent_journal",
     "xingyu_context_sync",

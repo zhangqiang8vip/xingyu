@@ -11,7 +11,9 @@ driving local stdio ACP-compatible agents and bridging inbound
 from __future__ import annotations
 
 import argparse
+import asyncio
 from dataclasses import dataclass
+from importlib.metadata import version
 import json
 import subprocess
 import sys
@@ -42,20 +44,18 @@ def _match_permission_option(options: list[dict[str, Any]], resolution: str) -> 
             return opt_id
     # Semantic fallback based on ACP option kind when UI label is localized.
     reject_exact = {"no", "n", "deny", "reject", "cancel"}
-    allow_exact = {"yes", "y", "ok", "allow", "approve"}
+    allow_exact = {"yes", "y", "ok", "allow", "approve", "approved", "allow once", "允许", "同意", "允许一次", "同意一次", "通过"}
     reject_substr = ("拒绝", "reject", "deny", "cancel", "取消")
-    allow_substr = ("允许", "approve", "allow", "同意")
     if res_norm in reject_exact or any(h in res_norm for h in reject_substr):
         for kind in ("reject_once", "reject_always"):
             for opt in options:
                 if str(opt.get("kind") or "") == kind and opt.get("optionId"):
                     return str(opt["optionId"])
         return None
-    if res_norm in allow_exact or any(h in res_norm for h in allow_substr):
-        for kind in ("allow_once", "allow_always"):
-            for opt in options:
-                if str(opt.get("kind") or "") == kind and opt.get("optionId"):
-                    return str(opt["optionId"])
+    if res_norm in allow_exact:
+        for opt in options:
+            if opt.get("kind") == "allow_once" and opt.get("optionId"):
+                return str(opt["optionId"])
     return None
 
 
@@ -122,6 +122,8 @@ class ACPClient:
         self._proc: subprocess.Popen[str] | None = None
         self._next_id = 1
         self.updates: list[dict[str, Any]] = []
+        self.on_update: Callable[[dict[str, Any]], None] | None = None
+        self._prompt_session = ""
 
     def __enter__(self) -> "ACPClient":
         self.start()
@@ -139,7 +141,8 @@ class ACPClient:
             env=self.env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -179,28 +182,26 @@ class ACPClient:
         self._proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
         self._proc.stdin.flush()
 
+    def _permission(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self._prompt_session or params.get("sessionId", self._prompt_session) != self._prompt_session:
+            return {"outcome": {"outcome": "cancelled"}}
+        if self.permission_handler is not None:
+            return self.permission_handler(params)
+        return resolve_permission_via_gate(params, approval_cfg=self.approval_cfg, approval_fn=self.approval_fn)
+
+    def _update(self, params: dict[str, Any]) -> None:
+        if self._prompt_session and params.get("sessionId", self._prompt_session) == self._prompt_session:
+            self.updates.append(params)
+            if self.on_update:
+                self.on_update(params)
+
     def _handle_inbound_request(self, msg: dict[str, Any]) -> None:
-        req_id = msg.get("id")
-        method = str(msg.get("method") or "")
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        if method == "session/request_permission":
-            if self.permission_handler is not None:
-                result = self.permission_handler(params)
-            else:
-                result = resolve_permission_via_gate(
-                    params,
-                    approval_cfg=self.approval_cfg,
-                    approval_fn=self.approval_fn,
-                )
-            self._send({"jsonrpc": "2.0", "id": req_id, "result": result})
-            return
-        self._send(
-            {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"unsupported client method: {method}"},
-            }
-        )
+        reply = {"jsonrpc": "2.0", "id": msg["id"]}
+        if msg.get("method") == "session/request_permission":
+            reply["result"] = self._permission(msg.get("params") or {})
+        else:
+            reply["error"] = {"code": -32601, "message": "Method not found"}
+        self._send(reply)
 
     def _read_until_response(self, target_id: int) -> dict[str, Any]:
         if self._proc is None or self._proc.stdout is None:
@@ -222,7 +223,7 @@ class ACPClient:
             # Notification from agent (has method, no id).
             if "method" in msg:
                 if msg.get("method") == "session/update":
-                    self.updates.append(msg.get("params") if isinstance(msg.get("params"), dict) else {})
+                    self._update(msg.get("params") if isinstance(msg.get("params"), dict) else {})
                 continue
             if msg.get("id") == target_id:
                 if "error" in msg and msg["error"] is not None:
@@ -265,18 +266,107 @@ class ACPClient:
         return self.request("session/load", {"sessionId": session_id, "cwd": cwd, "mcpServers": mcp_servers or []})
 
     def session_prompt(self, session_id: str, prompt_text: str) -> dict[str, Any]:
+        if not session_id:
+            raise ValueError("ACP did not return a session id")
         self.updates = []
-        result = self.request(
-            "session/prompt",
-            {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]},
-        )
+        self._prompt_session = session_id
+        try:
+            result = self.request(
+                "session/prompt",
+                {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]},
+            )
+        finally:
+            self._prompt_session = ""
         return {"result": result, "updates": list(self.updates)}
 
     def session_cancel(self, session_id: str) -> None:
         self.notify("session/cancel", {"sessionId": session_id})
 
 
-def extract_acp_text(updates: list[dict[str, Any]], result: dict[str, Any] | None = None) -> str:
+class _ProcessTransport:
+    """Keep Popen ownership in the Relay for checkpoint rewind and Windows cleanup."""
+
+    def __init__(self, client: ACPClient) -> None:
+        self.client = client
+
+    async def send(self, message: dict[str, Any]) -> None:
+        self.client._send(message)
+
+    async def receive(self) -> dict[str, Any] | None:
+        proc = self.client._proc
+        assert proc and proc.stdout
+        while line := await asyncio.to_thread(proc.stdout.readline):
+            if line.strip():
+                return json.loads(line)
+        return None
+
+    async def close(self) -> None:
+        ACPClient.close(self.client)
+
+
+class SDKClient(ACPClient):
+    """Use the official ACP connection for request ids, callbacks and cancellation."""
+
+    def start(self) -> None:
+        from acp.connection import Connection
+        if self._proc is not None:
+            return
+        super().start()
+        self.loop = asyncio.new_event_loop()
+
+        async def connect():
+            return Connection(self._handle, _ProcessTransport(self))
+
+        try:
+            self.connection = self.loop.run_until_complete(connect())
+        except BaseException:
+            super().close()
+            self.loop.close()
+            raise
+
+    async def _handle(self, method, params, notification):
+        from acp import RequestError
+        if notification:
+            if method == "session/update":
+                self._update(params or {})
+        elif method == "session/request_permission":
+            return await asyncio.to_thread(self._permission, params or {})
+        else:
+            raise RequestError.method_not_found(method)
+
+    def request(self, method, params=None):
+        return self.loop.run_until_complete(self.connection.send_request(method, params or {})) or {}
+
+    def notify(self, method, params=None):
+        self.loop.run_until_complete(self.connection.send_notification(method, params or {}))
+
+    def close(self):
+        if self._proc is None:
+            return
+        try:
+            self.loop.run_until_complete(self.connection.close())
+        finally:
+            super().close()
+            self.loop.close()
+
+
+def client_class(backend: str = "auto") -> type[ACPClient]:
+    if backend == "stdlib":
+        return ACPClient
+    if backend not in ("auto", "sdk"):
+        raise ValueError(f"Unknown ACP backend: {backend}")
+    try:
+        if not version("agent-client-protocol").startswith("1.1."):
+            raise ImportError("unsupported ACP SDK version")
+        from acp.connection import Connection  # noqa: F401
+    except ImportError:
+        if backend == "sdk":
+            raise RuntimeError("Install xingyu-cli[acp] to use acp_backend=sdk") from None
+        return ACPClient
+    return SDKClient
+
+
+def extract_acp_text(updates: list[dict[str, Any]], result: dict[str, Any] | None = None, *, strip: bool = True) -> str:
     """Extract concatenated assistant text from ACP session/update notifications or final result."""
     chunks: list[str] = []
     for item in updates or []:
@@ -295,7 +385,9 @@ def extract_acp_text(updates: list[dict[str, Any]], result: dict[str, Any] | Non
                     chunks.append(blk["text"])
         elif isinstance(upd.get("text"), str):
             chunks.append(upd["text"])
-    text = "".join(chunks).strip()
+    text = "".join(chunks)
+    if strip:
+        text = text.strip()
     if text:
         return text
     if isinstance(result, dict):

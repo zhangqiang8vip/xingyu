@@ -64,6 +64,41 @@ class TestACPRelayIntegration(unittest.TestCase):
         self.assertEqual(acp.extract_acp_text([], {"text": "fallback"}), "fallback")
 
     def test_probe_and_invoke_acp_agent_end_to_end(self):
+        self._exercise("stdlib")
+
+    def test_sdk_uses_same_gate_and_resume_contract(self):
+        if acp.client_class() is acp.ACPClient:
+            self.skipTest("install xingyu-cli[acp] for SDK integration")
+        self._exercise("sdk")
+
+    def test_protocol_and_native_commands(self):
+        self.assertEqual(relay.agent_protocol({"transport": "ACP"}), "acp")
+        self.assertEqual(relay.agent_protocol({}), "cli")
+        with mock.patch.object(relay.shutil, "which", return_value="cli"):
+            for name in relay.OFFICIAL_AGENTS:
+                with self.subTest(agent=name):
+                    self.assertTrue(relay.build_official_cli_cmd(name, "hello", None, "", 60, True))
+        spec = dict(cmd=["demo", "{prompt}"], resume_args=["{session_id}"],
+                    model_args=["{model}"], effort_args=["{effort}"], safe_args=["safe"], auto_args=["auto"])
+        values = dict(prompt="hello world", session_id="sid", model="m", effort="high")
+        self.assertEqual(relay.adapter_command(spec, values, safe=True, auto=True, resume=True),
+                         ["demo", "hello world", "m", "high", "sid", "safe"])
+
+    def test_isolate_sessions_and_filter_stream(self):
+        handler = mock.Mock()
+        client = acp.ACPClient(["demo"], permission_handler=handler)
+        client._prompt_session = "active"
+        self.assertEqual(client._permission({"sessionId": "other"})["outcome"]["outcome"], "cancelled")
+        handler.assert_not_called()
+        for sid, kind in [("other", "agent_message_chunk"), ("active", "agent_thought_chunk"),
+                          ("active", "agent_message_chunk")]:
+            client._update({"sessionId": sid, "update": {"sessionUpdate": kind, "text": " word "}})
+        self.assertEqual(acp.extract_acp_text(client.updates, strip=False), " word ")
+        opts = [{"optionId": "a", "kind": "allow_once"}]
+        for answer in ("不允许", "不同意", "do not allow", "disapprove"):
+            self.assertIsNone(acp._match_permission_option(opts, answer))
+
+    def _exercise(self, backend):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             srv_py = root / "fake_acp.py"
@@ -71,6 +106,7 @@ class TestACPRelayIntegration(unittest.TestCase):
             agents_cfg = {
                 "demo-acp": {
                     "protocol": "acp",
+                    "acp_backend": backend,
                     "cmd": [sys.executable, str(srv_py)],
                     "probe_bin": sys.executable,
                 }

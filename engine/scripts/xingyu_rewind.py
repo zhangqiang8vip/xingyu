@@ -242,7 +242,8 @@ def capture_worktree_snapshot(
 def restore_worktree_snapshot(work_dir: Path, target_tree_sha: str) -> dict[str, Any]:
     """
     先备份当前脏工作区到 refs/xingyu/rewind-backups/*，再精确恢复 work_dir 到 target_tree_sha 对应文件状态。
-    只清理快照之后多出的非忽略文件，绝不动 .git / .xingyu-worktrees / .xingyu-relay-logs 与 .gitignore 忽略文件。
+    只清理快照之后多出的非忽略文件，绝不动 .git / .xingyu-worktrees / .xingyu-relay-logs / .ai 与 .gitignore 忽略文件。
+    `.ai/` 是跨 Agent 的项目留痕（日/周/月总结与决策记录），不属于代码快照范围，回退代码不得连带删除。
     """
     target_sha = (target_tree_sha or "").strip()
     if not target_sha:
@@ -278,7 +279,12 @@ def restore_worktree_snapshot(work_dir: Path, target_tree_sha: str) -> dict[str,
             rel = part.decode("utf-8", "replace")
             if rel in target_files:
                 continue
-            if rel.startswith(".git/") or rel.startswith(".xingyu-worktrees/") or rel.startswith(".xingyu-relay-logs/"):
+            if (
+                rel.startswith(".git/")
+                or rel.startswith(".xingyu-worktrees/")
+                or rel.startswith(".xingyu-relay-logs/")
+                or rel.startswith(".ai/")
+            ):
                 continue
             victim = (work_dir / rel).resolve()
             try:

@@ -26,6 +26,15 @@ class TestRelayAutoDiscover(unittest.TestCase):
             "https://zhangwansen.click/api/engine/api/v1/rooms/relay_poll",
         )
 
+    def test_stream_and_poll_share_the_same_base(self):
+        for url, expected in [
+            ("https://mcp.example.org/mcp?toolset=all", "https://mcp.example.org/api/v1"),
+            ("http://127.0.0.1:34567/mcp", "http://127.0.0.1:34567/api/v1"),
+            ("https://example.org/mcp", "https://example.org/api/engine/api/v1"),
+        ]:
+            self.assertEqual(relay.xy_stream.derive_engine_api_base(url), expected)
+            self.assertEqual(relay.derive_engine_api_url(url, "/rooms/relay_poll"), expected + "/rooms/relay_poll")
+
     def test_reconcile_discovered_rooms_local_cloud_prune_and_safety(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
