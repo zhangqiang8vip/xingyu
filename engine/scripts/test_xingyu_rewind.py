@@ -34,7 +34,7 @@ class TestCheckpointRewind(unittest.TestCase):
     def test_git_worktree_snapshot_and_restore_without_index_pollution(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = _init_repo(Path(td))
-            # 修改已追踪文件并添加新文件（此时处于未提交态）
+            # Modify a tracked file and create an untracked file.
             (repo / "app.py").write_text("v = 2\n", encoding="utf-8")
             (repo / "good_new.txt").write_text("keep me\n", encoding="utf-8")
             status_before = subprocess.run(
@@ -46,10 +46,10 @@ class TestCheckpointRewind(unittest.TestCase):
             status_after = subprocess.run(
                 ["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True
             ).stdout
-            # 快照生成绝不能污染当前 git status / 暂存区
+            # Snapshots must not alter the index.
             self.assertEqual(status_before, status_after)
 
-            # 后续步骤把代码改坏：篡改 app.py、删掉 good_new.txt、又新增垃圾文件 bad.txt
+            # Simulate edits, deletions and unexpected additions.
             (repo / "app.py").write_text("v = 999 // broken\n", encoding="utf-8")
             (repo / "good_new.txt").unlink()
             (repo / "bad.txt").write_text("oops\n", encoding="utf-8")
@@ -60,19 +60,19 @@ class TestCheckpointRewind(unittest.TestCase):
             self.assertEqual(len(res["backup_tree_sha"]), 40)
             self.assertIn("bad.txt", res["removed_files"])
 
-            # 验证文件状态 100% 精确回到检查点
+            # Verify exact checkpoint restoration.
             self.assertEqual((repo / "app.py").read_text(encoding="utf-8"), "v = 2\n")
             self.assertEqual((repo / "good_new.txt").read_text(encoding="utf-8"), "keep me\n")
             self.assertFalse((repo / "bad.txt").exists())
 
-            # 验证回退前现场也可通过 backup_tree_sha 无损恢复（后悔药）
+            # The backup tree must recover the pre-restore state.
             undo_res = xy_rw.restore_worktree_snapshot(repo, res["backup_tree_sha"])
             self.assertTrue(undo_res["ok"])
             self.assertEqual((repo / "app.py").read_text(encoding="utf-8"), "v = 999 // broken\n")
             self.assertTrue((repo / "bad.txt").exists())
 
     def test_restore_worktree_snapshot_preserves_ai_journal(self) -> None:
-        """回退代码快照不得删除快照之后写入的 .ai 日/周留痕。"""
+        """Code rewind must preserve project records created after the checkpoint."""
         with tempfile.TemporaryDirectory() as td:
             repo = _init_repo(Path(td))
             (repo / "app.py").write_text("v = 2\n", encoding="utf-8")
@@ -119,7 +119,7 @@ class TestCheckpointRewind(unittest.TestCase):
                     native_session_id=sid, message_id="msg-step-2", turn_watermark=6, snapshot_sha="b" * 40,
                 )
 
-                # 水位未减少时，不得误触发同步
+                # A stable watermark must not trigger synchronization.
                 calls: list[dict] = []
                 no_sync = xy_rw.detect_and_sync_local_cli_rewinds(
                     "http://x/mcp", "pat",
@@ -129,7 +129,7 @@ class TestCheckpointRewind(unittest.TestCase):
                 self.assertEqual(no_sync, [])
                 self.assertEqual(calls, [])
 
-                # 模拟用户在本地 Claude Code 执行 /rewind 回退到了前 2 行
+                # Simulate a transcript rewind to line two.
                 jsonl.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
                 synced = xy_rw.detect_and_sync_local_cli_rewinds(
                     "http://x/mcp", "pat",
@@ -142,7 +142,7 @@ class TestCheckpointRewind(unittest.TestCase):
                 self.assertEqual(calls[0]["to_message_id"], "msg-step-1")
                 self.assertEqual(calls[0]["mode"], "messages_and_docs")
 
-                # 直接测试 rewind_local_cli_session 截断 + 自动备份
+                # Verify truncation and automatic backup.
                 jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 rw_res = xy_rw.rewind_local_cli_session(
                     room="demo", session_name="default", agent="claude",

@@ -70,7 +70,7 @@ def list_worktrees(repo: Path, base_ref: str = "HEAD") -> list[dict]:
 
 
 def build_human_code_review_prompt(base_ref: str, diff_body: str) -> str:
-    """为 claude-us 构造无系统前缀的自然日常代码审查提问（不指定输出格式或产品标签）。"""
+    """Ask claude-us for a natural code review without system framing or output constraints."""
     return (
         f"Review this git diff against {base_ref} for bugs, race conditions, "
         f"regressions, or missing edge cases:\n\n```diff\n{diff_body or '(no diff)'}\n```"
@@ -78,11 +78,11 @@ def build_human_code_review_prompt(base_ref: str, diff_body: str) -> str:
 
 
 def is_human_review_approved(review_text: str) -> bool:
-    """根据自然语言审查回复判断是否明确认可合流且无阻塞修改意见。"""
+    """Accept only explicit approval without outstanding blockers."""
     low = (review_text or "").lower()
-    if any(neg in low for neg in ("needs changes", "request_changes", "需要修改", "不建议合并", "暂不合并")):
+    if any(neg in low for neg in ("needs changes", "request_changes", "\u9700\u8981\u4fee\u6539", "\u4e0d\u5efa\u8bae\u5408\u5e76", "\u6682\u4e0d\u5408\u5e76")):
         return False
-    return any(pos in low for pos in ("looks good to merge", "good to merge", "ready to merge", "可以合并", "verdict: approve"))
+    return any(pos in low for pos in ("looks good to merge", "good to merge", "ready to merge", "\u53ef\u4ee5\u5408\u5e76", "verdict: approve"))
 
 
 def pick_cross_reviewer(branch: str, explicit_reviewer: str = "", available_agents: list[str] | None = None) -> tuple[str, bool]:
@@ -251,7 +251,7 @@ def squash_merge_branch(repo: Path, branch: str, *, target: str = "main", commit
         return {"ok": False, "error": f"checkout {target} failed: {co.stderr.strip()}"}
     mg = _git(repo, "merge", "--squash", branch)
     if mg.returncode != 0:
-        # git merge --squash 不生成 MERGE_HEAD，merge --abort 无效，必须用 reset --merge 还原干净工作区
+        # Squash merges do not create MERGE_HEAD.
         _git(repo, "reset", "--merge")
         return {"ok": False, "error": f"squash merge conflict: {mg.stderr.strip() or mg.stdout.strip()}"}
     diff_stat = _git(repo, "diff", "--cached", "--stat").stdout.strip()

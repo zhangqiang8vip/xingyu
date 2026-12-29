@@ -112,7 +112,7 @@ func NewWebPushService(pool *db.Pool, pubB64, privB64, subject string) *WebPushS
 		httpClient: newPushHTTPClient(false),
 	}
 	if s.subject == "" {
-		s.subject = "mailto:ops@zhangwansen.click"
+		s.subject = "mailto:ops@example.com"
 	}
 	pubB64 = strings.TrimSpace(pubB64)
 	privB64 = strings.TrimSpace(privB64)
@@ -476,11 +476,11 @@ func BuildApprovalPushPayload(eventType string, payload any, recipients map[uuid
 	}
 	body := truncatePushText(pushString(m["question"]), 200)
 	if body == "" {
-		body = "有新的审批请求待处理"
+		body = "An approval request needs your attention"
 	}
 	data := map[string]any{
 		"type":            "approval_gate",
-		"title":           "XINGYU 审批请求",
+		"title":           "XINGYU approval request",
 		"body":            body,
 		"conversation_id": convID,
 		"gate_id":         gateID,

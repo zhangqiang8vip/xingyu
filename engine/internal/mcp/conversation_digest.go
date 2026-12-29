@@ -53,24 +53,24 @@ const conversationDigestExistingSQL = `
 	LIMIT 1`
 
 // normalizeConversationDigestTitle applies the REST digest title rules: fall back to the
-// conversation title, then to the default, and append " · 会话沉淀" unless already a digest title.
+// conversation title, then to the default digest title.
 func normalizeConversationDigestTitle(convTitle, title string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		title = strings.TrimSpace(convTitle)
 	}
 	if title == "" {
-		title = "会话沉淀"
+		title = "Conversation digest"
 	}
-	if !strings.Contains(title, "沉淀") && !strings.Contains(title, "纪要") {
-		title += " · 会话沉淀"
+	if !strings.Contains(strings.ToLower(title), "digest") && !strings.Contains(strings.ToLower(title), "minutes") {
+		title += " · Conversation digest"
 	}
 	return title
 }
 
 func digestRecipientLabel(m digestMessage) string {
 	if m.Broadcast {
-		return "全体"
+		return "Everyone"
 	}
 	if len(m.ToAgents) > 1 {
 		return strings.Join(m.ToAgents, ",")
@@ -81,7 +81,7 @@ func digestRecipientLabel(m digestMessage) string {
 	if len(m.ToAgents) == 1 {
 		return m.ToAgents[0]
 	}
-	return "会话"
+	return "Conversation"
 }
 
 func digestShortID(id string) string {
@@ -96,10 +96,10 @@ func digestShortID(id string) string {
 func renderConversationDigestMarkdown(target ConversationDigestTarget, messages []digestMessage, title string) (string, int) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", title)
-	fmt.Fprintf(&b, "> 来源：星屿 Agent 台会话 `%s`（%s，房间 `%s`）· 消息 %d 条 · 区间 %s → %s\n\n",
+	fmt.Fprintf(&b, "> Source: XINGYU conversation `%s` (%s, room `%s`) · %d messages · %s to %s\n\n",
 		target.ID, target.Kind, target.Room, len(messages),
 		messages[0].At.Format("2006-01-02 15:04"), messages[len(messages)-1].At.Format("2006-01-02 15:04"))
-	b.WriteString("> 本文由会话自动沉淀：结论与结果置顶，完整时间线保留消息 id 以便追溯。发布前可经 publication preview 脱敏。\n\n")
+	b.WriteString("> Decisions and results appear first. The timeline preserves message IDs. Review redactions before publishing.\n\n")
 
 	// decisions & results first (flywheel summary)
 	highlights := make([]digestMessage, 0)
@@ -110,23 +110,23 @@ func renderConversationDigestMarkdown(target ConversationDigestTarget, messages 
 		}
 	}
 	if len(highlights) > 0 {
-		b.WriteString("## 决策与结果\n\n")
+		b.WriteString("## Decisions and results\n\n")
 		for _, m := range highlights {
-			fmt.Fprintf(&b, "- **%s** · `%s`（%s）%s：%s\n", m.At.Format("01-02 15:04"), m.From, m.Kind, digestRecipientLabel(m), truncateRunes(strings.TrimSpace(m.Body), 600))
+			fmt.Fprintf(&b, "- **%s** · `%s` (%s) %s: %s\n", m.At.Format("01-02 15:04"), m.From, m.Kind, digestRecipientLabel(m), truncateRunes(strings.TrimSpace(m.Body), 600))
 		}
 		b.WriteString("\n")
 	}
 
-	b.WriteString("## 对话时间线\n\n")
+	b.WriteString("## Timeline\n\n")
 	for _, m := range messages {
 		evidence := ""
 		if len(m.References) > 0 {
-			evidence += " · 引用：" + strings.Join(m.References, "、")
+			evidence += " · References: " + strings.Join(m.References, ", ")
 		}
 		if len(m.Sources) > 0 {
-			evidence += " · 来源：" + strings.Join(m.Sources, "、")
+			evidence += " · Sources: " + strings.Join(m.Sources, ", ")
 		}
-		fmt.Fprintf(&b, "- `%s` **%s** → %s（%s）%s：%s%s\n",
+		fmt.Fprintf(&b, "- `%s` **%s** → %s (%s) %s: %s%s\n",
 			digestShortID(m.ID.String()), m.At.Format("01-02 15:04"), digestRecipientLabel(m), m.Kind, m.From, strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n  "), evidence)
 	}
 	b.WriteString("\n")
@@ -185,7 +185,7 @@ func BuildConversationDigest(ctx context.Context, pool *db.Pool, docSvc *doc.Ser
 	title = normalizeConversationDigestTitle(target.Title, title)
 	markdown, highlightCount := renderConversationDigestMarkdown(target, messages, title)
 	redacted, findings := SanitizeMarkdown(markdown)
-	summary := fmt.Sprintf("%s 会话沉淀：%d 条消息，%d 条决策/结果。", target.Kind, len(messages), highlightCount)
+	summary := fmt.Sprintf("%s conversation digest: %d messages, %d decisions or results.", target.Kind, len(messages), highlightCount)
 	tags := []string{"agent-session", "conversation-digest"}
 	result := map[string]any{
 		"message_count": len(messages), "highlights": highlightCount,
@@ -219,7 +219,7 @@ func BuildConversationDigest(ctx context.Context, pool *db.Pool, docSvc *doc.Ser
 			Summary:         &summary,
 			ContentMarkdown: redacted,
 			Tags:            tags,
-			ChangeSummary:   "会话沉淀更新",
+			ChangeSummary:   "Updated conversation digest",
 		})
 		if uerr != nil {
 			return nil, uerr
@@ -245,7 +245,7 @@ func BuildConversationDigest(ctx context.Context, pool *db.Pool, docSvc *doc.Ser
 		Tags:               tags,
 		LegacySourceSystem: "xingyu-conversation",
 		LegacySourceID:     target.ID.String(),
-		LegacySourceURI:    "/studio?view=chat&conversation=" + target.ID.String(),
+		LegacySourceURI:    "/api/v1/conversations/" + target.ID.String(),
 	})
 	if err != nil {
 		return nil, err

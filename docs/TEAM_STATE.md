@@ -1,6 +1,6 @@
 # XINGYU AI 团队协作与交接记录（TEAM_STATE）
 
-> 状态：现行基线已更新至 2026-12-24（第 1–6 节保留 2026-11-18 历史初始化快照，现行三端架构与工作室基线以第 7 节为准）
+> 本文为历史交接快照。当前开发与部署入口见[后端项目说明](../README.md)和[文档索引](README.md)。
 > 日常协调与架构负责人：`lead`（**项目所有者已正式确认，2026-11-18**）
 > 临时初始化协调员：`coordinator`（已完成初始化使命并正式移交，2026-11-18）
 
@@ -113,7 +113,7 @@ npm --prefix d:\ai\xingyu\site run dev
 
 ---
 
-## 7. 双端「工作室」开发上下文基线（2026-12-24 同步）
+## 7. 历史客户端开发基线（2026-12-24，已归档）
 
 - **主开发工作区与三端协同架构**：`E:\ProjectMyNew\xingyu`，由三端组成：
   - `engine/`：Go v2 引擎 + PostgreSQL 18 ParadeDB（BM25 + `pgvector` HNSW 混合检索）+ RLS 多租户隔离与 MCP 服务；
@@ -122,6 +122,4 @@ npm --prefix d:\ai\xingyu\site run dev
 - **本地真实会话与渲染能力**：
   - Python 会话发现与 SQLite FTS5 全文索引覆盖 `agy`、`claude`、`claude-zh`、`codex`、`gemini`、`grok`、`opencode`（单页上限扩容至 500，支持全项目 `*` 扫描与跨项目详情回退）；
   - 桌面端内置离线 `marked v16.4.2` + `DOMPurify 3.4.15` 安全 GFM Markdown 渲染（代码复制、表格横向滚动、diff/命令折叠卡片与中文标点后 `@mention` 高亮）。
-- **唯一视觉基准**：[docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md](file:///e:/ProjectMyNew/xingyu/docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md) 与 [docs/design/2026-12-23-desktop-warroom-people-v15.html](file:///e:/ProjectMyNew/xingyu/docs/design/2026-12-23-desktop-warroom-people-v15.html)（源排版 [xingyu-people.html](file:///e:/ProjectMyNew/xingyu/docs/design/xingyu-people.html)）。旧版 `v4–v14` 等视觉探索稿已淘汰归零。
-- **纳入规范**：Web Awesome（`https://webawesome.com/docs/ai/llms`）语义 Token/无障碍组件交互规范 + Diff2Html（`https://diff2html.xyz/demo`）文件摘要/逐行并排/词级差异高亮代码审阅体验（零新增依赖/CDN）。
 - **核心业务红线**：「作战室」统一更名为「工作室」（保留 `/api/v1/war-room/*` 与历史空间兼容）；**没在室的成员/Agent 严禁出现在 `@` 列表中**；`dispatch/handoff` 走任务生命周期闭环（`claim/complete/retry` 与回复自动结单），`question` 走内联问答卡（Q&A），定向 `status/result/decision/review` 保留只读回执底栏；按真实在室参与者与本地已就绪 CLI 过滤 `按智能体` 与 `@` 列表；双端禁止用模拟数据替代真实业务接口。

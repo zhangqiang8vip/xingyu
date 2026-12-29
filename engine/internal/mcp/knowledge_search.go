@@ -421,7 +421,7 @@ func briefPreviewText(snippet string) string {
 
 // stripDocTitleFromASTPath removes the leading document-root segment from ast_path because the
 // separate "title" field already carries it. The root segment may differ slightly from the title
-// (e.g. a shortened title without "综合"), so equality or a long shared prefix is accepted.
+// including abbreviated titles.
 func stripDocTitleFromASTPath(title, astPath string) string {
 	astPath = strings.TrimSpace(astPath)
 	parts := strings.Split(astPath, " > ")
@@ -458,8 +458,8 @@ func sameDocRoot(title, root string) bool {
 	for suffix < n-prefix && ra[len(ra)-1-suffix] == rb[len(rb)-1-suffix] {
 		suffix++
 	}
-	// Titles are sometimes shortened in the middle (e.g. "视频安防平台..." vs
-	// "视频安防综合治理平台..."), so accept prefix + suffix coverage rather than prefix alone.
+	// Titles in queries may omit qualifiers.
+	// Accept prefix matches for these abbreviated queries.
 	return prefix+suffix >= 8 && (prefix+suffix)*100 >= n*60
 }
 

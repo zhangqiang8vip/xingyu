@@ -84,11 +84,11 @@ func TestNormalizeAndExtractMentions(t *testing.T) {
 		t.Fatalf("normalizeMentions = %v", got)
 	}
 	handles := []string{"agy-app", "Codex", "claude-us"}
-	got := extractMentions("请 @agy-app 和 @codex 一起看，@claude-us 复核；@unknown 忽略，邮件 a@b.com", handles)
+	got := extractMentions("\u8bf7 @agy-app \u548c @codex \u4e00\u8d77\u770b，@claude-us \u590d\u6838；@unknown \u5ffd\u7565，\u90ae\u4ef6 a@b.com", handles)
 	if !reflect.DeepEqual(got, []string{"agy-app", "Codex", "claude-us"}) {
 		t.Fatalf("extractMentions = %v", got)
 	}
-	if got := extractMentions("没有提及任何人", handles); len(got) != 0 {
+	if got := extractMentions("\u6ca1\u6709\u63d0\u53ca\u4efb\u4f55\u4eba", handles); len(got) != 0 {
 		t.Fatalf("expected no mentions, got %v", got)
 	}
 }

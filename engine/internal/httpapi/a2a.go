@@ -20,7 +20,7 @@ import (
 func (r *Router) a2aAgentCard() map[string]any {
 	base := strings.TrimRight(strings.TrimSpace(r.svc.PublicBaseURL), "/")
 	if base == "" {
-		base = "https://mcp.zhangwansen.click"
+		base = "https://mcp.example.com"
 	}
 	return map[string]any{
 		"name":        "XINGYU",

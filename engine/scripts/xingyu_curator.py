@@ -40,10 +40,10 @@ STATE_REL = Path(".ai") / ".curator-state.json"
 BATCH_DIR_REL = Path(".ai") / ".curator-batches"
 
 SUMMARY_SECTIONS = (
-    "## 1. 核心决策 (ADR)",
-    "## 2. 关键进展与里程碑",
-    "## 3. 红线、踩坑与规则",
-    "## 4. 待办与风险",
+    "## 1. Decisions (ADR)",
+    "## 2. Progress and milestones",
+    "## 3. Constraints and lessons",
+    "## 4. Next steps and risks",
 )
 
 
@@ -106,8 +106,8 @@ def _clean_summary_output(text: str) -> str:
     raw = "\n".join(lines).strip()
     if not any(h in raw for h in SUMMARY_SECTIONS):
         # Ensure the fixed section contract exists even if the model omitted headings.
-        raw = f"{SUMMARY_SECTIONS[0]}\n\n- {raw or '（无新增内容）'}\n\n" + "\n\n".join(
-            [f"{h}\n\n- （无）" for h in SUMMARY_SECTIONS[1:]]
+        raw = f"{SUMMARY_SECTIONS[0]}\n\n- {raw or '(No updates)'}\n\n" + "\n\n".join(
+            [f"{h}\n\n- (None)" for h in SUMMARY_SECTIONS[1:]]
         )
     return raw
 
@@ -134,7 +134,7 @@ def call_openai_compatible(prompt: str, model_cfg: dict[str, Any]) -> str:
         "messages": [
             {
                 "role": "system",
-                "content": "你是团队的自动化知识整理员，只输出结构化 Markdown，不编造未出现的事实，严禁输出密钥/Token/隐私。",
+                "content": "Curate the team knowledge base. Output structured Markdown only. Do not invent facts or expose credentials or private information.",
             },
             {"role": "user", "content": prompt},
         ],
@@ -212,19 +212,19 @@ def make_summarizer(
 
 
 def build_summary_prompt(layer: str, label: str, room: str, source_text: str) -> str:
-    layer_name = {"daily": "每日", "weekly": "每周", "monthly": "每月"}.get(layer, layer)
-    return f"""你是星屿项目的专用知识整理员（Curator）。请对 `{room}` 的{layer_name}记录 `{label}` 做一次升维归纳。
+    layer_name = {"daily": "daily", "weekly": "weekly", "monthly": "monthly"}.get(layer, layer)
+    return f"""Summarize the {layer_name} records for project {room}, period {label}.
 
-要求：
-1. 只依据下面的输入内容，不编造；保留关键锚点、证据与 `raw:`/文档溯源。
-2. 输出必须是 Markdown，且严格包含以下四个二级标题（标题文字原样保留）：
-   ## 1. 核心决策 (ADR)
-   ## 2. 关键进展与里程碑
-   ## 3. 红线、踩坑与规则
-   ## 4. 待办与风险
-3. 每节用简短项目符号；没有内容写 `- （无）`。
-4. 不要输出一级标题、YAML frontmatter、代码围栏或额外说明。
-5. 严禁输出密码、Token、API Key、Cookie、个人隐私等敏感信息。
+Requirements:
+1. Use only supplied evidence. Retain anchors, raw: references and document links.
+2. Use exactly these four Markdown level-two headings:
+   ## 1. Decisions (ADR)
+   ## 2. Progress and milestones
+   ## 3. Constraints and lessons
+   ## 4. Next steps and risks
+3. Use brief bullets. Write - (None) if empty.
+4. Omit level-one headings, front matter, code fences and commentary.
+5. Never include passwords, tokens, API keys, cookies or private data.
 
 [INPUT · {layer} {label}]
 {source_text}
@@ -259,7 +259,7 @@ def _extract_section(markdown: str, heading_keyword: str) -> str:
 
 def _upsert_notes_section(path: Path, heading: str, body: str) -> bool:
     """Replace/insert a dated section in notes.md without touching other sections."""
-    text = path.read_text(encoding="utf-8") if path.is_file() else "# 项目笔记（.ai/notes.md）\n"
+    text = path.read_text(encoding="utf-8") if path.is_file() else "# Project notes (.ai/notes.md)\n"
     marker = f"## {heading}"
     pattern = re.compile(rf"(?ms)^{re.escape(marker)}\n.*?(?=^## |\Z)")
     section = f"{marker}\n\n{body.strip()}\n\n"
@@ -276,7 +276,7 @@ def _extract_bullets(section_text: str) -> list[str]:
         s = ln.strip()
         if s.startswith(("- ", "* ")):
             item = s[2:].strip()
-            if item and item not in ("（无）", "（无新增内容）") and item not in out:
+            if item and item not in ("(None)", "(No updates)") and item not in out:
                 out.append(item)
     return out
 
@@ -284,7 +284,7 @@ def _extract_bullets(section_text: str) -> list[str]:
 def _append_decisions(path: Path, heading: str, bullets: list[str]) -> bool:
     if not bullets:
         return False
-    text = path.read_text(encoding="utf-8") if path.is_file() else "# 自动提炼决策（.ai/decisions.md）\n"
+    text = path.read_text(encoding="utf-8") if path.is_file() else "# Extracted decisions (.ai/decisions.md)\n"
     added = [b for b in bullets if b not in text]
     if not added:
         return False
@@ -295,9 +295,9 @@ def _append_decisions(path: Path, heading: str, bullets: list[str]) -> bool:
 def _mirror_project_artifacts(project_dir: Path, layer: str, label: str, summary_body: str) -> dict[str, Any]:
     notes_path = project_dir / ".ai" / "notes.md"
     decisions_path = project_dir / ".ai" / "decisions.md"
-    heading = f"{label} 自动提炼（{layer}）"
+    heading = f"{label} decisions ({layer})"
     notes_changed = _upsert_notes_section(notes_path, heading, summary_body)
-    decision_sec = _extract_section(summary_body, "核心决策")
+    decision_sec = _extract_section(summary_body, "Decisions")
     bullets = _extract_bullets(decision_sec)
     decisions_changed = _append_decisions(decisions_path, heading, bullets)
     return {
@@ -338,7 +338,7 @@ def upsert_cloud_summary_doc(
             "base_version": int(cur.get("head_version") or 1),
             "title": title,
             "content_markdown": content_markdown,
-            "change_summary": f"Curator 刷新 {slug}",
+            "change_summary": f"Refresh {slug}",
         }) or {}
         return {"ok": True, "changed": True, "doc_id": existing_id, "slug": slug, "head_version": res.get("head_version")}
     created = call_fn(url, pat, "document_create", {
@@ -418,15 +418,15 @@ def summarize_daily(
         "agents": "[" + ", ".join(agents) + "]",
     }, source_hash)
     markdown = (
-        f"{fm}\n\n# {day_str} · 每日总结（{room}）\n\n"
-        f"> Curator 自动汇总 {len(records)} 份 Agent 原始记录（{', '.join('@' + a for a in agents)}），"
-        f"与云端 `daily-{day_str}` 同内容双写。\n\n{raw_out}\n"
+        f"{fm}\n\n# {day_str} · Daily summary ({room})\n\n"
+        f"> Based on {len(records)} agent records ({', '.join('@' + a for a in agents)}). "
+        f"Synced with daily-{day_str}.\n\n{raw_out}\n"
     )
     _atomic_write(local_path, markdown)
     artifacts = _mirror_project_artifacts(project_dir, "daily", day_str, raw_out)
     cloud = _maybe_cloud_doc(
         url, pat, log_space_id, room, f"daily-{day_str}",
-        f"{day_str} · 每日总结（{room}）", markdown,
+        f"{day_str} · Daily summary ({room})", markdown,
         f"xy-curator-daily:{slug_part(room)}:{day_str}", call_fn,
     )
     if cloud.get("ok"):
@@ -509,15 +509,15 @@ def summarize_weekly(
         "days": "[" + ", ".join(s["day"] for s in daily_summaries) + "]",
     }, source_hash)
     markdown = (
-        f"{fm}\n\n# {week} · 每周总结（{room}）\n\n"
-        f"> Curator 只读取本周每日总结（{len(daily_summaries)} 篇）升维归纳，"
-        f"与云端 `weekly-{week}` 同内容双写。\n\n{raw_out}\n"
+        f"{fm}\n\n# {week} · Weekly summary ({room})\n\n"
+        f"> Based on {len(daily_summaries)} daily summaries. "
+        f"Synced with weekly-{week}.\n\n{raw_out}\n"
     )
     _atomic_write(local_path, markdown)
     artifacts = _mirror_project_artifacts(project_dir, "weekly", week, raw_out)
     cloud = _maybe_cloud_doc(
         url, pat, log_space_id, room, f"weekly-{week}",
-        f"{week} · 每周总结（{room}）", markdown,
+        f"{week} · Weekly summary ({room})", markdown,
         f"xy-curator-weekly:{slug_part(room)}:{week}", call_fn,
     )
     if cloud.get("ok"):
@@ -601,15 +601,15 @@ def summarize_monthly(
         "weeks": "[" + ", ".join(s["week"] for s in weekly_summaries) + "]",
     }, source_hash)
     markdown = (
-        f"{fm}\n\n# {month} · 月度总结（{room}）\n\n"
-        f"> Curator 只读取本月每周总结（{len(weekly_summaries)} 篇）升维归纳，"
-        f"与云端 `monthly-{month}` 同内容双写。\n\n{raw_out}\n"
+        f"{fm}\n\n# {month} · Monthly summary ({room})\n\n"
+        f"> Based on {len(weekly_summaries)} weekly summaries. "
+        f"Synced with monthly-{month}.\n\n{raw_out}\n"
     )
     _atomic_write(local_path, markdown)
     artifacts = _mirror_project_artifacts(project_dir, "monthly", month, raw_out)
     cloud = _maybe_cloud_doc(
         url, pat, log_space_id, room, f"monthly-{month}",
-        f"{month} · 月度总结（{room}）", markdown,
+        f"{month} · Monthly summary ({room})", markdown,
         f"xy-curator-monthly:{slug_part(room)}:{month}", call_fn,
     )
     if cloud.get("ok"):

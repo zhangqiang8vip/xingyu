@@ -194,7 +194,7 @@ func TestRoomReadMessageItemIncludesStructuredFields(t *testing.T) {
 	arts := []roomArtifact{{Name: "engine.tar.gz", Path: "/dist/engine.tar.gz", SHA256: strings.Repeat("b", 64), Size: &size}}
 	artsJSON, _ := json.Marshal(arts)
 	metaJSON := []byte(`{"reply_to_id":"parent-1","references":["ref-a"],"sources":["src-1"],"resolved_by_agent":"agy-app"}`)
-	longBody := strings.Repeat("中", 600)
+	longBody := strings.Repeat("\u4e2d", 600)
 
 	truncated := roomReadMessageItem(id, "doubao-app", "agy-app,workbuddy-app", []string{"agy-app", "workbuddy-app"}, "result", "done", nil, longBody, false, 100, "", "", "cid-1", &resID, artsJSON, metaJSON, time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC))
 	if truncated["truncated"] != true || truncated["resolves_id"] != resID.String() || truncated["client_msg_id"] != "cid-1" || truncated["reply_to_id"] != "parent-1" || truncated["resolved_by_agent"] != "agy-app" {

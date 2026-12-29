@@ -14,12 +14,12 @@ func TestNormalizeConversationDigestTitle(t *testing.T) {
 	cases := []struct {
 		name, convTitle, title, want string
 	}{
-		{"fallback to conversation title", "周会", "", "周会 · 会话沉淀"},
-		{"default when both empty", "", "   ", "会话沉淀"},
-		{"explicit title trims and suffixes", "周会", "  发布复盘  ", "发布复盘 · 会话沉淀"},
-		{"existing 沉淀 unchanged", "周会", "Q4 沉淀", "Q4 沉淀"},
-		{"existing 纪要 unchanged", "", "评审纪要", "评审纪要"},
-		{"conversation title already suffix", "周会 · 会话沉淀", "", "周会 · 会话沉淀"},
+		{"fallback to conversation title", "Weekly meeting", "", "Weekly meeting · Conversation digest"},
+		{"default when both empty", "", "   ", "Conversation digest"},
+		{"explicit title trims and suffixes", "Weekly meeting", "  Release review  ", "Release review · Conversation digest"},
+		{"existing digest unchanged", "Weekly meeting", "Q4 digest", "Q4 digest"},
+		{"existing minutes unchanged", "", "Review minutes", "Review minutes"},
+		{"conversation title already suffix", "Weekly meeting · Conversation digest", "", "Weekly meeting · Conversation digest"},
 	}
 	for _, tc := range cases {
 		if got := normalizeConversationDigestTitle(tc.convTitle, tc.title); got != tc.want {
@@ -31,27 +31,27 @@ func TestNormalizeConversationDigestTitle(t *testing.T) {
 func TestRenderConversationDigestMarkdown(t *testing.T) {
 	base := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
 	id1, id2, id3, id4 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	target := ConversationDigestTarget{ID: uuid.New(), Kind: "group", Room: "room-1", Title: "周会"}
+	target := ConversationDigestTarget{ID: uuid.New(), Kind: "group", Room: "room-1", Title: "Weekly meeting"}
 	messages := []digestMessage{
 		{ID: id1, Kind: "chat", From: "claude", Body: "hello\nworld", At: base, References: []string{"doc:1"}, Sources: []string{"https://example.com"}, Broadcast: true},
 		{ID: id2, Kind: "decision", From: "claude", To: "codex", Body: " ship it ", At: base.Add(time.Minute)},
 		{ID: id3, Kind: "result", From: "codex", ToAgents: []string{"a", "b"}, Body: strings.Repeat("x", 700), At: base.Add(2 * time.Minute)},
 		{ID: id4, Kind: "review", From: "claude", ToAgents: []string{"solo"}, Body: "looks good", At: base.Add(3 * time.Minute)},
 	}
-	md, highlights := renderConversationDigestMarkdown(target, messages, "周会 · 会话沉淀")
+	md, highlights := renderConversationDigestMarkdown(target, messages, "Weekly meeting · Conversation digest")
 	if highlights != 3 {
 		t.Fatalf("highlights = %d, want 3", highlights)
 	}
 	for _, want := range []string{
-		"# 周会 · 会话沉淀",
-		"消息 4 条",
-		"房间 `room-1`",
-		"## 决策与结果",
-		"## 对话时间线",
-		"→ 全体（chat）claude：hello\n  world · 引用：doc:1 · 来源：https://example.com",
-		"→ codex（decision）claude：ship it",
-		"→ a,b（result）codex：" + strings.Repeat("x", 700),
-		"→ solo（review）claude：looks good",
+		"# Weekly meeting · Conversation digest",
+		"4 messages",
+		"room `room-1`",
+		"## Decisions and results",
+		"## Timeline",
+		"→ Everyone (chat) claude: hello\n  world · References: doc:1 · Sources: https://example.com",
+		"→ codex (decision) claude: ship it",
+		"→ a,b (result) codex: " + strings.Repeat("x", 700),
+		"→ solo (review) claude: looks good",
 		"`" + id1.String()[:8] + "`",
 	} {
 		if !strings.Contains(md, want) {
@@ -59,8 +59,8 @@ func TestRenderConversationDigestMarkdown(t *testing.T) {
 		}
 	}
 	// Highlights section must list the three decision/result/review rows before the timeline.
-	hi := strings.Index(md, "## 决策与结果")
-	tl := strings.Index(md, "## 对话时间线")
+	hi := strings.Index(md, "## Decisions and results")
+	tl := strings.Index(md, "## Timeline")
 	if hi < 0 || tl < 0 || hi >= tl {
 		t.Fatalf("highlights section must precede timeline (hi=%d tl=%d)", hi, tl)
 	}
@@ -74,11 +74,11 @@ func TestDigestRecipientLabel(t *testing.T) {
 		m    digestMessage
 		want string
 	}{
-		{digestMessage{Broadcast: true}, "全体"},
+		{digestMessage{Broadcast: true}, "Everyone"},
 		{digestMessage{ToAgents: []string{"a", "b"}}, "a,b"},
 		{digestMessage{To: "codex", ToAgents: []string{"a"}}, "codex"},
 		{digestMessage{ToAgents: []string{"solo"}}, "solo"},
-		{digestMessage{}, "会话"},
+		{digestMessage{}, "Conversation"},
 	}
 	for _, tc := range cases {
 		if got := digestRecipientLabel(tc.m); got != tc.want {
@@ -128,7 +128,7 @@ func TestConversationManageDigestValidationWithoutDB(t *testing.T) {
 	}
 	ok := []string{
 		`{"action":"digest","conversation_id":"` + conv + `"}`,
-		`{"action":"digest","room":"room-1","space_id":"` + uuid.NewString() + `","title":"周会沉淀"}`,
+		`{"action":"digest","room":"room-1","space_id":"` + uuid.NewString() + `","title":"Weekly meetingdigest"}`,
 		`{"action":"digest","conversation_id":"` + conv + `","from_agent":"@Claude","space_id":"` + uuid.NewString() + `"}`,
 	}
 	for _, args := range ok {

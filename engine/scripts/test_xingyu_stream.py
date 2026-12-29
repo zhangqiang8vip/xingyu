@@ -72,7 +72,7 @@ class TestXingyuStream(unittest.TestCase):
                 "event": "step_update",
                 "step_update": {
                     "step_type": "agent_response",
-                    "text_delta": "已优化邻域搜索。",
+                    "text_delta": "Improved neighborhood search。",
                 },
             }),
             json.dumps({
@@ -80,7 +80,7 @@ class TestXingyuStream(unittest.TestCase):
                 "result": {
                     "conversation_id": "conv-123",
                     "status": "SUCCESS",
-                    "response": "已优化邻域搜索，总分提升。",
+                    "response": "Improved neighborhood search and score.",
                 },
             }),
         ]
@@ -90,13 +90,13 @@ class TestXingyuStream(unittest.TestCase):
         self.assertEqual(st_agy.native_session_id, "conv-123")
         self.assertEqual(snap_agy["commands_run"], 1)
         self.assertEqual(snap_agy["files_touched"], ["src/sol.cpp"])
-        self.assertIn("已优化邻域搜索", snap_agy["output_tail"])
+        self.assertIn("Improved neighborhood search", snap_agy["output_tail"])
 
         # Nested AGY result extraction & denied_actions error extraction
         raw_agy = "\n".join(agy_lines)
         txt, sid = xr.parse_cli_json_output(raw_agy)
         self.assertEqual(sid, "conv-123")
-        self.assertEqual(txt, "已优化邻域搜索，总分提升。")
+        self.assertEqual(txt, "Improved neighborhood search and score.")
         self.assertEqual(xr.extract_cli_json_error(raw_agy), "")
 
         denied_nested = json.dumps({
@@ -176,13 +176,13 @@ class TestXingyuStream(unittest.TestCase):
             self.assertGreaterEqual(len(events), 3)
             self.assertTrue(any(e["phase"] == "command" and "pytest -q" in e["current_action"] for e in events))
             self.assertEqual(events[-1]["phase"], "done")
-            # 任务完成后本地快照文件应被自动清除，不留垃圾
+            # Remove completed local snapshots.
             self.assertEqual(xs.load_active_local_snapshots("demo", base_dir=snap_dir), [])
 
             txt, sid = xr.parse_cli_json_output(out)
             self.assertEqual((txt, sid), ("ALL_OK", "c1"))
 
-            # 测试 CloudStreamPublisher 404 自动降级 ~stream: 心跳载体与退出 offline 清理
+            # Check heartbeat fallback on 404 and offline status at exit.
             posted_calls: list[tuple[str, dict]] = []
 
             def fake_post(endpoint: str, pat: str, payload: dict) -> int:
@@ -195,7 +195,7 @@ class TestXingyuStream(unittest.TestCase):
                 "https://zhangwansen.click/mcp",
                 "xy_pat_test",
                 room="cf-2291a",
-                node_id="公司电脑",
+                node_id="work-pc",
                 min_interval_sec=0.0,
                 http_post_fn=fake_post,
             )
@@ -221,7 +221,7 @@ class TestXingyuStream(unittest.TestCase):
             self.assertTrue(any(ep.endswith("/war-room/stream") for ep, _ in posted_calls))
             hb_calls = [(ep, pl) for ep, pl in posted_calls if ep.endswith("/rooms/heartbeat")]
             self.assertGreaterEqual(len(hb_calls), 2)
-            self.assertEqual(hb_calls[0][1]["node_id"], "~stream:公司电脑")
+            self.assertEqual(hb_calls[0][1]["node_id"], "~stream:work-pc")
             self.assertEqual(hb_calls[0][1]["agents"], [])
             self.assertEqual(hb_calls[0][1]["status"], "online")
             self.assertEqual(hb_calls[-1][1]["status"], "offline")
@@ -230,7 +230,7 @@ class TestXingyuStream(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             snap_dir = Path(td) / "live"
 
-            # A. 活跃续期：总耗时 (~1.0s) > idle_timeout_sec (0.55s)，因持续有流式行输出而顺利跑完不被误杀
+            # Continuous output refreshes the idle deadline.
             active_script = (
                 "import json, time\n"
                 "for i in range(5):\n"
@@ -258,7 +258,7 @@ class TestXingyuStream(unittest.TestCase):
             )
             self.assertEqual(xr.parse_cli_json_output(out1)[0], "EXTENDED_OK")
 
-            # B. 静默假死：首行后无任何新输出，应按 idle_timeout_sec 精准中断并保留现场快照
+            # A stalled task preserves its last snapshot.
             stuck_script = (
                 "import json, time\n"
                 "print(json.dumps({'event':'step_update','step_update':{'step_type':'tool','state':'ACTIVE','tool_name':'run_command','tool_info':{'parameters':{'CommandLine':'hang-cmd'}}}}), flush=True)\n"
@@ -291,7 +291,7 @@ class TestXingyuStream(unittest.TestCase):
                 p2.kill()
                 p2.wait(timeout=2)
 
-            # C. 终包即时收口：已收到 result 终包但子进程残留句柄挂起，应在 post_result_grace_sec 后直接收口返回
+            # A final result starts the exit grace period.
             lingering_script = (
                 "import json, time\n"
                 "print(json.dumps({'type':'result','is_error':False,'result':'EARLY_DONE_OK'}), flush=True)\n"
@@ -328,7 +328,7 @@ class TestXingyuStream(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             snap_dir = Path(td) / "live"
 
-            # 1. timeout_sec=0 模式下，哪怕静默思考超过旧阈值也不会超时，直到进程正常结束
+            # With no timeout, wait for normal exit.
             silent_then_done = (
                 "import json, time\n"
                 "time.sleep(0.45)\n"
@@ -353,7 +353,7 @@ class TestXingyuStream(unittest.TestCase):
             )
             self.assertEqual(xr.parse_cli_json_output(out1)[0], "ZERO_TIMEOUT_DONE")
 
-            # 2. abort_check_fn 事件触发后立即中止
+            # An abort signal interrupts the wait.
             aborted = threading.Event()
             threading.Timer(0.15, aborted.set).start()
             p2 = subprocess.Popen(
@@ -377,7 +377,7 @@ class TestXingyuStream(unittest.TestCase):
             )
             self.assertLess(time.monotonic() - t0, 3.5)
 
-        # 3. grok 流式参数携带 --include-partial-messages，且 timeout=0 时 agy 不注入 --print-timeout
+        # Grok partial output must not introduce a timeout.
         with mock.patch.object(xr, "resolve_agent_argv0", side_effect=lambda a: [a]):
             grok_cmd = xr.build_official_cli_cmd("grok", "solve", None, "grok-4.7@high", 0, True)
             self.assertIn("--output-format", grok_cmd)

@@ -116,15 +116,15 @@ func TestWorkflowTemplatesLive(t *testing.T) {
 
 	// 2. Create an org template and a private template.
 	code, body = liveJSON(t, srv, "POST", "/api/v1/workflow-templates", userToken, map[string]any{
-		"name":        "发布教程 " + suffix,
-		"description": "团队发布流程",
+		"name":        "Release tutorial " + suffix,
+		"description": "Team Release process",
 		"category":    "ops",
 		"icon":        "📌",
-		"tags":        []string{"发布", "团队"},
+		"tags":        []string{"Release", "Team"},
 		"visibility":  "org",
 		"definition": map[string]any{
 			"system_prompt": "Help release {{service}} at {{env}}.",
-			"steps":         []any{map[string]any{"title": "准备", "prompt": "Check {{service}} config for {{env}}"}},
+			"steps":         []any{map[string]any{"title": "Prepare", "prompt": "Check {{service}} config for {{env}}"}},
 		},
 	})
 	if code != 201 {
@@ -140,7 +140,7 @@ func TestWorkflowTemplatesLive(t *testing.T) {
 	}
 
 	code, body = liveJSON(t, srv, "POST", "/api/v1/workflow-templates", userToken, map[string]any{
-		"name":       "私密草稿 " + suffix,
+		"name":       "Private draft " + suffix,
 		"visibility": "private",
 		"definition": map[string]any{"system_prompt": "Private notes for {{topic}}"},
 	})
@@ -189,7 +189,7 @@ func TestWorkflowTemplatesLive(t *testing.T) {
 	if code != 403 {
 		t.Fatalf("colleague patch = %d %v, want 403", code, body)
 	}
-	code, body = liveJSON(t, srv, "PATCH", "/api/v1/workflow-templates/"+orgID, colleagueAdminToken, map[string]any{"description": "管理员更新"})
+	code, body = liveJSON(t, srv, "PATCH", "/api/v1/workflow-templates/"+orgID, colleagueAdminToken, map[string]any{"description": "Admin update"})
 	if code != 200 {
 		t.Fatalf("admin patch = %d %v, want 200", code, body)
 	}
@@ -226,7 +226,7 @@ func TestWorkflowTemplatesLive(t *testing.T) {
 
 	convID := domain.NewID()
 	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO agent_conversations (id, tenant_id, kind, title, created_by) VALUES ($1, $2, 'group', '模板测试群', $3)`, convID, tenantID, userID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_conversations (id, tenant_id, kind, title, created_by) VALUES ($1, $2, 'group', 'Template test group', $3)`, convID, tenantID, userID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role) VALUES ($1, $2, 'human', $3, 'owner')`, tenantID, convID, userID.String())

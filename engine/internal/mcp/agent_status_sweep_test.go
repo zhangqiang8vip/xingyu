@@ -128,7 +128,7 @@ func TestRelaySweepWiring(t *testing.T) {
 			t.Errorf("main.go missing %q", want)
 		}
 	}
-	manual := read("prompts_resources.go")
+	manual := read("playbook.md")
 	for _, want := range []string{
 		"relay nodes silent past the 90-second TTL are flipped offline by a 30-second sweep, which emits offline once for agents no longer served elsewhere",
 	} {

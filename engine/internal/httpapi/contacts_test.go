@@ -49,7 +49,7 @@ func TestNormalizeOrgIDTag(t *testing.T) {
 		{"  org-core-01  ", "org-core-01", true},
 		{"550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-446655440000", true},
 		{"bad id", "", false},
-		{"组织", "", false},
+		{"\u7ec4\u7ec7", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := normalizeOrgIDTag(tc.in)
@@ -66,11 +66,11 @@ func TestValidateContactTags(t *testing.T) {
 	if got, err := validateContactTags([]string{}); err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("empty tags = (%#v, %v), want non-nil empty slice", got, err)
 	}
-	got, err := validateContactTags([]string{" 核心 ", "core", "卫健委"})
-	if err != nil || !reflect.DeepEqual(got, []string{"核心", "core", "卫健委"}) {
+	got, err := validateContactTags([]string{" \u6838\u5fc3 ", "core", "\u536b\u5065\u59d4"})
+	if err != nil || !reflect.DeepEqual(got, []string{"\u6838\u5fc3", "core", "\u536b\u5065\u59d4"}) {
 		t.Fatalf("validateContactTags = (%v, %v)", got, err)
 	}
-	if got, err := validateContactTags([]string{strings.Repeat("签", contactTagMaxRunes)}); err != nil || len(got) != 1 {
+	if got, err := validateContactTags([]string{strings.Repeat("\u7b7e", contactTagMaxRunes)}); err != nil || len(got) != 1 {
 		t.Fatalf("24-rune tag should pass, got (%v, %v)", got, err)
 	}
 	tooMany := make([]string, contactTagMaxCount+1)
@@ -83,7 +83,7 @@ func TestValidateContactTags(t *testing.T) {
 		want string
 	}{
 		{"empty", []string{"  "}, "tag must not be empty"},
-		{"too long", []string{strings.Repeat("签", contactTagMaxRunes+1)}, "tag must be at most 24 characters"},
+		{"too long", []string{strings.Repeat("\u7b7e", contactTagMaxRunes+1)}, "tag must be at most 24 characters"},
 		{"duplicate", []string{"Core", " core "}, "duplicate tag: core"},
 		{"too many", tooMany, "at most 12 tags"},
 	}
@@ -145,7 +145,7 @@ func TestParseContactTarget(t *testing.T) {
 func TestValidateContactLabels(t *testing.T) {
 	ptr := func(s string) *string { return &s }
 	ok64 := strings.Repeat("a", contactAliasMaxRunes)
-	okNote := strings.Repeat("名", contactNoteMaxRunes)
+	okNote := strings.Repeat("\u540d", contactNoteMaxRunes)
 	okAddr := strings.Repeat("x", contactPeerAddressMaxRunes)
 	if err := validateContactLabels(nil, nil, nil); err != nil {
 		t.Fatalf("nil fields should pass, got %v", err)
@@ -159,7 +159,7 @@ func TestValidateContactLabels(t *testing.T) {
 		want              string
 	}{
 		{"alias", ptr(ok64 + "a"), nil, nil, "alias or note too long"},
-		{"note", nil, ptr(okNote + "名"), nil, "alias or note too long"},
+		{"note", nil, ptr(okNote + "\u540d"), nil, "alias or note too long"},
 		{"addr", nil, nil, ptr(okAddr + "x"), "peer_address too long"},
 	} {
 		err := validateContactLabels(tc.alias, tc.note, tc.addr)
@@ -280,7 +280,7 @@ func TestUpdateContactRejectsOversizedLabelsBeforeDB(t *testing.T) {
 		{"peer_address", `{"peer_address":"` + strings.Repeat("p", contactPeerAddressMaxRunes+1) + `"}`, "peer_address too long"},
 		{"tags too many", `{"tags":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}`, "at most 12 tags"},
 		{"tag empty", `{"tags":[" "] }`, "tag must not be empty"},
-		{"tag too long", `{"tags":["` + strings.Repeat("签", contactTagMaxRunes+1) + `"]}`, "tag must be at most 24 characters"},
+		{"tag too long", `{"tags":["` + strings.Repeat("\u7b7e", contactTagMaxRunes+1) + `"]}`, "tag must be at most 24 characters"},
 		{"tag duplicate", `{"tags":["Core","core"]}`, "duplicate tag: core"},
 	}
 	for _, tc := range cases {

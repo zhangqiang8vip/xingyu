@@ -38,8 +38,8 @@ for line in sys.stdin:
                 "sessionId": sid,
                 "toolCall": {"title": "Run rm -rf dist"},
                 "options": [
-                    {"optionId": "allow_1", "name": "允许一次", "kind": "allow_once"},
-                    {"optionId": "reject_1", "name": "拒绝", "kind": "reject_once"},
+                    {"optionId": "allow_1", "name": "\u5141\u8bb8\u4e00\u6b21", "kind": "allow_once"},
+                    {"optionId": "reject_1", "name": "\u62d2\u7edd", "kind": "reject_once"},
                 ],
             },
         })
@@ -62,7 +62,7 @@ class TestXingyuACP(unittest.TestCase):
 
         def fake_gate(url, pat, conv_id, task_id, question, options=None, timeout_sec=300, poll_interval=2.0):
             calls.append({"url": url, "conv_id": conv_id, "task_id": task_id, "question": question, "options": options})
-            return {"ok": True, "gate_id": "g1", "status": "resolved", "resolution": "允许一次"}
+            return {"ok": True, "gate_id": "g1", "status": "resolved", "resolution": "\u5141\u8bb8\u4e00\u6b21"}
 
         with tempfile.TemporaryDirectory() as tmp:
             agent_py = self._write_fake_agent(Path(tmp))
@@ -85,7 +85,7 @@ class TestXingyuACP(unittest.TestCase):
 
         self.assertEqual(len(calls), 1)
         self.assertIn("Run rm -rf dist", calls[0]["question"])
-        self.assertEqual(calls[0]["options"], ["允许一次", "拒绝"])
+        self.assertEqual(calls[0]["options"], ["\u5141\u8bb8\u4e00\u6b21", "\u62d2\u7edd"])
 
     def test_permission_cancelled_without_gate_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,8 +101,8 @@ class TestXingyuACP(unittest.TestCase):
             {"optionId": "a_once", "name": "Allow once", "kind": "allow_once"},
             {"optionId": "r_once", "name": "Reject once", "kind": "reject_once"},
         ]
-        self.assertEqual(acp._match_permission_option(opts, "允许一次"), "a_once")
-        self.assertEqual(acp._match_permission_option(opts, "拒绝"), "r_once")
+        self.assertEqual(acp._match_permission_option(opts, "\u5141\u8bb8\u4e00\u6b21"), "a_once")
+        self.assertEqual(acp._match_permission_option(opts, "\u62d2\u7edd"), "r_once")
         self.assertIsNone(acp._match_permission_option(opts, "unknown"))
 
 

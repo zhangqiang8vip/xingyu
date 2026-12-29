@@ -41,8 +41,8 @@ for line in sys.stdin:
                 "sessionId": sid,
                 "toolCall": {"title": "Edit app.ts"},
                 "options": [
-                    {"optionId": "allow_once", "name": "允许一次", "kind": "allow_once"},
-                    {"optionId": "reject_once", "name": "拒绝", "kind": "reject_once"},
+                    {"optionId": "allow_once", "name": "\u5141\u8bb8\u4e00\u6b21", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "\u62d2\u7edd", "kind": "reject_once"},
                 ],
             },
         })
@@ -95,7 +95,7 @@ class TestACPRelayIntegration(unittest.TestCase):
             client._update({"sessionId": sid, "update": {"sessionUpdate": kind, "text": " word "}})
         self.assertEqual(acp.extract_acp_text(client.updates, strip=False), " word ")
         opts = [{"optionId": "a", "kind": "allow_once"}]
-        for answer in ("不允许", "不同意", "do not allow", "disapprove"):
+        for answer in ("\u4e0d\u5141\u8bb8", "\u4e0d\u540c\u610f", "do not allow", "disapprove"):
             self.assertIsNone(acp._match_permission_option(opts, answer))
 
     def _exercise(self, backend):
@@ -115,7 +115,7 @@ class TestACPRelayIntegration(unittest.TestCase):
 
             def fake_gate(url, pat, conv_id, task_id, question, options=None, timeout_sec=300, poll_interval=2.0):
                 gate_calls.append((conv_id, task_id, question))
-                return {"ok": True, "gate_id": "g-1", "status": "resolved", "resolution": "允许一次"}
+                return {"ok": True, "gate_id": "g-1", "status": "resolved", "resolution": "\u5141\u8bb8\u4e00\u6b21"}
 
             with mock.patch.object(relay, "load_custom_agents", return_value=agents_cfg), \
                  mock.patch.object(relay.xy_sess, "save_session_entry"):

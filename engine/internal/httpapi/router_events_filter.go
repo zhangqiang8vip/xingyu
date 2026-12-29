@@ -9,8 +9,8 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// parseSSEStreamFilter 解析 GET /api/v1/events/stream 的可选 room / for_agent 过滤参数。
-// room 上限 128 字节；for_agent 按 agent handle 规范去除前导 @ 并转小写。
+// parseSSEStreamFilter validates stream query parameters.
+// Limit room to 128 bytes and validate for_agent as an agent handle.
 func parseSSEStreamFilter(req *http.Request) (room, forAgent string, err error) {
 	room, err = parseRoomQueryParam(req.URL.Query().Get("room"))
 	if err != nil {
@@ -27,8 +27,8 @@ func parseSSEStreamFilter(req *http.Request) (room, forAgent string, err error) 
 	return room, h, nil
 }
 
-// sseEventMatchesFilter 判断一条 SSE 消息是否匹配连接级 room / for_agent 过滤条件。
-// 传了 for_agent 时始终放行同房间的 war_room.status，以便监听方及时感知房间收官。
+// sseEventMatchesFilter checks room and recipient constraints.
+// Room status changes also reach agent-specific subscribers.
 func sseEventMatchesFilter(msg []byte, roomFilter, agentFilter string) bool {
 	if roomFilter == "" && agentFilter == "" {
 		return true
@@ -86,7 +86,7 @@ func sseEventMatchesFilter(msg []byte, roomFilter, agentFilter string) bool {
 	return false
 }
 
-// sseMemberEventMatchesAgent 判断 conversation.member 事件是否涉及目标 agent handle。
+// sseMemberEventMatchesAgent checks membership events for this agent.
 func sseMemberEventMatchesAgent(data map[string]any, agentFilter string) bool {
 	if data == nil || agentFilter == "" {
 		return false

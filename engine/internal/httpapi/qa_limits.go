@@ -45,7 +45,7 @@ func (r *Router) askBudget(req *http.Request, site uuid.UUID, sources bool) (boo
 	key := proof[0]
 	// Connections are pooled by the reverse proxy. Limit verified visitors, not sockets.
 	if !r.askLimiter.Allow("ask:" + key) {
-		return false, domain.NewError(429, domain.ErrRateLimited, "公共问答请求过于频繁，请稍后再试", nil)
+		return false, domain.NewError(429, domain.ErrRateLimited, "Too many public questions. Try again later.", nil)
 	}
 	day := now.Format("2006-01-02")
 	signed := false
@@ -89,7 +89,7 @@ func (r *Router) askBudget(req *http.Request, site uuid.UUID, sources bool) (boo
 		return false, e
 	}
 	if !ok {
-		return false, domain.NewError(429, domain.ErrRateLimited, "今日检索额度已用完", nil)
+		return false, domain.NewError(429, domain.ErrRateLimited, "Daily search quota exhausted", nil)
 	}
 	return !sources, nil
 }

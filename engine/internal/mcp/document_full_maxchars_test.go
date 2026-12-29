@@ -43,7 +43,7 @@ func TestDocumentGetFullMaxCharsValidation(t *testing.T) {
 // truncatedDocViewOf bounds mode=full content to max_chars runes and exposes truncation metadata
 // while keeping every Document field flat in the JSON payload.
 func TestTruncatedDocViewOf(t *testing.T) {
-	d := &doc.Document{Title: "标题", ContentMarkdown: "一二三四五六七八九十"}
+	d := &doc.Document{Title: "\u6807\u9898", ContentMarkdown: "\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341"}
 	view := truncatedDocViewOf(d, 5)
 	raw, err := json.Marshal(view)
 	if err != nil {
@@ -53,7 +53,7 @@ func TestTruncatedDocViewOf(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if got["content_markdown"] != "一二三四五…" || got["truncated"] != true || got["total_chars"].(float64) != 10 || got["max_chars"].(float64) != 5 || got["title"] != "标题" {
+	if got["content_markdown"] != "\u4e00\u4e8c\u4e09\u56db\u4e94…" || got["truncated"] != true || got["total_chars"].(float64) != 10 || got["max_chars"].(float64) != 5 || got["title"] != "\u6807\u9898" {
 		t.Fatalf("unexpected view: %s", raw)
 	}
 	short, _ := json.Marshal(truncatedDocViewOf(&doc.Document{ContentMarkdown: "abc"}, 10))

@@ -375,7 +375,7 @@ func recallPatterns(query string) []string {
 		}
 		add(tok)
 		// Long CJK runs (no spaces) are split into overlapping bigrams so a sentence like
-		// "部署端口配置" still matches memories that only contain 部署/端口.
+		// a compound deployment query can still match individual terms.
 		if len(runes) >= 3 && isCJKString(tok) {
 			for i := 0; i+1 < len(runes); i++ {
 				add(string(runes[i : i+2]))

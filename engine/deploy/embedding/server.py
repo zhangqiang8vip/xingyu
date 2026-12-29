@@ -21,7 +21,7 @@ QUERY_PREFIX = os.environ.get("EMBEDDING_QUERY_PREFIX", "")
 if not QUERY_PREFIX and "bge" in MODEL_NAME.lower() and "zh" in MODEL_NAME.lower() and "v1.5" in MODEL_NAME.lower():
     # Official BGE v1.5 Chinese retrieval instruction. fastembed's query_embed() is a no-op for
     # this model (cos(raw, query_embed) == 1.0), so apply the prefix explicitly.
-    QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
+    QUERY_PREFIX = "\u4e3a\u8fd9\u4e2a\u53e5\u5b50\u751f\u6210\u8868\u793a\u4ee5\u7528\u4e8e\u68c0\u7d22\u76f8\u5173\u6587\u7ae0："
 HOST = os.environ.get("EMBEDDING_HOST", "0.0.0.0")
 PORT = int(os.environ.get("EMBEDDING_PORT", "8080"))
 MAX_BODY_BYTES = 16 * 1024 * 1024

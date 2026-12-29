@@ -56,12 +56,12 @@ func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown st
 			return
 		}
 		astPath := strings.Join(headingStack, " > ")
-		prefix := fmt.Sprintf("[文档: %s", docTitle)
+		prefix := fmt.Sprintf("[Document: %s", docTitle)
 		if spacePath != "" {
-			prefix += " | 空间: " + spacePath
+			prefix += " | Space: " + spacePath
 		}
 		if astPath != "" {
-			prefix += " | 章节: " + astPath
+			prefix += " | Section: " + astPath
 		}
 		prefix += "]\n"
 		ctxText := prefix + content

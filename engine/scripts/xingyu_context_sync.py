@@ -97,7 +97,7 @@ def sync_project_brief(
     if url and pat:
         try:
             cp_args: dict = {
-                "query": f"{room} 架构 规范 踩坑 决策",
+                "query": f"{room} architecture standards pitfalls decisions",
                 "token_budget": 400,
                 "include_memories": True,
                 "include_relations": False,
@@ -127,7 +127,7 @@ def sync_project_brief(
             for ch in chunks[:2]:
                 title = str(ch.get("title") or "").strip()
                 snip = re.sub(r"\s+", " ", str(ch.get("snippet") or ch.get("content") or "")).strip()[:130]
-                # 未绑定 space_id 时防止新项目串台召回完全不相关的其他项目文档
+                # Do not retrieve unrelated projects when the space is unbound.
                 if not space_id.strip() and room_token and room_token not in title.lower() and room_token not in snip.lower():
                     continue
                 if snip:
@@ -191,7 +191,7 @@ def build_dispatched_prompt(
             )
         except Exception:
             if needs_project_bootstrap:
-                parts.append("[PROJECT BOOTSTRAP REQUIRED] 请先由你统一调度完成当前项目的云端规则/技能/MCP 自举。")
+                parts.append("[PROJECT BOOTSTRAP REQUIRED] Load project rules, skills and MCP settings first.")
     if project_brief.strip():
         parts.append(project_brief.strip())
     parts.append(f"[TASK]\n{clean_task}")

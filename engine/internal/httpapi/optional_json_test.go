@@ -127,7 +127,7 @@ func TestDigestRejectsMalformedBodyAndLongTitleBeforeDB(t *testing.T) {
 		{"malformed json", `{"space_id":`, http.StatusBadRequest, "invalid JSON"},
 		{"array json", `["x"]`, http.StatusBadRequest, "invalid JSON"},
 		{"wrong type", `{"title":123}`, http.StatusBadRequest, "invalid JSON"},
-		{"title too long", `{"title":"` + strings.Repeat("标", digestTitleMaxRunes+1) + `"}`, http.StatusBadRequest, "title must be at most 200 characters"},
+		{"title too long", `{"title":"` + strings.Repeat("\u6807", digestTitleMaxRunes+1) + `"}`, http.StatusBadRequest, "title must be at most 200 characters"},
 		{"oversized", `{"title":"` + strings.Repeat("x", digestBodyMaxBytes) + `"}`, http.StatusRequestEntityTooLarge, "request body too large"},
 	}
 	for _, tc := range cases {

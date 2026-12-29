@@ -227,7 +227,7 @@ Respond ONLY with valid JSON:
 }
 
 // HandlePublicHTTP serves the unauthenticated, strictly read-only Public MCP endpoint (/mcp/public).
-// Any reader or external AI can mount https://zhangwansen.click/mcp/public with zero login to query ONLY published public posts.
+// Any reader or external AI can mount https://mcp.example.com/mcp/public with zero login to query ONLY published public posts.
 func (s *Server) HandlePublicHTTP(w http.ResponseWriter, r *http.Request, defaultSiteHandle string) {
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(http.StatusOK)

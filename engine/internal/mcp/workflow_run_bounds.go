@@ -47,7 +47,7 @@ func renderWorkflowRunSteps(steps []workflowtpl.Step, vars map[string]string) ([
 
 		title := strings.TrimSpace(workflowtpl.RenderText(step.Title, vars))
 		if title == "" {
-			title = fmt.Sprintf("步骤 %d", stepNo)
+			title = fmt.Sprintf("Step %d", stepNo)
 		}
 		if utf8.RuneCountInString(title) > workflowRunRenderedTitleMaxRunes {
 			return nil, workflowtpl.ValidationErr(fmt.Sprintf("rendered step %d title is too long (max %d characters)", stepNo, workflowRunRenderedTitleMaxRunes))

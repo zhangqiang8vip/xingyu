@@ -14,7 +14,7 @@ const (
 // TokenizeForSearch produces space-delimited normalized tokens for ParadeDB whitespace BM25 indexing.
 // Handles:
 //   - Chinese/CJK characters (unigrams + overlapping bigrams so technical terms always match)
-//   - Mixed Chinese + English/Numbers (e.g. "PostgreSQL权限隔离" -> "postgresql 权限 限隔 隔离 ...")
+// Preserve mixed CJK, Latin and numeric tokens.
 //   - Code identifiers: camelCase ("ThreeWayMerge" -> "threewaymerge three way merge") and snake_case ("authorization_epoch" -> "authorization epoch")
 func TokenizeForSearch(text string) string {
 	var tokens []string

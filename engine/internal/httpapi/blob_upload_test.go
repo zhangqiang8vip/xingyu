@@ -10,7 +10,7 @@ import (
 
 func TestParseBlobUploadFilename(t *testing.T) {
 	longName := strings.Repeat("a", 256)
-	okMultibyte := strings.Repeat("影", 255)
+	okMultibyte := strings.Repeat("\u5f71", 255)
 	cases := []struct {
 		name    string
 		body    *string

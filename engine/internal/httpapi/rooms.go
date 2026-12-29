@@ -13,7 +13,7 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// 工作台只读取渲染时间线所需的元数据，不暴露原生会话 ID，亦不认领或压缩任务。
+// Expose timeline metadata without native session IDs or task claims.
 type roomEvent struct {
 	ID           uuid.UUID `json:"id"`
 	Room         string    `json:"room"`
@@ -113,8 +113,8 @@ const roomListLooseScanSQL = `
 	SELECT COALESCE(ARRAY(SELECT room FROM room_list WHERE room IS NOT NULL ORDER BY room), ARRAY[]::text[])
 `
 
-// roomActivity 汇总已离线项目和在线项目的近期动态。读路径与 MCP 的单房间领取操作分离。
-// 支持 before=<message id> 向更早消息游标分页，并返回当前用户每个房间的阅读游标与未读数。
+// roomActivity lists recent activity across online and offline projects.
+// Use before to request older messages.
 func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if pc.TenantID == uuid.Nil || !pc.HasScope("knowledge:read") || pc.AllowedSpaceIDs != nil {
@@ -263,7 +263,7 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 	})
 }
 
-// roomMarkRead 把当前用户在某个房间的阅读游标推进到指定消息（缺省为最新一条可见消息）。
+// roomMarkRead advances the caller's room cursor.
 func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if pc.TenantID == uuid.Nil || !pc.HasScope("knowledge:read") {
@@ -349,7 +349,7 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 	domain.WriteJSON(w, http.StatusOK, res)
 }
 
-// roomList 返回服务端游标分页的房间摘要，避免大租户一次性拉全量房间。
+// roomList paginates room summaries for large tenants.
 func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if pc.TenantID == uuid.Nil || !pc.HasScope("knowledge:read") {

@@ -20,14 +20,14 @@ func TestTrimBoundedQuery(t *testing.T) {
 	if got, err := trimBoundedQuery("   "); err != nil || got != "" {
 		t.Fatalf("trimBoundedQuery blank: got %q err=%v", got, err)
 	}
-	exact := strings.Repeat("评", 200)
+	exact := strings.Repeat("\u8bc4", 200)
 	if got, err := trimBoundedQuery("  " + exact + "  "); err != nil || got != exact {
 		t.Fatalf("trimBoundedQuery 200 runes: err=%v runes=%d", err, len([]rune(got)))
 	}
 	for _, over := range []string{
 		strings.Repeat("a", 201),
-		strings.Repeat("评", 201),
-		"  " + strings.Repeat("评", 201) + "  ",
+		strings.Repeat("\u8bc4", 201),
+		"  " + strings.Repeat("\u8bc4", 201) + "  ",
 	} {
 		got, err := trimBoundedQuery(over)
 		if got != "" {
@@ -56,8 +56,8 @@ func TestRestListQBoundRejectsOverlongBeforeDB(t *testing.T) {
 	r := &Router{}
 	readPC := templateTestPC("knowledge:read")
 	adminPC := templateTestPC("admin:manage")
-	over := url.QueryEscape(strings.Repeat("长", 201))
-	exact := url.QueryEscape("  " + strings.Repeat("长", 200) + "  ")
+	over := url.QueryEscape(strings.Repeat("\u957f", 201))
+	exact := url.QueryEscape("  " + strings.Repeat("\u957f", 200) + "  ")
 
 	cases := []struct {
 		name   string

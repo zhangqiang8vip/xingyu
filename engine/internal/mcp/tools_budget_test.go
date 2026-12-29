@@ -6,7 +6,7 @@ import (
 )
 
 // The default tools/list payload is the first token cost every MCP client pays.
-// Keep the 11 always-loaded core tools on a strict description budget.
+// Keep the 12 always-loaded core tools on a strict description budget.
 func TestCoreToolDescriptionsStayWithinTokenBudget(t *testing.T) {
 	defs := registerCoreTools()
 	coreCount := 0

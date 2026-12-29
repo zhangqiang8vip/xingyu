@@ -21,13 +21,13 @@ func TestTrimConversationQuery(t *testing.T) {
 	if got, err := trimConversationQuery("   "); err != nil || got != "" {
 		t.Fatalf("trimConversationQuery blank: got %q err=%v", got, err)
 	}
-	exact := strings.Repeat("长", 200)
+	exact := strings.Repeat("\u957f", 200)
 	if got, err := trimConversationQuery("  " + exact + "  "); err != nil || got != exact {
 		t.Fatalf("trimConversationQuery 200 runes: err=%v runes=%d", err, len([]rune(got)))
 	}
 	for _, over := range []string{
-		strings.Repeat("长", 201),
-		"  " + strings.Repeat("长", 201) + "  ",
+		strings.Repeat("\u957f", 201),
+		"  " + strings.Repeat("\u957f", 201) + "  ",
 		strings.Repeat("a", 201),
 	} {
 		got, err := trimConversationQuery(over)

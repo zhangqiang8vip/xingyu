@@ -806,7 +806,7 @@ def _delete_source_records(agent: str, sid: str) -> tuple[list[str], list[str]]:
     removed: list[str] = []
     warnings: list[str] = []
     if not a or not sid:
-        return removed, ["缺少 agent 或会话 ID"]
+        return removed, ["Missing agent or session ID"]
 
     def remove_file(p: Path, root: Path) -> None:
         try:
@@ -814,7 +814,7 @@ def _delete_source_records(agent: str, sid: str) -> tuple[list[str], list[str]]:
                 p.unlink()
                 removed.append(str(p))
         except Exception as e:
-            warnings.append(f"删除文件失败 {p}: {e}")
+            warnings.append(f"Could not delete file {p}: {e}")
 
     def remove_dir(p: Path, root: Path) -> None:
         try:
@@ -822,7 +822,7 @@ def _delete_source_records(agent: str, sid: str) -> tuple[list[str], list[str]]:
                 shutil.rmtree(p)
                 removed.append(str(p))
         except Exception as e:
-            warnings.append(f"删除目录失败 {p}: {e}")
+            warnings.append(f"Could not delete directory {p}: {e}")
 
     if a == "claude":
         root = (Path.home() / ".claude" / "projects").resolve() if (Path.home() / ".claude" / "projects").is_dir() else None
@@ -860,7 +860,7 @@ def _delete_source_records(agent: str, sid: str) -> tuple[list[str], list[str]]:
                 tmp.replace(index)
                 removed.append(str(index))
             except Exception as e:
-                warnings.append(f"更新 Codex 索引失败: {e}")
+                warnings.append(f"Could not update Codex index: {e}")
     elif a == "grok":
         home = os.environ.get("GROK_HOME", "").strip()
         roots = [Path(home) / "sessions"] if home else []
@@ -908,9 +908,9 @@ def _delete_source_records(agent: str, sid: str) -> tuple[list[str], list[str]]:
                 finally:
                     con.close()
             except Exception as e:
-                warnings.append(f"删除 OpenCode 会话失败: {e}")
+                warnings.append(f"Could not delete OpenCode session: {e}")
     else:
-        warnings.append(f"暂不支持删除 {a} 类型的原始会话")
+        warnings.append(f"Deleting native sessions is unsupported for {a}")
     return removed, warnings
 
 
@@ -919,7 +919,7 @@ def delete_session(agent: str, sid: str, repo_dir: Path | str) -> dict:
     a = str(agent or "").strip().lower()
     sid = str(sid or "").strip()
     if not a or not sid:
-        return {"ok": False, "error": "缺少 agent 或会话 ID"}
+        return {"ok": False, "error": "Missing agent or session ID"}
     key = project_key(repo_dir)
     removed, warnings = _delete_source_records(a, sid)
     index_removed = False
@@ -943,7 +943,7 @@ def delete_session(agent: str, sid: str, repo_dir: Path | str) -> dict:
     finally:
         con.close()
     if not removed and not index_removed:
-        return {"ok": False, "error": "未找到该会话的本地记录，可能已被删除"}
+        return {"ok": False, "error": "No local session record found. It may have been deleted."}
     return {
         "ok": True,
         "agent": a,

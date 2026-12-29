@@ -28,7 +28,7 @@ const (
 	roomUnreadHintIDsLimit  = 10
 )
 
-// roomArtifact 描述消息携带的结构化交付产物元信息，供复审与测试方机读校验。
+// roomArtifact describes a structured message deliverable.
 type roomArtifact struct {
 	Name   string `json:"name"`
 	Path   string `json:"path,omitempty"`
@@ -36,8 +36,8 @@ type roomArtifact struct {
 	Size   *int64 `json:"size,omitempty"`
 }
 
-// parseMCPArtifacts 校验并规范化 room_post / conversation_send 的 artifacts 列表。
-// 任何越界或非法格式在访问数据库前以 400 拒绝。
+// parseMCPArtifacts validates and normalizes room_post artifacts.
+// Reject malformed input with HTTP 400 before database access.
 func parseMCPArtifacts(in []roomArtifact) ([]roomArtifact, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -112,7 +112,7 @@ func unmarshalArtifactsJSON(raw []byte) []roomArtifact {
 	return out
 }
 
-// parseMCPMessageIDs 严格解析按 ID 读取全文的消息 UUID 列表，去重并限制最多 20 条。
+// parseMCPMessageIDs validates message identifiers for full reads.
 func parseMCPMessageIDs(raw []string) ([]uuid.UUID, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -135,7 +135,7 @@ func parseMCPMessageIDs(raw []string) ([]uuid.UUID, error) {
 	return out, nil
 }
 
-// parseMCPResolvesID 解析可选的 resolves_id UUID。
+// parseMCPResolvesID reads the optional resolution target.
 func parseMCPResolvesID(raw string) (uuid.UUID, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
@@ -219,8 +219,8 @@ func loadLatestMessageIDTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, r
 	return id.String(), nil
 }
 
-// loadOpenBlockersTx 返回房间内尚未闭环的 dispatch/handoff/question/review 摘要（最老优先，最多 10 条）与总数。
-// 当传入 forAgent 时，仅返回面向该 Agent 或广播的消息，避免把别人的 blocker 误当自己的待办。
+// loadOpenBlockersTx lists unresolved work in a room.
+// Filter by agent while retaining broadcasts.
 func loadOpenBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room string, forAgent string) ([]map[string]any, int, error) {
 	var total int
 	if err := tx.QueryRow(ctx, `
@@ -283,8 +283,8 @@ func loadOpenBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room
 	return out, total, rows.Err()
 }
 
-// loadSenderUnreadHintTx 在发帖前计算 from_agent 在该房间内遗留的未读消息数与最多 10 条 ID（最老优先）。
-// 优先采用 agent:<from_agent> 已保存的读游标；若尚未初始化读游标，则退回到发送者上一条发言位置，避免把整间历史全算成未读。
+// loadSenderUnreadHintTx computes the sender's unread hint before posting.
+// Prefer a stored agent read cursor when available.
 func loadSenderUnreadHintTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room, fromAgent string, pc *domain.PrincipalContext) ([]string, int, error) {
 	if fromAgent == "" || strings.EqualFold(fromAgent, "agent") {
 		return nil, 0, nil
@@ -358,7 +358,7 @@ func loadSenderUnreadHintTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, 
 	return ids, total, rows.Err()
 }
 
-// resolveRoomMessageTx 显式闭环同房间内的目标消息，写入 resolved_by_* 元数据并将 status 置为 done。
+// resolveRoomMessageTx resolves a target within the same room.
 func resolveRoomMessageTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room string, resolvesID, resolvedByID uuid.UUID, byAgent string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	tag, err := tx.Exec(ctx, `
@@ -381,7 +381,7 @@ func resolveRoomMessageTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ro
 	return nil
 }
 
-// roomReadMessageItem 将消息行组装为 room_read 返回项，按需附带引用、闭环 ID 与结构化产物。
+// roomReadMessageItem formats a message for room_read.
 func roomReadMessageItem(id uuid.UUID, fromA, toA string, toAs []string, kind, status string, docID *uuid.UUID, body string, full bool, maxBody int, claimedBy, tgtNode, clientMsgKey string, resolvesID *uuid.UUID, artifactsBytes, metaBytes []byte, ts time.Time) map[string]any {
 	var metaMap map[string]any
 	_ = json.Unmarshal(metaBytes, &metaMap)
@@ -481,7 +481,7 @@ func (s *Server) roomReadByIDsTx(ctx context.Context, tx pgx.Tx, tenantID uuid.U
 	return out, rows.Err()
 }
 
-// closeRoomBlockersTx 房间关闭/归档时自动收口仍处于 open/claimed 的阻塞项（dispatch/handoff/question/review）。
+// closeRoomBlockersTx closes remaining blockers during room shutdown.
 func closeRoomBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room string, resolvedByID uuid.UUID, byAgent, status string) (int64, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	meta := map[string]any{
@@ -510,7 +510,7 @@ func closeRoomBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roo
 	return tag.RowsAffected(), nil
 }
 
-// handleRoomClose 显式变更作战室生命周期状态（closed / archived / active），并可选写入一条收官消息。
+// handleRoomClose changes the room lifecycle state.
 func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
@@ -669,7 +669,7 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 	return out, nil
 }
 
-// subscribeRoomWait 注册进程内按房间的门铃通知通道；返回只读通道与幂等取消函数。
+// subscribeRoomWait registers a process-local wake channel for the room.
 func (s *Server) subscribeRoomWait(room string) (<-chan struct{}, func()) {
 	key := strings.ToLower(normalizeRoom(room))
 	ch := make(chan struct{}, 1)
@@ -697,7 +697,7 @@ func (s *Server) subscribeRoomWait(room string) (<-chan struct{}, func()) {
 	return ch, unsub
 }
 
-// notifyRoomWaiters 非阻塞唤醒同房间内挂起的 room_wait 监听者（零数据库轮询延迟）。
+// notifyRoomWaiters wakes subscribers without blocking the sender.
 func (s *Server) notifyRoomWaiters(room string) {
 	if s == nil {
 		return
@@ -720,8 +720,8 @@ func (s *Server) NotifyRoomWaiters(room string) {
 	s.notifyRoomWaiters(room)
 }
 
-// handleRoomWait 阻塞等待匹配 @for_agent 或广播的新消息（零轮询 token 消耗）。
-// 若房间已收官（closed/archived）会立即退出；超时正常返回 timed_out=true 与空 messages，不抛错。
+// handleRoomWait waits for a targeted message or broadcast.
+// Closed or archived rooms return immediately. Timeouts are normal.
 func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in struct {
 		Room         string `json:"room"`
@@ -793,7 +793,7 @@ func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext
 	started := time.Now()
 	deadline := started.Add(time.Duration(timeoutS) * time.Second)
 
-	// 若未传 after 且未保存读游标，则以当前最新消息作为基线，避免把历史消息当成新通知立刻返回。
+	// Without an explicit or saved cursor, begin at the newest message.
 	var anchorAt time.Time
 	var anchorID uuid.UUID
 	hasAnchor := false
@@ -953,7 +953,7 @@ func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext
 		return res, done, err
 	}
 
-	// 先注册内存门铃再做首次查库，防止查库与阻塞之间的丢唤醒竞态。
+	// Subscribe before querying to avoid a lost wakeup.
 	notifyCh, unsubWait := s.subscribeRoomWait(room)
 	defer unsubWait()
 

@@ -142,7 +142,7 @@ class TestAgentProjectBootstrap(unittest.TestCase):
 
     def test_fetch_cloud_bundles_and_install_idempotently(self) -> None:
         cloud = FakeCloud()
-        cloud.add_space("sp-org", "组织配置", "org-config")
+        cloud.add_space("sp-org", "Organization settings", "org-config")
         cloud.add_space("sp-proj", "demo-project", "demo-project", parent="sp-org")
         cloud.add_doc("sp-org", xy_boot.ORG_BUNDLE_SLUG, "```json\n" + json.dumps(self._org_bundle(), ensure_ascii=False) + "\n```")
         cloud.add_doc("sp-proj", xy_boot.PROJECT_BUNDLE_SLUG, json.dumps(self._project_bundle(), ensure_ascii=False))
@@ -354,20 +354,20 @@ class TestAgentProjectBootstrap(unittest.TestCase):
 
     def test_first_turn_identity_is_not_templated_and_bootstrap_only_on_first_turn(self) -> None:
         notice = xy_boot.build_first_turn_notice(True, agent="codex", room="demo")
-        self.assertIn("身份由你自己设置", notice)
-        self.assertNotIn("高级后端", notice)
+        self.assertIn("Choose your role", notice)
+        self.assertNotIn("senior backend", notice)
         self.assertNotIn("role_name", notice)
         self.assertIn("PROJECT BOOTSTRAP REQUIRED", notice)
         self.assertIn("xingyu bootstrap", notice)
         prompt_first = xy_ctx.build_dispatched_prompt(
-            "实现接口", is_new_session=True, needs_project_bootstrap=True, agent="codex", room="demo",
+            "Implement API", is_new_session=True, needs_project_bootstrap=True, agent="codex", room="demo",
         )
         self.assertIn("PROJECT BOOTSTRAP REQUIRED", prompt_first)
-        self.assertIn("身份由你自己设置", prompt_first)
+        self.assertIn("Choose your role", prompt_first)
         prompt_next = xy_ctx.build_dispatched_prompt(
-            "继续", is_new_session=False, first_turn=False, needs_project_bootstrap=True, agent="codex", room="demo",
+            "Continue", is_new_session=False, first_turn=False, needs_project_bootstrap=True, agent="codex", room="demo",
         )
-        self.assertEqual(prompt_next, "继续")
+        self.assertEqual(prompt_next, "Continue")
         # English-only Claude channels get English guidance, no Chinese identity template.
         prompt_en = xy_ctx.build_dispatched_prompt(
             "implement endpoint", is_new_session=True, needs_project_bootstrap=True, agent="claude", room="demo",
@@ -400,8 +400,8 @@ class TestJournalAndCurator(unittest.TestCase):
             day = _dt.date(2026, 12, 23)
             rec = xy_journal.record_agent_work(
                 project, room="demo", agent="claude",
-                entry_title="实现项目自举配置合并",
-                summary="完成组织与项目 bundle 合并，项目级覆盖组织级并做内容去重。",
+                entry_title="Merge project bootstrap settings",
+                summary="Merged organization and project bundles with project precedence and deduplication.",
                 section_key="adr", module="bootstrap", tags=["bootstrap", "dedupe"],
                 anchors=["xingyu_agent_bootstrap.py:merge_bundles"], ref="msg-1",
                 day=day, time_str="10:00:05", url="http://cloud", pat="pat",
@@ -417,13 +417,13 @@ class TestJournalAndCurator(unittest.TestCase):
             self.assertEqual(len(raw_docs), 1)
             self.assertIn(rec["entry_block"], raw_docs[0]["content_markdown"])
             self.assertTrue((project / ".ai" / "README.md").is_file())
-            self.assertIn("严禁写入密钥", (project / ".ai" / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("Never record credentials", (project / ".ai" / "README.md").read_text(encoding="utf-8"))
 
             # Repeating the same ref must not duplicate either side.
             rec2 = xy_journal.record_agent_work(
                 project, room="demo", agent="claude",
-                entry_title="实现项目自举配置合并",
-                summary="完成组织与项目 bundle 合并，项目级覆盖组织级并做内容去重。",
+                entry_title="Merge project bootstrap settings",
+                summary="Merged organization and project bundles with project precedence and deduplication.",
                 section_key="adr", module="bootstrap", tags=["bootstrap", "dedupe"],
                 anchors=["xingyu_agent_bootstrap.py:merge_bundles"], ref="msg-1",
                 day=day, time_str="10:00:05", url="http://cloud", pat="pat",
@@ -437,8 +437,8 @@ class TestJournalAndCurator(unittest.TestCase):
             # Second agent writes its own independent file/doc.
             rec_codex = xy_journal.record_agent_work(
                 project, room="demo", agent="codex",
-                entry_title="补充项目级规则覆盖测试",
-                summary="验证项目级规则覆盖组织规则并屏蔽废弃规则，所有断言通过。",
+                entry_title="Test project overrides",
+                summary="Verified project precedence and suppression of retired rules.",
                 section_key="milestone", module="bootstrap", ref="msg-2",
                 day=day, time_str="10:02:00", url="http://cloud", pat="pat",
                 project_space_id="sp-proj", log_space_id="sp-log", call_fn=cloud.call,
@@ -457,12 +457,12 @@ class TestJournalAndCurator(unittest.TestCase):
             day_str = day.isoformat()
             week = xy_kb.iso_week_label(day)
             for agent, ref, title in [
-                ("claude", "msg-1", "实现自举配置下载"),
-                ("codex", "msg-2", "验证项目级覆盖与去重"),
+                ("claude", "msg-1", "Download bootstrap settings"),
+                ("codex", "msg-2", "Validate project precedence and deduplication"),
             ]:
                 rec = xy_journal.record_agent_work(
                     project, room="demo", agent=agent, entry_title=title,
-                    summary=f"{agent} 完成 {title}，并通过集成测试验证。",
+                    summary=f"{agent} completed {title} and passed integration tests.",
                     section_key="adr", module="bootstrap", ref=ref,
                     day=day, time_str="10:00:05", url="http://cloud", pat="pat",
                     project_space_id="sp-proj", log_space_id="sp-log", call_fn=cloud.call,
@@ -477,11 +477,11 @@ class TestJournalAndCurator(unittest.TestCase):
                 prompts.append(prompt)
                 n = len(calls)
                 return (
-                    "## 1. 核心决策 (ADR)\n"
-                    f"- DAILY_SUMMARY_TOKEN 采用项目级覆盖组织级（{n}）。\n\n"
-                    "## 2. 关键进展与里程碑\n- 完成自举与双写。\n\n"
-                    "## 3. 红线、踩坑与规则\n- 禁止写死身份模板。\n\n"
-                    "## 4. 待办与风险\n- 继续观察增量更新。\n"
+                    "## 1. Decisions (ADR)\n"
+                    f"- DAILY_SUMMARY_TOKEN Project overrides organization({n})。\n\n"
+                    "## 2. Progress and milestones\n- Completed bootstrap and dual writes.\n\n"
+                    "## 3. Constraints and lessons\n- Do not hardcode identities.\n\n"
+                    "## 4. Next steps and risks\n- Monitor incremental updates.\n"
                 )
 
             xy_curator.create_batch(
@@ -507,7 +507,7 @@ class TestJournalAndCurator(unittest.TestCase):
             self.assertEqual(len(daily_cloud), 1)
             self.assertEqual(daily_cloud[0]["content_markdown"].strip(), daily_text.strip())
             self.assertIn("DAILY_SUMMARY_TOKEN", (project / ".ai" / "notes.md").read_text(encoding="utf-8"))
-            self.assertIn("项目级覆盖组织级", (project / ".ai" / "decisions.md").read_text(encoding="utf-8"))
+            self.assertIn("Project overrides organization", (project / ".ai" / "decisions.md").read_text(encoding="utf-8"))
 
             # Second trigger: batch was summarized; no extra model call.
             again = xy_curator.maybe_trigger_batch_summary(

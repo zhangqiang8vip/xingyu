@@ -8,16 +8,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// 星屿的项目知识空间不是「一个房间一个 workspace」，而是统一放在工作区的
-// 项目空间树里（兼容历史「作战实验室 (war-room-projects)」与新名「工作室 (studio-projects)」）：
-//   - Tier 1 项目空间：工作室 / <room>
-//   - Tier 2 自动记录：项目空间 / 工作室 · 自动记录（兼容历史 slug = <room>-war-room-log / <room>-studio-log）
-// 另外兼容早期放在实验室外、但带配套自动记录子空间的历史项目空间。
+// Project rooms share a space hierarchy, not a workspace per room.
+// Recognize both historical and current project containers.
+// Tier 1 holds curated project content.
+// Tier 2 holds automated logs under either supported slug suffix.
+// Legacy projects outside the container can have a dedicated log space.
 const (
 	projectLabSlug          = "war-room-projects"
 	projectLabSlugStudio    = "studio-projects"
-	projectLogName          = "作战实验室 · 自动记录"
-	projectLogNameStudio    = "工作室 · 自动记录"
+	projectLogName          = "War Room · Automatic records"
+	projectLogNameStudio    = "Studio · Automatic records"
 	projectLogSuffix        = "-war-room-log"
 	projectLogSuffixStudio  = "-studio-log"
 )
@@ -27,17 +27,24 @@ func isProjectLabSlug(slug string) bool {
 	return s == projectLabSlug || s == projectLabSlugStudio
 }
 
+func isProjectLogName(name string) bool {
+	switch name {
+	case projectLogName, projectLogNameStudio, "\u4f5c\u6218\u5b9e\u9a8c\u5ba4 · \u81ea\u52a8\u8bb0\u5f55", "\u5de5\u4f5c\u5ba4 · \u81ea\u52a8\u8bb0\u5f55":
+		return true
+	}
+	return false
+}
+
 func isProjectLogSpace(name, slug string) bool {
 	ls := strings.ToLower(strings.TrimSpace(slug))
-	return name == projectLogName || name == projectLogNameStudio ||
+	return isProjectLogName(name) ||
 		strings.HasSuffix(ls, projectLogSuffix) || strings.HasSuffix(ls, projectLogSuffixStudio)
 }
 
 func isProjectLogChildOf(parentSlug, childName, childSlug string) bool {
 	return strings.EqualFold(childSlug, parentSlug+projectLogSuffix) ||
 		strings.EqualFold(childSlug, parentSlug+projectLogSuffixStudio) ||
-		childName == projectLogName ||
-		childName == projectLogNameStudio
+		isProjectLogName(childName)
 }
 
 type projectSpaceNode struct {
@@ -49,9 +56,9 @@ type projectSpaceNode struct {
 	ParentID      uuid.UUID
 }
 
-// projectKnowledge 描述一个项目房间对应的整棵知识空间子树（项目空间 + 自动记录 + 嵌套子空间）。
+// projectKnowledge describes the space tree for a project room.
 type projectKnowledge struct {
-	RoomKeys      []string // 可用于匹配 room 的别名（小写 name 与 slug）
+	RoomKeys      []string // Lowercase names and slugs used to match room keys.
 	RootIDs       []uuid.UUID
 	AllIDs        []uuid.UUID
 	SpaceCount    int
@@ -89,7 +96,7 @@ func projectSpaceIDs(nodes []projectSpaceNode) []uuid.UUID {
 // project-knowledge delete lookup loads into memory in a single snapshot.
 const projectSpaceScanLimit = 5000
 
-// loadProjectSpacesTx 读取租户下未删除的知识空间（按创建顺序最多 projectSpaceScanLimit 个）及其未删除文档数。
+// loadProjectSpacesTx loads active tenant spaces.
 func (s *Server) loadProjectSpacesTx(ctx context.Context, tx pgx.Tx) ([]projectSpaceNode, map[uuid.UUID]int, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT s.id, s.workspace_id, w.name, s.name, s.slug,
@@ -140,7 +147,7 @@ func (s *Server) loadProjectSpacesTx(ctx context.Context, tx pgx.Tx) ([]projectS
 	return nodes, docs, nil
 }
 
-// collectProjectKnowledge 从空间快照中识别出每个项目项目的知识空间子树。
+// collectProjectKnowledge identifies project roots from the space snapshot.
 func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) []*projectKnowledge {
 	byID := make(map[uuid.UUID]projectSpaceNode, len(nodes))
 	children := make(map[uuid.UUID][]projectSpaceNode)
@@ -172,7 +179,7 @@ func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) [
 		if !underLab && !hasLogChild {
 			continue
 		}
-		// 自动记录子空间本身不是项目根
+		// A log space cannot be a project root.
 		if isProjectLogSpace(n.Name, n.Slug) {
 			continue
 		}
@@ -210,7 +217,7 @@ func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) [
 	return out
 }
 
-// projectKnowledgeMapTx 返回按房间别名索引的项目知识空间信息，供 overview 前端判断可删除的知识空间。
+// projectKnowledgeMapTx indexes projects by normalized room alias.
 func (s *Server) projectKnowledgeMapTx(ctx context.Context, tx pgx.Tx) (map[string]*projectKnowledge, error) {
 	nodes, docs, err := s.loadProjectSpacesTx(ctx, tx)
 	if err != nil {
@@ -231,7 +238,7 @@ func (s *Server) projectKnowledgeMapTx(ctx context.Context, tx pgx.Tx) (map[stri
 	return res, nil
 }
 
-// findProjectKnowledgeTx 查找指定 room 对应的知识空间子树；找不到返回 nil。
+// findProjectKnowledgeTx resolves a room to a project subtree.
 func (s *Server) findProjectKnowledgeTx(ctx context.Context, tx pgx.Tx, room string) (*projectKnowledge, error) {
 	nodes, docs, err := s.loadProjectSpacesTx(ctx, tx)
 	if err != nil {

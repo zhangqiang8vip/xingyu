@@ -51,7 +51,7 @@ func (r *Router) tenantReadOK(w http.ResponseWriter, pc *domain.PrincipalContext
 }
 
 // listAgents merges declared agent profiles, live relay registrations and historical
-// message senders so the Agent 台 can show the caller's own agents and the rest of the
+// message senders so clients can render the correct identity.
 // organization's agents (workspace-visible profiles owned by other members + shared relay nodes).
 // Profiles and relays go through loadMergedAgentsAndRelays with listAgentsLoadLimits so both
 // streams are capped by a probe row and report truncation instead of reading the whole tenant.
@@ -1054,13 +1054,13 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 			}
 			switch {
 			case in.Kind == "dm" && len(names) > 0:
-				title = "单聊 · " + names[0]
+				title = "Direct message · " + names[0]
 			case in.Kind == "room":
 				title = room
 			case len(names) > 0:
-				title = "群聊 · " + strings.Join(names, ", ")
+				title = "Group chat · " + strings.Join(names, ", ")
 			default:
-				title = "群聊"
+				title = "Group chat"
 			}
 		}
 		orgID, ok := normalizeOrgIDTag(in.OrganizationID)
@@ -1985,7 +1985,7 @@ func extractMentions(body string, handles []string) []string {
 	return out
 }
 
-// extractHumanDisplayNameMentions matches literal @显示名 tokens, including
+// extractHumanDisplayNameMentions resolves human display names.
 // non-ASCII names that the handle-only token parser cannot scan.
 func extractHumanDisplayNameMentions(body string, nameToIDs map[string][]string) []string {
 	if body == "" || len(nameToIDs) == 0 {
@@ -2028,7 +2028,7 @@ func isMentionWordRune(r rune) bool {
 func isMentionAllToken(raw string) bool {
 	v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
 	switch v {
-	case "all", "全体", "全体成员", "所有人":
+	case "all", "\u5168\u4f53", "\u5168\u4f53\u6210\u5458", "\u6240\u6709\u4eba":
 		return true
 	}
 	return false
@@ -2045,7 +2045,7 @@ func dropMentionAllTokens(in []string) []string {
 	return out
 }
 
-// mentionsAll checks both explicit mention entries and @all / @全体成员 tokens in the body.
+// mentionsAll checks explicit targets and localized broadcast aliases.
 func mentionsAll(body string, mentions []string) bool {
 	for _, m := range mentions {
 		if isMentionAllToken(m) {
@@ -2058,7 +2058,7 @@ func mentionsAll(body string, mentions []string) bool {
 			continue
 		}
 		rest := lower[i+1:]
-		for _, tok := range []string{"all", "全体成员", "所有人", "全体"} {
+		for _, tok := range []string{"all", "\u5168\u4f53\u6210\u5458", "\u6240\u6709\u4eba", "\u5168\u4f53"} {
 			if !strings.HasPrefix(rest, tok) {
 				continue
 			}
@@ -2165,7 +2165,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	if r.convPostLimiter != nil && !r.convPostLimiter.Allow(pc.TenantID.String()+":"+pc.ActorID.String()) {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "发送过于频繁，请稍后再试", nil))
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "Too many messages. Try again later.", nil))
 		return
 	}
 	var in postConversationMessageRequest

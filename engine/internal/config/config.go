@@ -94,7 +94,7 @@ func Load() Config {
 
 		WebPushVAPIDPublicKey:  strings.TrimSpace(os.Getenv("WEB_PUSH_VAPID_PUBLIC_KEY")),
 		WebPushVAPIDPrivateKey: strings.TrimSpace(os.Getenv("WEB_PUSH_VAPID_PRIVATE_KEY")),
-		WebPushVAPIDSubject:    envOr("WEB_PUSH_VAPID_SUBJECT", "mailto:ops@zhangwansen.click"),
+		WebPushVAPIDSubject:    envOr("WEB_PUSH_VAPID_SUBJECT", "mailto:ops@example.com"),
 
 		FeatureFlags: splitCSV(envOr("XINGYU_FEATURES", "conv_tasks,conv_search,conv_sse,conv_rename,conv_delete,conv_mention_guard")),
 

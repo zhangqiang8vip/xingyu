@@ -11,7 +11,7 @@
     {
       "type": "callout",
       "version": 1,
-      "label": "提示卡片",
+      "label": "Callout",
       "description": "A contextual tip, note, or warning. No HTML or executable content.",
       "category": "content",
       "propsSchema": {
@@ -49,7 +49,7 @@
     {
       "type": "metric",
       "version": 1,
-      "label": "指标展示",
+      "label": "Metric",
       "description": "A factual label/value/note; the model must not fabricate metrics.",
       "category": "data",
       "propsSchema": {
@@ -82,7 +82,7 @@
     {
       "type": "stack",
       "version": 1,
-      "label": "纵向布局",
+      "label": "Stack",
       "description": "Compose up to sixteen child blocks in a vertical flow.",
       "category": "layout",
       "propsSchema": {
@@ -106,7 +106,7 @@
     {
       "type": "grid",
       "version": 1,
-      "label": "响应式网格",
+      "label": "Responsive grid",
       "description": "Compose child blocks into two or three responsive columns.",
       "category": "layout",
       "propsSchema": {
@@ -128,7 +128,7 @@
     {
       "type": "badge",
       "version": 1,
-      "label": "状态标签",
+      "label": "Status badge",
       "description": "A short neutral/info/success/warning label; does not claim real-time status.",
       "category": "content",
       "propsSchema": {
@@ -161,7 +161,7 @@
     {
       "type": "progress",
       "version": 1,
-      "label": "进度条",
+      "label": "Progress bar",
       "description": "Factual progress from 0 to 100, with an optional explanatory note.",
       "category": "data",
       "propsSchema": {
@@ -194,7 +194,7 @@
     {
       "type": "timeline",
       "version": 1,
-      "label": "时间线",
+      "label": "Timeline",
       "description": "A chronological or staged list. Labels stay exactly as authored; no inferred dates.",
       "category": "data",
       "propsSchema": {
@@ -246,7 +246,7 @@
     {
       "type": "bar_chart",
       "version": 1,
-      "label": "条形图",
+      "label": "Bar chart",
       "description": "Dependency-free static SVG bar chart with an accessible raw-data table; non-negative verified numbers only.",
       "category": "data",
       "propsSchema": {
@@ -299,7 +299,7 @@
     {
       "type": "accordion",
       "version": 1,
-      "label": "折叠问答组",
+      "label": "FAQ",
       "description": "Multiple keyboard-operable native disclosures, each with a question and plain-text answer.",
       "category": "interaction",
       "propsSchema": {
@@ -346,7 +346,7 @@
     {
       "type": "status_list",
       "version": 1,
-      "label": "状态清单",
+      "label": "Checklist",
       "description": "Author-confirmed done, active, pending, blocked states with optional explanatory details.",
       "category": "data",
       "propsSchema": {
@@ -403,7 +403,7 @@
     {
       "type": "line_chart",
       "version": 1,
-      "label": "折线图",
+      "label": "Line chart",
       "description": "Static SVG line graph with an accessible raw-data table. At least two finite nonnegative measurements.",
       "category": "data",
       "propsSchema": {
@@ -456,7 +456,7 @@
     {
       "type": "pie_chart",
       "version": 1,
-      "label": "比例饼图",
+      "label": "Pie chart",
       "description": "Static SVG share chart, accessible values table, and a required positive sum.",
       "category": "data",
       "propsSchema": {
@@ -510,7 +510,7 @@
     {
       "type": "pros_cons",
       "version": 1,
-      "label": "优缺点对照",
+      "label": "Pros and cons",
       "description": "Balanced pros and cons supplied by the author; no automatic verdict.",
       "category": "data",
       "propsSchema": {
@@ -553,7 +553,7 @@
     {
       "type": "glossary",
       "version": 1,
-      "label": "术语解释",
+      "label": "Glossary",
       "description": "A readable glossary of short terms and author-written plain-text definitions.",
       "category": "content",
       "propsSchema": {
@@ -600,7 +600,7 @@
     {
       "type": "tag_list",
       "version": 1,
-      "label": "主题标签组",
+      "label": "Tags",
       "description": "A compact collection of static categorization tags, not navigation or clickable filters.",
       "category": "content",
       "propsSchema": {
@@ -632,7 +632,7 @@
     {
       "type": "panel",
       "version": 1,
-      "label": "内容分组面板",
+      "label": "Panel",
       "description": "Bounded section container with a visible heading and optional summary, composable with approved child blocks.",
       "category": "layout",
       "propsSchema": {
@@ -668,7 +668,7 @@
     {
       "type": "hero",
       "version": 1,
-      "label": "文章主题引言",
+      "label": "Introduction",
       "description": "Editorial introduction with title and summary. No image requests, custom HTML or automatic actions.",
       "category": "content",
       "propsSchema": {
@@ -709,7 +709,7 @@
     {
       "type": "link_cards",
       "version": 1,
-      "label": "外部资源卡片",
+      "label": "Resource card",
       "description": "Author-supplied HTTPS links with concise labels and descriptions; navigation is click-only and unverified.",
       "category": "content",
       "propsSchema": {
@@ -760,7 +760,7 @@
     {
       "type": "stacked_bar_chart",
       "version": 1,
-      "label": "分段比例条",
+      "label": "Segmented bar",
       "description": "Static SVG stacked share bar with a positive total and an accessible raw values table.",
       "category": "data",
       "propsSchema": {
@@ -814,7 +814,7 @@
     {
       "type": "scatter_chart",
       "version": 1,
-      "label": "二维散点图",
+      "label": "Scatter plot",
       "description": "Static SVG XY points with finite signed coordinates, axis names and an accessible raw-data table.",
       "category": "data",
       "propsSchema": {
@@ -880,7 +880,7 @@
     {
       "type": "heatmap",
       "version": 1,
-      "label": "数值热力矩阵",
+      "label": "Heatmap",
       "description": "Bounded 0–100 numeric matrix; cell colors are accompanied by visible values and row/column labels.",
       "category": "data",
       "propsSchema": {
@@ -951,7 +951,7 @@
     {
       "type": "rating_group",
       "version": 1,
-      "label": "多维评分组",
+      "label": "Ratings",
       "description": "Author-entered numeric ratings from 0 to 5 using semantic meters, not inferred rankings.",
       "category": "data",
       "propsSchema": {
@@ -1004,7 +1004,7 @@
     {
       "type": "agenda",
       "version": 1,
-      "label": "日程安排",
+      "label": "Schedule",
       "description": "Read-only agenda with author-provided when/title/details; times are displayed verbatim, not parsed or booked.",
       "category": "data",
       "propsSchema": {
@@ -1057,7 +1057,7 @@
     {
       "type": "kanban_board",
       "version": 1,
-      "label": "只读看板",
+      "label": "Read-only board",
       "description": "Compact read-only workflow board. Cards cannot be moved, edited or persisted by the renderer.",
       "category": "data",
       "propsSchema": {
@@ -1124,7 +1124,7 @@
     {
       "type": "tip",
       "version": 1,
-      "label": "轻量状态提示",
+      "label": "Status hint",
       "description": "Author-provided hint or state: pill, inline or note. Does not claim independent verification or live status.",
       "category": "content",
       "propsSchema": {
@@ -1172,7 +1172,7 @@
     {
       "type": "metric_transition",
       "version": 1,
-      "label": "前后变化指标",
+      "label": "Metric change",
       "description": "Compact integer before-to-after comparison. Difference is computed from numbers and never taken from an unverified delta prop.",
       "category": "data",
       "propsSchema": {
@@ -1228,7 +1228,7 @@
     {
       "type": "vault",
       "version": 1,
-      "label": "国密加密卡片",
+      "label": "Encrypted vault",
       "description": "Zero-knowledge Guomi (SM2+SM4-CTR-SM3) encrypted block holding a sealed prose snippet or structured credentials. Renders locked preview safely when scripts/keys are absent.",
       "category": "content",
       "propsSchema": {
@@ -1246,9 +1246,10 @@
           },
           "alg": {
             "type": "string",
-            "maxLength": 24,
+            "maxLength": 40,
             "enum": [
-              "SM2-SM4-CTR-SM3"
+              "SM2-SM4-CTR-SM3",
+              "RSA-OAEP-SHA256-AES-256-GCM"
             ]
           },
           "kid": {

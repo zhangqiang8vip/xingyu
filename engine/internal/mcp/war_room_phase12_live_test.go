@@ -73,7 +73,7 @@ func TestWarRoomPhase12LivePG18(t *testing.T) {
 
 	// 2) Multi-recipient comma/whitespace normalization + artifacts + idempotency.
 	sha := strings.Repeat("a", 64)
-	longBody := "HEAD-" + strings.Repeat("长", 700) + "-TAIL"
+	longBody := "HEAD-" + strings.Repeat("\u957f", 700) + "-TAIL"
 	p1 := call("room_post", map[string]any{
 		"room":          room,
 		"from_agent":    "doubao-app",

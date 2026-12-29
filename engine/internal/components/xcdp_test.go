@@ -23,7 +23,7 @@ func TestXCDPThreeLayerValidationAndFallback(t *testing.T) {
   "catalog_id": "urn:xingyu:core",
   "kind": "callout",
   "schema_version": "1.0.0",
-  "payload": {"title": "安全底线", "body": "ACL Leakage 必须为零", "tone": "warning"}
+  "payload": {"title": "Safety limit", "body": "ACL Leakage must be zero", "tone": "warning"}
 }
 ` + "```" + `
 
@@ -35,8 +35,8 @@ func TestXCDPThreeLayerValidationAndFallback(t *testing.T) {
   "kind": "chart.vega-lite",
   "schema_version": "1.0.0",
   "payload": {"mark": "line"},
-  "semantic": {"title": "延迟趋势", "summary": "P95 延迟随并发变化"},
-  "fallback": {"format": "markdown", "content": "| 并发 | P95 |\n| 50 | 12ms |"}
+  "semantic": {"title": "Latency trend", "summary": "P95 Latency by concurrency"},
+  "fallback": {"format": "markdown", "content": "| Concurrency | P95 |\n| 50 | 12ms |"}
 }
 ` + "```" + `
 
@@ -57,7 +57,7 @@ func TestXCDPThreeLayerValidationAndFallback(t *testing.T) {
 	if blocks[0].Layer != "L1" || !strings.Contains(blocks[0].SemanticText, "ACL Leakage") {
 		t.Fatalf("L1 extraction failed: %+v", blocks[0])
 	}
-	if blocks[1].Layer != "L2" || !strings.Contains(blocks[1].SemanticText, "P95 延迟") {
+	if blocks[1].Layer != "L2" || !strings.Contains(blocks[1].SemanticText, "P95 Latency") {
 		t.Fatalf("L2 extraction failed: %+v", blocks[1])
 	}
 	if blocks[2].Layer != "L3" {

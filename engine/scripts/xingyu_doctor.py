@@ -154,15 +154,15 @@ def run_doctor(
         issues.append({
             "severity": "warn",
             "code": "WIN_SSLKEYLOGFILE",
-            "message": f"检测到 Windows 环境变量 SSLKEYLOGFILE={ssl_keylog}，会触发 standalone Python 的 OPENSSL_Applink 崩溃；启动 xingyu.py 前建议在当前会话移除该变量。",
+            "message": f"SSLKEYLOGFILE is set on Windows. This can crash standalone Python during OpenSSL initialization.",
         })
 
     git_bin = shutil.which("git")
     if not git_bin:
-        issues.append({"severity": "error", "code": "GIT_MISSING", "message": "未检测到 git 可执行文件"})
+        issues.append({"severity": "error", "code": "GIT_MISSING", "message": "Git executable not found"})
 
     if not pat:
-        issues.append({"severity": "error", "code": "PAT_MISSING", "message": "未配置 XINGYU PAT，请运行 `xingyu.py init`"})
+        issues.append({"severity": "error", "code": "PAT_MISSING", "message": "XINGYU PAT missing. Run xingyu init."})
 
     # 2. Cloud connectivity check (identity_whoami)
     cloud: dict[str, Any] = {"ok": False, "skipped": not bool(pat)}
@@ -177,7 +177,7 @@ def run_doctor(
             }
         except Exception as exc:
             cloud = {"ok": False, "error": str(exc)}
-            issues.append({"severity": "error", "code": "CLOUD_UNREACHABLE", "message": f"云端 MCP 连通失败: {exc}"})
+            issues.append({"severity": "error", "code": "CLOUD_UNREACHABLE", "message": f"MCP connection failed: {exc}"})
 
     # 3. CLI probe + MCP readiness checks
     active_clis, probe_report = xy_relay.probe_available_agents(None)
@@ -204,7 +204,7 @@ def run_doctor(
                 issues.append({
                     "severity": "warn",
                     "code": "CIRCUIT_BREAKER_OPEN",
-                    "message": f"Agent @{ag} 处于熔断冷却中: {reason}",
+                    "message": f"Agent @{ag} is cooling down: {reason}",
                 })
         except Exception:
             pass
@@ -213,14 +213,14 @@ def run_doctor(
         issues.append({
             "severity": "info",
             "code": "CODEBUDDY_MCP_MISSING",
-            "message": "未在 ~/.workbuddy-ai/mcp.json 或 ~/.codebuddy/mcp.json 检测到 XINGYU MCP（Relay 派单仍可用，独立 CLI 工具需补配置）。",
+            "message": "XINGYU MCP is missing from WorkBuddy and CodeBuddy settings. Relay dispatch is still available.",
         })
 
     if "gemini" in probe_report and "client_eol" in str(probe_report.get("gemini") or ""):
         issues.append({
             "severity": "info",
             "code": "GEMINI_CLIENT_EOL",
-            "message": "Gemini CLI 个人版 OAuth 已弃用；如需启用请设置 GEMINI_API_KEY 或改用 agy。",
+            "message": "Configure GEMINI_API_KEY or use agy if Gemini OAuth is unavailable.",
         })
 
     if "codex" in active_clis and (not codex_st["has_xingyu"] or not codex_st["auto_approve"]):
@@ -232,7 +232,7 @@ def run_doctor(
             issues.append({
                 "severity": "warn",
                 "code": "CODEX_MCP_INCOMPLETE",
-                "message": "Codex 未配置 [mcp_servers.xingyu] 或缺少 default_tools_approval_mode=\"approve\"（非交互 exec 将被审批拦截），可运行 `xingyu.py doctor --fix` 自动修复。",
+                "message": "Configure mcp_servers.xingyu and verify the approval policy for noninteractive Codex runs.",
             })
 
     if "grok" in active_clis and not grok_st["has_xingyu"]:
@@ -244,7 +244,7 @@ def run_doctor(
             issues.append({
                 "severity": "warn",
                 "code": "GROK_MCP_MISSING",
-                "message": "Grok 未接入 XINGYU MCP，可运行 `xingyu.py doctor --fix` 自动配置。",
+                "message": "Grok is missing XINGYU MCP. Run xingyu doctor --fix.",
             })
 
     # 4. Two-tier project knowledge bindings check
@@ -255,7 +255,7 @@ def run_doctor(
         issues.append({
             "severity": "info",
             "code": "UNBOUND_PROJECT_SPACES",
-            "message": f"以下项目尚未绑定两层知识空间: {unbound_projects}，可运行 `xingyu.py init` 补齐。",
+            "message": f"Projects without linked knowledge spaces: {unbound_projects}. Run xingyu init.",
         })
 
     # 5. Optional VPS SSH port-22 check (only when user explicitly configures vps_host)
@@ -274,14 +274,14 @@ def run_doctor(
                 issues.append({
                     "severity": "warn",
                     "code": "SSH_BANNER_TIMEOUT",
-                    "message": f"TCP {vps_host}:{vps_port} 可达但未返回 SSH banner（常见于 TUN/代理接管 22 端口），建议给该 IP 加直连规则。",
+                    "message": f"TCP {vps_host}:{vps_port} connected without an SSH banner. Check proxy routing.",
                 })
         except Exception as exc:
             ssh_check = {"ok": False, "host": vps_host, "port": vps_port, "error": str(exc)}
             issues.append({
                 "severity": "warn",
                 "code": "SSH_BANNER_TIMEOUT",
-                "message": f"无法完成 {vps_host}:{vps_port} SSH 握手: {exc}（若使用 TUN/代理，请给该 IP 加 DIRECT 规则）。",
+                "message": f"SSH handshake failed for {vps_host}:{vps_port}: {exc}. Check proxy routing.",
             })
 
     ok = not any(i["severity"] == "error" for i in issues)

@@ -40,7 +40,7 @@ func TestBuildApprovalPushPayloadValid(t *testing.T) {
 		t.Fatalf("payload json: %v", err)
 	}
 	for k, want := range map[string]string{
-		"type": "approval_gate", "title": "XINGYU 审批请求", "body": "Deploy to production?",
+		"type": "approval_gate", "title": "XINGYU approval request", "body": "Deploy to production?",
 		"conversation_id": "conv-1", "room": "room-1", "gate_id": "gate-1", "task_id": "msg-1",
 	} {
 		if data[k] != want {
@@ -83,7 +83,7 @@ func TestBuildApprovalPushPayloadFailsClosed(t *testing.T) {
 
 func TestBuildApprovalPushPayloadNoNilBodyAndTruncates(t *testing.T) {
 	uid := uuid.New()
-	long := strings.Repeat("审", 400)
+	long := strings.Repeat("\u5ba1", 400)
 	_, raw, ok := BuildApprovalPushPayload("conversation.task", map[string]any{
 		"action": "gate_create", "conversation_id": "c", "gate_id": "g", "question": long,
 	}, map[uuid.UUID]struct{}{uid: {}})
@@ -117,7 +117,7 @@ func TestBuildApprovalPushPayloadNoNilBodyAndTruncates(t *testing.T) {
 	if err := json.Unmarshal(raw2, &data); err != nil {
 		t.Fatal(err)
 	}
-	if data["body"] != "有新的审批请求待处理" || strings.Contains(string(raw2), "<nil>") {
+	if data["body"] != "An approval request needs your attention" || strings.Contains(string(raw2), "<nil>") {
 		t.Fatalf("fallback body = %v, raw=%s", data["body"], raw2)
 	}
 }

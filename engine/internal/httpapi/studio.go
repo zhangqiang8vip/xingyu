@@ -12,7 +12,7 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// 公开博客只能读取已审核的留言。管理入口另外验证会话、站点和文档权限。
+// Public requests see approved comments only. Management requires authorization.
 func (r *Router) registerStudioDocuments() {
 	register := func(pattern, scope string, handler func(*http.Request, *domain.PrincipalContext, uuid.UUID) (any, error)) {
 		r.mux.HandleFunc(pattern, r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -86,7 +86,7 @@ func (r *Router) revokePreview(req *http.Request, pc *domain.PrincipalContext, i
 	return map[string]any{"status":"revoked"},err
 }
 
-// 已复核的文档不再出现在逾期清单，读取单篇文档的当前记录和批注（按 created_at DESC, id DESC keyset 分页）。
+// Include current verification records and annotations for reviewed documents.
 func (r *Router) reviewDetails(req *http.Request, pc *domain.PrincipalContext, id uuid.UUID) (any,error) {
 	limit, cursor, qErr := parseTimeIDListQuery(req.URL.Query(), reviewAnnotationListDefaultLimit, reviewAnnotationListMaxLimit)
 	if qErr != nil { return nil, qErr }

@@ -8,8 +8,8 @@ import (
 )
 
 func TestChineseMixedCodeTokenizerAndChunker(t *testing.T) {
-	toks := TokenizeForSearch("PostgreSQL权限隔离与 ThreeWayMerge 以及 authorization_epoch")
-	for _, want := range []string{"postgresql", "权限", "隔离", "threewaymerge", "three", "way", "merge", "authorization", "epoch"} {
+	toks := TokenizeForSearch("PostgreSQL\u6743\u9650\u9694\u79bb\u4e0e ThreeWayMerge \u4ee5\u53ca authorization_epoch")
+	for _, want := range []string{"postgresql", "\u6743\u9650", "\u9694\u79bb", "threewaymerge", "three", "way", "merge", "authorization", "epoch"} {
 		if !strings.Contains(toks, want) {
 			t.Fatalf("expected token %q in %q", want, toks)
 		}
@@ -19,14 +19,14 @@ func TestChineseMixedCodeTokenizerAndChunker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load catalog: %v", err)
 	}
-	md := "# 总览\n\n介绍星屿架构。\n\n## 权限设计\n\n```go\nfunc Authorize() {}\n```\n\n```xingyu-block\n{\"protocol\":\"xcdp/v1\",\"id\":\"b1\",\"kind\":\"callout\",\"payload\":{\"title\":\"核心原则\",\"body\":\"零越权泄露\",\"tone\":\"info\"}}\n```\n"
-	chunks := ChunkDocument(cat, "架构文档", "技术/核心", md)
+	md := "# \u603b\u89c8\n\n\u4ecb\u7ecd\u661f\u5c7f\u67b6\u6784。\n\n## \u6743\u9650\u8bbe\u8ba1\n\n```go\nfunc Authorize() {}\n```\n\n```xingyu-block\n{\"protocol\":\"xcdp/v1\",\"id\":\"b1\",\"kind\":\"callout\",\"payload\":{\"title\":\"\u6838\u5fc3\u539f\u5219\",\"body\":\"\u96f6\u8d8a\u6743\u6cc4\u9732\",\"tone\":\"info\"}}\n```\n"
+	chunks := ChunkDocument(cat, "\u67b6\u6784\u6587\u6863", "\u6280\u672f/\u6838\u5fc3", md)
 	if len(chunks) < 2 {
 		t.Fatalf("expected multiple structured chunks, got %d", len(chunks))
 	}
 	foundBlock := false
 	for _, ch := range chunks {
-		if ch.BlockID == "b1" && strings.Contains(ch.ContextualText, "零越权泄露") {
+		if ch.BlockID == "b1" && strings.Contains(ch.ContextualText, "\u96f6\u8d8a\u6743\u6cc4\u9732") {
 			foundBlock = true
 		}
 	}
@@ -48,11 +48,11 @@ func TestChunkerBoundsOversizedUnbrokenSections(t *testing.T) {
 	}
 	// No blank lines anywhere after the heading: the old chunker would emit one giant chunk.
 	var b strings.Builder
-	b.WriteString("# 大表\n\n")
+	b.WriteString("# \u5927\u8868\n\n")
 	for i := 0; i < 200; i++ {
-		b.WriteString("这是一行没有空行的超长表格内容，用来验证分块上限不会被无限撑大。\n")
+		b.WriteString("\u8fd9\u662f\u4e00\u884c\u6ca1\u6709\u7a7a\u884c\u7684\u8d85\u957f\u8868\u683c\u5185\u5bb9，\u7528\u6765\u9a8c\u8bc1\u5206\u5757\u4e0a\u9650\u4e0d\u4f1a\u88ab\u65e0\u9650\u6491\u5927。\n")
 	}
-	chunks := ChunkDocument(cat, "大表", "技术/核心", b.String())
+	chunks := ChunkDocument(cat, "\u5927\u8868", "\u6280\u672f/\u6838\u5fc3", b.String())
 	if len(chunks) < 3 {
 		t.Fatalf("expected oversized section to be split into multiple chunks, got %d", len(chunks))
 	}

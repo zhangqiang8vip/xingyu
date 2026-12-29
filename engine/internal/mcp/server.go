@@ -56,7 +56,7 @@ var mcpWarRoomToolSet = map[string]bool{
 }
 
 // toolAllowedByToolset decides which tools are visible in tools/list.
-// Empty filter defaults to the 11-tool core set. Filter accepts comma-separated
+// Empty filter defaults to the 12-tool core set. Filter accepts comma-separated
 // toolsets (core,knowledge,...), "all"/"*", or the legacy "war-room" preset.
 // Profiles/PAT scopes remain the actual authorization boundary.
 func toolAllowedByToolset(t ToolDef, filter string) bool {
@@ -143,7 +143,7 @@ type ToolDef struct {
 	Meta map[string]any `json:"_meta,omitempty"`
 }
 
-// EventBroadcaster 向租户实时事件流广播协作房间状态变更，避免 mcp 与 events 包耦合。
+// EventBroadcaster publishes room changes to the tenant stream.
 type EventBroadcaster interface {
 	Broadcast(tenantID uuid.UUID, eventType string, payload any)
 	// BroadcastScoped delivers only to the listed principals (plus unscoped internal
@@ -151,7 +151,7 @@ type EventBroadcaster interface {
 	BroadcastScoped(tenantID uuid.UUID, eventType string, payload any, recipients map[uuid.UUID]struct{})
 }
 
-// Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 11 core tools and XCDP resources.
+// Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 12 core tools (47 auth + 3 public total) and XCDP resources.
 type Server struct {
 	authSvc       *auth.Service
 	spaceSvc      *space.Service
@@ -409,7 +409,7 @@ func xingyuServerIcons() []map[string]any {
 	}}
 }
 
-const blockGuide = " Markdown supports xingyu-block (quiz_result, metric_grid, status_list, timeline, comparison, flashcards, chart, steps, sources) and xingyu-document. 显式传入 space_id；任务状态和事件日期须有依据。"
+const blockGuide = " Markdown supports xingyu-block (quiz_result, metric_grid, status_list, timeline, comparison, flashcards, chart, steps, sources) and xingyu-document. Specify space_id. Verify task status and event dates."
 
 func (s *Server) instructions() string {
 	if s.catalog == nil {
@@ -422,8 +422,8 @@ func (s *Server) instructions() string {
 	return serverInstructions + blockGuide + " Read xingyu://document-components/v1 for render-only component schemas: " + strings.Join(names, ", ") + "."
 }
 
-const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (10 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
-	"READ ORDER (important): 先检索，未命中再读大纲/全文。XINGYU 是全空间通用知识库，适用于所有空间和领域（研发、运维、安全、医疗卫健、政务、项目、学习、生活等），中英文和自然语言关键词均可。ONLY for questions about content stored in XINGYU; do NOT call knowledge_search for local files, code edits, shell commands, live web, or chit-chat. For a question about stored knowledge, call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
+const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (12 tools; 47 auth + 3 public total); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,templates,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
+	"READ ORDER (important): Search across domains and languages. ONLY for questions about content stored in XINGYU; do NOT call knowledge_search for local files, code edits, shell commands, live web, or chit-chat. For a question about stored knowledge, call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
 	"Only if knowledge_search misses or the question is broad: document_list -> document_get(mode='section'|'hit'); use document_get(mode='outline') only as a last resort for open-ended browsing, never pull outlines of several large docs before searching. " +
 	"Other tools: space_list finds space_id/descriptions; document_patch edits; document_create(source_url=...) ingests web pages. War Room: room_read first; room_post kickoff and each agent result; never batch silently. Agent bootstrap: call agent_bootstrap_get (or resource xingyu://bootstrap/current?room=&agent=) to fetch the effective MCP/rules/skills bundle across personal > project > org > XINGYU global; cloud skills are readable as xingyu://skill/<key>/SKILL.md?room=&agent=. Skill: resource xingyu://skill/xingyu-knowledge/SKILL.md (thin routing rules; auto-installable by clients that support MCP skill resources). Playbook: resource xingyu://guide/product-manual."
 
@@ -447,7 +447,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 					"name":        "xingyu-engine",
 					"title":       "XINGYU Knowledge",
 					"version":     "2.1.0",
-					"description": "XINGYU 知识库与协作 MCP 服务",
+					"description": "XINGYU knowledge and collaboration service",
 					"websiteUrl":  "https://zhangwansen.click",
 					"icons":       xingyuServerIcons(),
 				},
@@ -492,7 +492,6 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 					{"uri": "xingyu://skill/xingyu-knowledge/manifest.json", "name": "XINGYU Knowledge Skill Manifest", "description": "Machine-readable skill manifest for client auto-install.", "mimeType": "application/json", "icons": xingyuServerIcons()},
 					{"uri": "xingyu://bootstrap/current", "name": "Effective Agent Bootstrap Config (personal > project > org > XINGYU global)", "description": "Merged MCP, rules and skills bundle from the four cloud bootstrap layers; supports ?room=&agent=&project_space_id=.", "mimeType": "application/json"},
 					{"uri": "xingyu://guide/product-manual", "name": "XINGYU Product Manual & Workflow Playbook (Read Once)", "mimeType": "text/markdown"},
-					s.warRoomWatchAppResourceEntry(),
 					{"uri": "xingyu://tools/catalog", "name": "Available MCP Tools Catalog (Lightweight; Read Before Loading Optional Toolsets)", "mimeType": "application/json"},
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
 					{"uri": "xingyu://memories/confirmed", "name": "Scoped Long-Term Memories", "mimeType": "application/json"},
@@ -514,9 +513,6 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			URI string `json:"uri"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		if p.URI == warRoomWatchAppURI {
-			return s.readWarRoomWatchAppResource(req.ID)
-		}
 		if resp, ok := s.readDynamicResource(ctx, pc, req.ID, p.URI); ok {
 			return resp
 		}
@@ -1021,7 +1017,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		}
 		createIn.E2EEEnabled = true
 		createIn.E2EEKID = env.KID
-		createIn.E2EEAlg = guomi.SuiteID
+		createIn.E2EEAlg = env.Suite
 		createIn.Title = env.MaskTitle
 		createIn.Summary = ""
 		createIn.Tags = nil
@@ -1122,7 +1118,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if baseVer <= 0 {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "base_version required for whole-document overwrite", nil)
 		} else if baseVer != existing.HeadVersion {
-			return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "文档已由其他编辑者更新，请重新读取", nil)
+			return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "Another editor updated this document. Reload before saving.", nil)
 		}
 		wantEncrypt := existing.E2EEEnabled
 		if in.Encrypt != nil {
@@ -1140,7 +1136,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 					ContentMarkdown:     in.ContentMarkdown,
 					E2EEEnabled:         &eTrue,
 					E2EEKID:             envParsed.KID,
-					E2EEAlg:             guomi.SuiteID,
+					E2EEAlg:             envParsed.Suite,
 					ChangeSummary:       in.ChangeSummary,
 				})
 			}
@@ -1171,7 +1167,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 				ContentMarkdown:     sealedJSON,
 				E2EEEnabled:         &eTrue,
 				E2EEKID:             env.KID,
-				E2EEAlg:             guomi.SuiteID,
+				E2EEAlg:             env.Suite,
 				ChangeSummary:       in.ChangeSummary,
 			})
 			if err != nil {

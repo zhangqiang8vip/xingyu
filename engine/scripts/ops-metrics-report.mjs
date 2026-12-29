@@ -162,35 +162,35 @@ const report = {
 };
 
 const lines = [];
-lines.push("# 运行时耗时聚合报告");
+lines.push("# Runtime latency report");
 lines.push("");
-lines.push(`生成时间：${report.generated_at}；采样窗口 ${report.window_seconds}s（${samples} 次 × ${intervalMs}ms）。`);
+lines.push(`Generated: ${report.generated_at}; sampling window: ${report.window_seconds}s (${samples} samples × ${intervalMs}ms).`);
 lines.push("");
-lines.push(`探针：${probeStats.attempted ? `${probeStats.attempted} 次（成功 ${probeStats.ok} / 失败 ${probeStats.failed}），轮询 ${probePaths.join("、")}` : "无"}。`);
+lines.push(`Probes: ${probeStats.attempted ? `${probeStats.attempted} attempts (passed ${probeStats.ok} / failed ${probeStats.failed}); paths: ${probePaths.join(", ")}` : "None"}.`);
 lines.push("");
-lines.push("| 指标 | 值 |");
+lines.push("| Metric | Value |");
 lines.push("| --- | --- |");
-lines.push(`| 窗口 HTTP 请求数 | ${httpDelta.count}（RPS ${httpDelta.rps}） |`);
+lines.push(`| HTTP requests in window | ${httpDelta.count} (RPS ${httpDelta.rps}) |`);
 lines.push(`| 2xx / 4xx / 5xx | ${httpDelta.c2xx} / ${httpDelta.c4xx} / ${httpDelta.c5xx} |`);
-lines.push(`| 错误率 | ${(httpDelta.error_rate * 100).toFixed(2)}% |`);
-lines.push(`| 进程运行时长 | ${report.process.uptime_seconds}s |`);
+lines.push(`| Error rate | ${(httpDelta.error_rate * 100).toFixed(2)}% |`);
+lines.push(`| Process uptime | ${report.process.uptime_seconds}s |`);
 lines.push(`| Goroutines | ${report.process.goroutines} |`);
-lines.push(`| MCP 请求（累计） | ${report.process.mcp_requests_total} |`);
-lines.push(`| RAG 检索（累计） | ${report.process.rag_searches_total} |`);
-lines.push(`| 活跃 SSE / WS | ${report.process.active_sse_streams} / ${report.process.active_ws_sessions} |`);
-lines.push(`| DB 连接池 | ${report.process.db_pool ? `acquired ${report.process.db_pool.acquired_conns} · idle ${report.process.db_pool.idle_conns} · total ${report.process.db_pool.total_conns} · max ${report.process.db_pool.max_conns}` : "n/a"} |`);
+lines.push(`| MCP requests (total) | ${report.process.mcp_requests_total} |`);
+lines.push(`| RAG searches (total) | ${report.process.rag_searches_total} |`);
+lines.push(`| Active SSE / WS | ${report.process.active_sse_streams} / ${report.process.active_ws_sessions} |`);
+lines.push(`| DB pool | ${report.process.db_pool ? `acquired ${report.process.db_pool.acquired_conns} · idle ${report.process.db_pool.idle_conns} · total ${report.process.db_pool.total_conns} · max ${report.process.db_pool.max_conns}` : "n/a"} |`);
 lines.push("");
-lines.push("| 路由 | 请求 | RPS | 2xx | 4xx | 5xx | 错误率 | 平均 | P50* | P95* |");
+lines.push("| Route | Requests | RPS | 2xx | 4xx | 5xx | Error rate | Mean | P50* | P95* |");
 lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 if (!rows.length) {
-  lines.push("| （窗口内无路由请求） | | | | | | | | | |");
+  lines.push("|  (No requests in this window) | | | | | | | | | |");
 } else {
   for (const r of rows.slice(0, top)) {
     lines.push(`| \`${r.method} ${r.route}\` | ${r.count} | ${r.rps} | ${r.c2xx} | ${r.c4xx} | ${r.c5xx} | ${(r.error_rate * 100).toFixed(2)}% | ${r.avg_ms}ms | ${r.p50_ms}ms | ${r.p95_ms}ms |`);
   }
 }
 lines.push("");
-lines.push("\\* P50/P95 为延迟直方图桶（10/50/250/1000ms）线性插值估计，>1000ms 桶按 max(1000, 均值) 记；非原始样本分位数。计数为本窗口起止快照差值。");
+lines.push("\\* P50/P95 are interpolated estimates from 10/50/250/1000 ms buckets. The overflow bucket uses max(1000, mean). Counts are differences between snapshots.");
 lines.push("");
 
 const md = lines.join("\n");

@@ -38,10 +38,10 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:        "conversation_manage",
-		Title:       "管理会话（查看详情/建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回/置顶消息、群邀请与入群审批、审计事件、会话沉淀、标记未读）",
+		Title:       "Manage conversations, membership, invitations, moderation, preferences and digests",
 		Profile:     "writer",
 		Toolset:     "rooms",
-		Description: "Use to manage Agent Desk conversations/groups: create/add_members/remove_member/rename/update_member/update_settings/leave/transfer_owner/dissolve/set_preferences/edit_message/retract_message/create_invite/list_invites/revoke_invite/list_join_requests/approve_join_request/reject_join_request/pin_message/unpin_message/list_events/get/digest/mark_unread. 支持 conversation_id 或 room；@handle / human:<uuid> 成员规则、from_agent 角色、权限门禁、limit/cursor 与错误码详见 xingyu://guide/product-manual。Returns conversation_id, room and active members.",
+		Description: "Use to manage conversations: create/add_members/remove_member/rename/update_member/update_settings/leave/transfer_owner/dissolve/set_preferences/edit_message/retract_message/create_invite/list_invites/revoke_invite/list_join_requests/approve_join_request/reject_join_request/pin_message/unpin_message/list_events/get/digest/mark_unread. Provide conversation_id or room. See xingyu://guide/product-manual for roles and limits. Returns conversation_id, room and active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -153,7 +153,7 @@ func conversationDMKey(a, b conversationMemberSpec) string {
 }
 
 // defaultConversationTitle names a new conversation from its non-creator members, mirroring
-// the REST default ("单聊 · <peer>" / "群聊 · a, b" / "群聊").
+// the default REST conversation label.
 func defaultConversationTitle(kind string, members []conversationMemberSpec) string {
 	names := make([]string, 0, len(members))
 	for i, m := range members {
@@ -164,11 +164,11 @@ func defaultConversationTitle(kind string, members []conversationMemberSpec) str
 	}
 	switch {
 	case kind == "dm" && len(names) > 0:
-		return "单聊 · " + names[0]
+		return "Direct message · " + names[0]
 	case len(names) > 0:
-		return "群聊 · " + strings.Join(names, ", ")
+		return "Group chat · " + strings.Join(names, ", ")
 	default:
-		return "群聊"
+		return "Group chat"
 	}
 }
 

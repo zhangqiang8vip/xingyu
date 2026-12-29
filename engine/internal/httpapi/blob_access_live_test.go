@@ -76,7 +76,7 @@ func TestBlobAccessHardeningLive(t *testing.T) {
 		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, tenant_id, workspace_type, slug, name, owner_principal_id) VALUES ($1,$2,'personal','ws-blob','Blob WS',$3)`, wsID, tenantID, userA); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO spaces (id, tenant_id, workspace_id, slug, name, description) VALUES ($1,$2,$3,'blob-space','附件空间','blob acl')`, spaceID, tenantID, wsID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO spaces (id, tenant_id, workspace_id, slug, name, description) VALUES ($1,$2,$3,'blob-space','Attachment space','blob acl')`, spaceID, tenantID, wsID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO space_closure (tenant_id, ancestor_id, descendant_id, depth) VALUES ($1,$2,$2,0)`, tenantID, spaceID); err != nil {

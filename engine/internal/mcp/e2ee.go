@@ -19,41 +19,36 @@ type e2eeCtxKey struct{}
 const EnvE2EEPrivateKey = "XINGYU_E2EE_PRIVATE_KEY"
 const HeaderE2EEPrivateKey = "X-Xingyu-E2EE-Key"
 
-// WithE2EEPrivateKey attaches a request-scoped or stdio-scoped SM2 private key into context.
+// WithE2EEPrivateKey attaches a request-scoped or stdio-scoped SM2 or RSA private key into context.
 func WithE2EEPrivateKey(ctx context.Context, rawPriv string) context.Context {
-	clean := normalizePrivHex(rawPriv)
+	clean := normalizePrivKey(rawPriv)
 	if clean == "" {
 		return ctx
 	}
 	return context.WithValue(ctx, e2eeCtxKey{}, clean)
 }
 
-func normalizePrivHex(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+func normalizePrivKey(raw string) string {
+	info, err := guomi.ResolvePrivateKeyInfo(raw)
+	if err != nil {
 		return ""
 	}
-	// Support pasting either 64-hex private key OR env var prefix cleanly
-	clean := strings.TrimPrefix(strings.ToLower(trimmed), "0x")
-	if _, err := guomi.SM2PublicFromPrivate(clean); err != nil {
-		return ""
-	}
-	return clean
+	return info.PrivateKey
 }
 
-// ResolveMCPPrivateKey resolves an authorized SM2 private key strictly in memory from:
+// ResolveMCPPrivateKey resolves an authorized SM2 or RSA private key strictly in memory from:
 // 1. Explicit tool call argument `private_key`
-// 2. Request header `X-Xingyu-E2EE-Key` or CLI `-e2ee-key` flag
-// 3. Process / Windows environment variable `XINGYU_E2EE_PRIVATE_KEY`
-// 4. Ephemeral RAM lease activated from Studio (`POST /api/v1/e2ee/mcp-unlock`)
-func (s *Server) ResolveMCPPrivateKey(ctx context.Context, pc *domain.PrincipalContext, explicitParam string) (privHex, source string) {
-	if p := normalizePrivHex(explicitParam); p != "" {
+// 2. Request header `X-Xingyu-E2EE-Key` or CLI `-e2ee-key` flag (supports `base64:` PEM for RSA)
+// 3. Process environment variable `XINGYU_E2EE_PRIVATE_KEY`
+// 4. Ephemeral RAM lease activated via `POST /api/v1/e2ee/mcp-unlock`
+func (s *Server) ResolveMCPPrivateKey(ctx context.Context, pc *domain.PrincipalContext, explicitParam string) (privKey, source string) {
+	if p := normalizePrivKey(explicitParam); p != "" {
 		return p, "param"
 	}
 	if ctxVal, ok := ctx.Value(e2eeCtxKey{}).(string); ok && ctxVal != "" {
 		return ctxVal, "header_or_flag"
 	}
-	if envKey := normalizePrivHex(os.Getenv(EnvE2EEPrivateKey)); envKey != "" {
+	if envKey := normalizePrivKey(os.Getenv(EnvE2EEPrivateKey)); envKey != "" {
 		return envKey, "env"
 	}
 	if s.ragSvc != nil {
@@ -64,25 +59,27 @@ func (s *Server) ResolveMCPPrivateKey(ctx context.Context, pc *domain.PrincipalC
 	return "", ""
 }
 
-// ResolveMCPKeyForEncrypt finds target `(kid, pubHex, privHexForSearchIndex)` for creating/updating encrypted docs.
-// Even if no private key is supplied (zero-knowledge), caller's registered active SM2 public key in `user_e2ee_keys` works!
-func (s *Server) ResolveMCPKeyForEncrypt(ctx context.Context, pc *domain.PrincipalContext, explicitPub, explicitPriv string) (kid, pubHex, resolvedPriv string, err error) {
+// ResolveMCPKeyForEncrypt finds target `(kid, pubKey, privKeyForSearchIndex)` for creating/updating encrypted docs.
+// Supports both SM2 hex and RSA PEM keys; falls back to the caller's active registered key in `user_e2ee_keys`.
+func (s *Server) ResolveMCPKeyForEncrypt(ctx context.Context, pc *domain.PrincipalContext, explicitPub, explicitPriv string) (kid, pubKey, resolvedPriv string, err error) {
 	resolvedPriv, _ = s.ResolveMCPPrivateKey(ctx, pc, explicitPriv)
 
 	if p := strings.TrimSpace(explicitPub); p != "" {
-		_, normPub, pErr := guomi.ParseSM2Public(p)
+		info, pErr := guomi.ResolvePublicKeyInfo(p)
 		if pErr != nil {
-			return "", "", "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SM2 public_key: "+pErr.Error(), nil)
+			return "", "", "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid E2EE public_key: "+pErr.Error(), nil)
 		}
-		fp, _ := guomi.SM2Fingerprint(normPub)
-		return "sm2-" + fp[:8], normPub, resolvedPriv, nil
+		if resolvedPriv != "" {
+			if privInfo, err := guomi.ResolvePrivateKeyInfo(resolvedPriv); err != nil || privInfo.Suite != info.Suite {
+				resolvedPriv = ""
+			}
+		}
+		return info.KIDPrefix + info.Fingerprint[:8], info.PublicKey, resolvedPriv, nil
 	}
 
 	if resolvedPriv != "" {
-		pub, pErr := guomi.SM2PublicFromPrivate(resolvedPriv)
-		if pErr == nil {
-			fp, _ := guomi.SM2Fingerprint(pub)
-			return "sm2-" + fp[:8], pub, resolvedPriv, nil
+		if info, pErr := guomi.ResolvePrivateKeyInfo(resolvedPriv); pErr == nil {
+			return info.KIDPrefix + info.Fingerprint[:8], info.PublicKey, info.PrivateKey, nil
 		}
 	}
 
@@ -96,7 +93,7 @@ func (s *Server) ResolveMCPKeyForEncrypt(ctx context.Context, pc *domain.Princip
 			}
 		}
 	}
-	return "", "", "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "encrypt=true 需要 SM2 公钥或私钥（请在参数中传 public_key/private_key、配置本地环境变量 XINGYU_E2EE_PRIVATE_KEY，或在工作台「设置 → 安全密钥」生成密钥对）", nil)
+	return "", "", "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "encrypt=true requires an SM2 or RSA public/private key. Supply public_key/private_key or configure XINGYU_E2EE_PRIVATE_KEY locally.", nil)
 }
 
 var mcpVaultStripPattern = regexp.MustCompile("(?s)```xingyu-vault\\s*\\n(.*?)```")
@@ -106,7 +103,7 @@ func splitMarkdownForBlindIndex(title, summary, md string) []string {
 	clean := mcpVaultStripPattern.ReplaceAllStringFunc(md, func(full string) string {
 		m := mcpVaultStripPattern.FindStringSubmatch(full)
 		if len(m) < 2 {
-			return "加密凭据"
+			return "Encrypted credential"
 		}
 		var hdr struct {
 			Title string `json:"title"`
@@ -115,12 +112,12 @@ func splitMarkdownForBlindIndex(title, summary, md string) []string {
 		if json.Unmarshal([]byte(m[1]), &hdr) == nil {
 			return strings.TrimSpace(hdr.Title + " " + hdr.Hint)
 		}
-		return "加密凭据"
+		return "Encrypted credential"
 	})
 	clean = mcpVaultInlinePattern.ReplaceAllStringFunc(clean, func(full string) string {
 		rawJSON, ok := guomi.ParseInlineVaultToken(full)
 		if !ok {
-			return "加密凭据"
+			return "Encrypted credential"
 		}
 		var hdr struct {
 			Title string `json:"title"`
@@ -128,7 +125,7 @@ func splitMarkdownForBlindIndex(title, summary, md string) []string {
 		if json.Unmarshal([]byte(rawJSON), &hdr) == nil && strings.TrimSpace(hdr.Title) != "" {
 			return strings.TrimSpace(hdr.Title)
 		}
-		return "加密凭据"
+		return "Encrypted credential"
 	})
 	rawLines := strings.Split(clean, "\n")
 	slices := make([]string, 0, 8)
@@ -157,12 +154,13 @@ func splitMarkdownForBlindIndex(title, summary, md string) []string {
 	return slices
 }
 
-// IndexEncryptedDocForMCP refreshes blinded RAG chunks (HMAC-SM3 tokens + orthogonal vectors) when an E2EE write also has a private key in RAM.
-func (s *Server) IndexEncryptedDocForMCP(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, payload guomi.DocPayload, kid, pubHex, privHex string) int {
-	if s.ragSvc == nil || privHex == "" || pubHex == "" {
+// IndexEncryptedDocForMCP refreshes blinded RAG chunks (HMAC-SM3 or HMAC-SHA256 tokens + orthogonal vectors)
+// when an E2EE write also has a matching private key in RAM.
+func (s *Server) IndexEncryptedDocForMCP(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, payload guomi.DocPayload, kid, pubKey, privKey string) int {
+	if s.ragSvc == nil || privKey == "" || pubKey == "" {
 		return 0
 	}
-	seedHex, err := guomi.DeriveSearchSeedHex(privHex)
+	suite, seedHex, err := guomi.DeriveSearchSeedForKey(privKey)
 	if err != nil {
 		return 0
 	}
@@ -174,7 +172,7 @@ func (s *Server) IndexEncryptedDocForMCP(ctx context.Context, pc *domain.Princip
 		if txt == "" {
 			continue
 		}
-		tokens, err := guomi.BuildBlindSearchTokens(seedHex, txt, 256)
+		tokens, err := guomi.BuildBlindSearchTokensForSuite(suite, seedHex, txt, 256)
 		if err != nil {
 			continue
 		}
@@ -186,13 +184,13 @@ func (s *Server) IndexEncryptedDocForMCP(ctx context.Context, pc *domain.Princip
 			Title:   payload.Title,
 			ASTPath: payload.Title,
 			Snippet: snippet,
-		}, kid, pubHex)
+		}, kid, pubKey)
 		if err != nil {
 			continue
 		}
 		var blindVec []float32
 		if idx < len(rawVecs) && len(rawVecs[idx]) > 0 {
-			if bv, vErr := guomi.TransformOrthogonalVector(seedHex, rawVecs[idx]); vErr == nil {
+			if bv, vErr := guomi.TransformOrthogonalVectorForSuite(suite, seedHex, rawVecs[idx]); vErr == nil {
 				blindVec = bv
 			}
 		}

@@ -31,7 +31,7 @@ func TestConversationGatesValidationBeforeDB(t *testing.T) {
 	}
 
 	// Invalid gate UUID on POST /resolve
-	reqBadID := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+uuid.NewString()+"/gates/not-a-uuid/resolve", bytes.NewBufferString(`{"resolution":"允许一次"}`))
+	reqBadID := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+uuid.NewString()+"/gates/not-a-uuid/resolve", bytes.NewBufferString(`{"resolution":"\u5141\u8bb8\u4e00\u6b21"}`))
 	reqBadID.SetPathValue("id", uuid.NewString())
 	reqBadID.SetPathValue("gateID", "not-a-uuid")
 	recBadID := httptest.NewRecorder()
@@ -75,7 +75,7 @@ func TestResolveConversationGateRequiresWriterProfile(t *testing.T) {
 	}
 	// Even a reader-profile token holding knowledge:write/admin scopes must not resolve a gate
 	// (consistent with REST task actions and MCP conversation_task gate_resolve).
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+uuid.NewString()+"/gates/not-a-uuid/resolve", bytes.NewBufferString(`{"resolution":"允许一次"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+uuid.NewString()+"/gates/not-a-uuid/resolve", bytes.NewBufferString(`{"resolution":"\u5141\u8bb8\u4e00\u6b21"}`))
 	req.SetPathValue("id", uuid.NewString())
 	req.SetPathValue("gateID", "not-a-uuid")
 	rec := httptest.NewRecorder()

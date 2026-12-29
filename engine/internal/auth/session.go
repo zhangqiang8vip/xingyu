@@ -211,12 +211,12 @@ func (s *Service) LogoutSession(ctx context.Context, sessionToken string) error 
 	return err
 }
 
-// ResetPassword 原子消费一次性重置码并注销账户旧会话。
+// ResetPassword consumes a single-use code and revokes existing sessions atomically.
 func (s *Service) ResetPassword(ctx context.Context, token, password string) error {
 	token = strings.TrimSpace(token)
 	// Admin-issued reset tokens must be long random strings; reject trivially guessable 6-digit codes.
 	if len(token) < 16 || len(token) > 512 {
-		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "重置码无效或已过期", nil)
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "Invalid or expired reset code", nil)
 	}
 	if len(password) > authPasswordMaxBytes {
 		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "password must be at most 1024 bytes", nil)
@@ -229,7 +229,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password string) err
 	var pid uuid.UUID
 	err = tx.QueryRow(ctx, "UPDATE password_reset_tokens SET used_at=NOW() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>NOW() RETURNING principal_id", security.SHA256Hex(token)).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "重置码无效或已过期", nil)
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "Invalid or expired reset code", nil)
 	}
 	if err != nil {
 		return err
@@ -243,7 +243,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password string) err
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return domain.NewError(http.StatusConflict, domain.ErrConflict, "密码记录不可用", nil)
+		return domain.NewError(http.StatusConflict, domain.ErrConflict, "Password record unavailable", nil)
 	}
 	// A recovered account must not leave a copied personal token, refresh
 	// grant, pending authorization code or another outstanding reset usable.

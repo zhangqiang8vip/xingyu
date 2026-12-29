@@ -56,10 +56,10 @@ func normalizeRoom(room string) string {
 	return r
 }
 
-// resolveRoomRecipients 归一化作战室收件人：
-// 合并 to_agent 与 to_agents，按逗号/空白拆分，去掉前导 @ 与空白并转小写去重；
-// broadcast=true 时清空收件人（空收件人数组即广播）。
-// 返回展示/兼容用的 to_agent（逗号连接；空字符串表示广播）与规范收件人数组。
+// resolveRoomRecipients normalizes the target list.
+// Combine legacy and plural fields, split on commas or spaces and deduplicate.
+// Broadcasts clear all explicit recipients.
+// Return the legacy comma-separated value and the normalized collection.
 func resolveRoomRecipients(toAgent string, toAgents []string, broadcast bool) (string, []string) {
 	list := make([]string, 0, len(toAgents)+1)
 	seen := map[string]bool{}
@@ -469,7 +469,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 			toAgents = []string{toAgent}
 		}
-		// Conversation-bound messages resolve mentions[] and @handle/@显示名 tokens against
+		// Conversation messages resolve human and agent mentions
 		// active members: agent mentions participate in routing and are stored in the
 		// mentions column; human mentions produce conversation.mention notifications.
 		if convID != uuid.Nil {
@@ -491,7 +491,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			// broadcast=true addresses every member: notify every active human member (minus
 			// the sender and muted members) with an @all-style conversation.mention, and mark
 			// the stored metadata mention_all so REST ?mentions=me includes the message just
-			// like a REST @全体成员.
+			// using the same broadcast semantics as REST.
 			if in.Broadcast {
 				notifyTargets = mres.broadcastNotifyTargets
 				notifyMentionAll = len(notifyTargets) > 0
@@ -1373,7 +1373,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 
-		// 待本地 Relay 执行的代码与 CLI 会话检查点回退控制单
+		// Pending worktree and session checkpoint command for the local relay.
 		if rwRows, rwErr := tx.Query(ctx, `
 			SELECT id, room, metadata, created_at
 			FROM agent_room_messages
@@ -2265,8 +2265,8 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			}
 			rows.Close()
 		}
-		// 项目知识空间在「作战实验室」空间树里按项目归属（与工作区绑定无关），
-		// 合并进 room_projects，前端据此提示可同时删除的知识空间数量与文档数。
+		// Associate knowledge by the project tree independently of workspace bindings.
+		// Include the affected space and document counts in room_projects.
 		if knowMap, kerr := s.projectKnowledgeMapTx(ctx, tx); kerr == nil {
 			seenPk := map[*projectKnowledge]bool{}
 			for _, pk := range knowMap {

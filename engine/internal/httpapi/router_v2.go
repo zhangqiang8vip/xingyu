@@ -38,7 +38,7 @@ func (r *Router) registerExtendedRoutes() {
 		loginKey := "login:" + strings.ToLower(strings.TrimSpace(in.Email))
 		if !r.loginLimiter.Allow(loginKey) {
 			w.Header().Set("Retry-After", "60")
-			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "登录尝试过于频繁，请稍后再试", nil))
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "Too many sign-in attempts. Try again later.", nil))
 			return
 		}
 		res, err := r.svc.Auth.LoginPassword(req.Context(), in.Email, in.Password, req.UserAgent(), req.RemoteAddr)
@@ -861,7 +861,7 @@ func (r *Router) registerExtendedRoutes() {
 			for i, cit := range msg.Citations {
 				if cit.DocumentID != uuid.Nil {
 					msg.Citations[i].Visibility = "personal"
-					msg.Citations[i].URL = "/studio?doc=" + cit.DocumentID.String() + "&view=editor"
+					msg.Citations[i].URL = "/api/v1/documents/" + cit.DocumentID.String()
 				}
 			}
 			domain.WriteJSON(w, http.StatusOK, msg)
@@ -924,7 +924,7 @@ func (r *Router) registerExtendedRoutes() {
 			w.Header().Set("Cache-Control", "no-store")
 			if !r.pubLimiter.Allow(req.RemoteAddr) {
 				w.Header().Set("Retry-After", "60")
-				domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "公共问答请求过于频繁，请稍后再试", nil))
+				domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "Too many public questions. Try again later.", nil))
 				return
 			}
 			if r.svc.Pub == nil {
@@ -1022,11 +1022,11 @@ func (r *Router) registerExtendedRoutes() {
 				}
 				sources := make([]source, 0, len(res.Citations))
 				for _, cit := range res.Citations {
-					href := strings.TrimRight(r.svc.PublicBaseURL, "/") + "/blog/" + url.PathEscape(site.Handle) + "/" + url.PathEscape(cit.Slug)
+					href := strings.TrimRight(r.svc.PublicBaseURL, "/") + "/public/v1/sites/" + url.PathEscape(site.Handle) + "/posts/" + url.PathEscape(cit.Slug)
 					sources = append(sources, source{cit, href, "public"})
 				}
 				if degraded {
-					res.Answer = "今日 AI 次数已用完，以下为原文检索结果。\n" + res.Answer
+					res.Answer = "Daily AI quota exhausted. Showing source results.\n" + res.Answer
 				}
 				domain.WriteJSON(w, http.StatusOK, map[string]any{"degraded": degraded, "citations": res.Citations, "mode": "sources", "model": nil, "sources": sources, "answer": res.Answer})
 				return

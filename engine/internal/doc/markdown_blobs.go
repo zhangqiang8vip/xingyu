@@ -53,7 +53,7 @@ func MarkdownBlobIDs(markdown string) ([]uuid.UUID, error) {
 				ids = append(ids, id)
 			}
 			if len(ids) > 200 {
-				return ast.WalkStop, domain.NewError(400, domain.ErrBadRequest, "最多引用 200 个不同的内部附件", nil)
+				return ast.WalkStop, domain.NewError(400, domain.ErrBadRequest, "At most 200 distinct internal attachments are allowed", nil)
 			}
 			break
 		}

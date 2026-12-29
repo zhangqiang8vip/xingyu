@@ -14,7 +14,7 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// ListConversationGatesTx 返回指定会话下的决策/审批门列表（默认按状态 open 优先、最新在前）。
+// ListConversationGatesTx lists decision gates for a conversation.
 func ListConversationGatesTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID, statusFilter string, limit int) ([]map[string]any, error) {
 	st := strings.ToLower(strings.TrimSpace(statusFilter))
 	if st == "" {
@@ -89,7 +89,7 @@ func ListConversationGatesTx(ctx context.Context, tx pgx.Tx, tenantID, convID uu
 	return out, nil
 }
 
-// ResolveConversationGateTx 裁决会话内的一条决策/审批门：同答案幂等，不同答案返回 409 answer_conflict，并刷新任务 blocked/open 状态。
+// ResolveConversationGateTx resolves a conversation gate.
 func ResolveConversationGateTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, convID, gateID uuid.UUID, rawResolution string) (map[string]any, error) {
 	resolution := strings.TrimSpace(rawResolution)
 	if resolution == "" || utf8.RuneCountInString(resolution) > 120 {

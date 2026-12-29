@@ -20,7 +20,7 @@ func TestTemplateListCategoryValidation(t *testing.T) {
 		})
 	}
 
-	invalidStrings := []string{"bad cat", "a/b", "-leading", "_leading", "eng.ops", "中文", strings.Repeat("a", 33), "  bad cat  "}
+	invalidStrings := []string{"bad cat", "a/b", "-leading", "_leading", "eng.ops", "\u4e2d\u6587", strings.Repeat("a", 33), "  bad cat  "}
 	for _, cat := range invalidStrings {
 		raw, _ := json.Marshal(cat)
 		resp := call(`{"scope":"official","category":` + string(raw) + `}`)

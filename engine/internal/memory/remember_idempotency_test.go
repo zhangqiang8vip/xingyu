@@ -111,7 +111,7 @@ func TestRememberIdempotencySQLGuard(t *testing.T) {
 	if !strings.Contains(tools, "optional idempotency_key (at most 128 bytes, no whitespace or control characters) makes retries safe") {
 		t.Error("memory_remember tool description is missing idempotency_key semantics")
 	}
-	manual := read("..", "mcp", "prompts_resources.go")
+	manual := read("..", "mcp", "playbook.md")
 	if !strings.Contains(manual, "replay by the same owner returns the original memory with `deduplicated=true`") {
 		t.Error("product manual is missing memory idempotency contract")
 	}

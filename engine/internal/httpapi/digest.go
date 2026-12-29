@@ -64,7 +64,7 @@ func (r *Router) digestConversation(w http.ResponseWriter, req *http.Request, pc
 
 // createConversationDigest builds (or re-builds) the knowledge document for a conversation.
 // When spaceID is uuid.Nil the first readable space is used; when title is empty the
-// conversation title + "会话沉淀" is used. It is shared by the manual digest endpoint, the
+// the conversation title plus a digest suffix is used.
 // per-conversation auto_digest switch, and MCP conversation_manage action=digest through
 // mcp.BuildConversationDigest (single renderer so both surfaces stay in lockstep).
 func (r *Router) createConversationDigest(ctx context.Context, pc *domain.PrincipalContext, convID, spaceID uuid.UUID, title string) (map[string]any, error) {

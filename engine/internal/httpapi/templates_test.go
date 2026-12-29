@@ -44,7 +44,7 @@ func TestNormalizeTemplateDefinition(t *testing.T) {
 	if def.SystemPrompt != "Review {{repo}} changes" || def.Model != "gpt-5" {
 		t.Fatalf("trim mismatch: %+v", def)
 	}
-	if len(def.Steps) != 2 || def.Steps[0].Title != "步骤 1" || def.Steps[1].Title != "Tests" {
+	if len(def.Steps) != 2 || def.Steps[0].Title != "Step 1" || def.Steps[1].Title != "Tests" {
 		t.Fatalf("step defaults mismatch: %+v", def.Steps)
 	}
 	wantVars := []string{"blocker", "repo", "scope"}
@@ -126,11 +126,11 @@ func TestNormalizeTemplateVars(t *testing.T) {
 }
 
 func TestNormalizeTemplateMetaAndVisibility(t *testing.T) {
-	name, desc, cat, icon, tags, err := normalizeTemplateMeta("  评审  ", " desc ", "", "🔍", []string{"研发", " 研发 ", "", "ops"})
+	name, desc, cat, icon, tags, err := normalizeTemplateMeta("  review  ", " desc ", "", "🔍", []string{"Engineering", " Engineering ", "", "ops"})
 	if err != nil {
 		t.Fatalf("meta: %v", err)
 	}
-	if name != "评审" || desc != "desc" || cat != "general" || icon != "🔍" || strings.Join(tags, ",") != "研发,ops" {
+	if name != "review" || desc != "desc" || cat != "general" || icon != "🔍" || strings.Join(tags, ",") != "Engineering,ops" {
 		t.Fatalf("meta mismatch: %q %q %q %q %v", name, desc, cat, icon, tags)
 	}
 	if _, _, _, _, _, err := normalizeTemplateMeta("", "", "", "", nil); err == nil {
@@ -160,11 +160,11 @@ func TestFilterTemplatesSortAndScope(t *testing.T) {
 	now := time.Now().UTC()
 	older := now.Add(-time.Hour)
 	items := []templateView{
-		{ID: "builtin:code-review", Kind: templateKindBuiltin, Name: "代码评审", Category: "engineering", Visibility: "official", Uses: 2, Tags: []string{"研发"}},
-		{ID: "builtin:meeting-notes", Kind: templateKindBuiltin, Name: "会议纪要", Category: "productivity", Visibility: "official", Uses: 9, Tags: []string{"协作"}},
-		{ID: "00000000-0000-0000-0000-000000000001", Kind: templateKindCustom, Name: "团队周报", Category: "productivity", Visibility: "org", IsOwner: true, Uses: 5, UpdatedAt: &older, Tags: []string{"周报"}},
-		{ID: "00000000-0000-0000-0000-000000000002", Kind: templateKindCustom, Name: "我的草稿", Category: "engineering", Visibility: "private", IsOwner: true, Uses: 0, UpdatedAt: &now, Tags: []string{"草稿"}},
-		{ID: "00000000-0000-0000-0000-000000000003", Kind: templateKindCustom, Name: "同事模板", Category: "engineering", Visibility: "org", IsOwner: false, Uses: 7, UpdatedAt: &now, Tags: []string{"评审"}},
+		{ID: "builtin:code-review", Kind: templateKindBuiltin, Name: "Code review", Category: "engineering", Visibility: "official", Uses: 2, Tags: []string{"Engineering"}},
+		{ID: "builtin:meeting-notes", Kind: templateKindBuiltin, Name: "Meeting notes", Category: "productivity", Visibility: "official", Uses: 9, Tags: []string{"Teamwork"}},
+		{ID: "00000000-0000-0000-0000-000000000001", Kind: templateKindCustom, Name: "Weekly report", Category: "productivity", Visibility: "org", IsOwner: true, Uses: 5, UpdatedAt: &older, Tags: []string{"Weekly report"}},
+		{ID: "00000000-0000-0000-0000-000000000002", Kind: templateKindCustom, Name: "My draft", Category: "engineering", Visibility: "private", IsOwner: true, Uses: 0, UpdatedAt: &now, Tags: []string{"draft"}},
+		{ID: "00000000-0000-0000-0000-000000000003", Kind: templateKindCustom, Name: "Shared template", Category: "engineering", Visibility: "org", IsOwner: false, Uses: 7, UpdatedAt: &now, Tags: []string{"review"}},
 	}
 
 	all := filterTemplates(items, "all", "", "")
@@ -187,12 +187,12 @@ func TestFilterTemplatesSortAndScope(t *testing.T) {
 	if len(org) != 2 || org[0].ID != items[4].ID || org[1].ID != items[2].ID {
 		t.Fatalf("org filter mismatch: %+v", org)
 	}
-	official := filterTemplates(items, "official", "纪要", "")
+	official := filterTemplates(items, "official", "notes", "")
 	if len(official) != 1 || official[0].ID != "builtin:meeting-notes" {
 		t.Fatalf("official query mismatch: %+v", official)
 	}
-	byTag := filterTemplates(items, "all", "周报", "")
-	if len(byTag) != 1 || byTag[0].Name != "团队周报" {
+	byTag := filterTemplates(items, "all", "Weekly report", "")
+	if len(byTag) != 1 || byTag[0].Name != "Weekly report" {
 		t.Fatalf("tag query mismatch: %+v", byTag)
 	}
 	byCategory := filterTemplates(items, "all", "", "engineering")
@@ -276,7 +276,7 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 		{"offset=-1", "offset must be greater than or equal to 0"},
 		{"offset=abc", "offset must be greater than or equal to 0"},
 		{"q=" + strings.Repeat("a", 201), "q must be at most 200 characters"},
-		{"q=" + url.QueryEscape("  "+strings.Repeat("评", 201)+"  "), "q must be at most 200 characters"},
+		{"q=" + url.QueryEscape("  "+strings.Repeat("\u8bc4", 201)+"  "), "q must be at most 200 characters"},
 		{"limit=0&q=" + strings.Repeat("a", 201), "limit must be between 1 and 100"},
 		{"offset=-1&q=" + strings.Repeat("a", 201), "offset must be greater than or equal to 0"},
 	} {
@@ -287,7 +287,7 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 		}
 	}
 	// Boundary values still accepted (limit=100, offset=0, trimmed whitespace).
-	for _, query := range []string{"limit=1", "limit=100", "offset=0", "limit=%2010%20", "offset=%205%20", "q=" + url.QueryEscape("  "+strings.Repeat("评", 200)+"  ")} {
+	for _, query := range []string{"limit=1", "limit=100", "offset=0", "limit=%2010%20", "offset=%205%20", "q=" + url.QueryEscape("  "+strings.Repeat("\u8bc4", 200)+"  ")} {
 		rec = httptest.NewRecorder()
 		r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?scope=official&"+query, nil), pcRead)
 		if rec.Code != http.StatusOK {
@@ -318,7 +318,7 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?q=评审", nil), pcRead)
+	r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?q=code%20review", nil), pcRead)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list query = %d", rec.Code)
 	}
@@ -368,7 +368,7 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 		}
 	}
 	rec = httptest.NewRecorder()
-	r.createTemplate(rec, httptest.NewRequest(http.MethodPost, "/api/v1/workflow-templates", strings.NewReader(`{"name":"我的模板","description":"d","category":"ops","icon":"📌","tags":["a"],"visibility":"org","definition":{"system_prompt":"Do {{thing}}","steps":[{"title":"One","prompt":"Step {{thing}}"}]}}`)), pcWrite)
+	r.createTemplate(rec, httptest.NewRequest(http.MethodPost, "/api/v1/workflow-templates", strings.NewReader(`{"name":"My template","description":"d","category":"ops","icon":"📌","tags":["a"],"visibility":"org","definition":{"system_prompt":"Do {{thing}}","steps":[{"title":"One","prompt":"Step {{thing}}"}]}}`)), pcWrite)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("create valid without DB = %d, want 503: %s", rec.Code, rec.Body.String())
 	}

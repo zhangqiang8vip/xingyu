@@ -147,7 +147,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	})
 
 	// 3. BootstrapAdmin one-time lock test
-	boot, err := authSvc.BootstrapAdmin(ctx, "admin@xingyu.local", "xingyu", "星屿主站", "SuperSecret!2026")
+	boot, err := authSvc.BootstrapAdmin(ctx, "admin@xingyu.local", "xingyu", "XINGYU", "SuperSecret!2026")
 	if err != nil {
 		t.Fatalf("bootstrap admin: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		WorkspaceID:      boot.WorkspaceID,
 		ParentSpaceID:    &boot.SpaceID,
 		Slug:             "secret-vault",
-		Name:             "机密研发库",
+		Name:             "Restricted engineering",
 		InheritParentACL: &inheritFalse,
 		WritePolicy:      "direct",
 	})
@@ -202,9 +202,9 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	pubDoc, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
 		SpaceID:         boot.SpaceID,
 		Slug:            "go-concurrency-guide",
-		Title:           "Go 1.27 高并发与 ParadeDB 架构实践",
-		Summary:         "介绍 PostgreSQL 18 与 ParadeDB 中文混合检索。",
-		ContentMarkdown: "# Go 1.27 高并发\n\n介绍 PostgreSQL权限隔离 与 ThreeWayMerge 以及 authorization_epoch。\n\n```xingyu-block\n{\"protocol\":\"xcdp/v1\",\"id\":\"blk-01\",\"catalog_id\":\"urn:xingyu:core\",\"kind\":\"callout\",\"schema_version\":\"1.0.0\",\"payload\":{\"title\":\"核心指标\",\"body\":\"ACL Leakage 必须为零\",\"tone\":\"info\"}}\n```\n",
+		Title:           "Go 1.27 \u9ad8\u5e76\u53d1\u4e0e ParadeDB \u67b6\u6784\u5b9e\u8df5",
+		Summary:         "\u4ecb\u7ecd PostgreSQL 18 \u4e0e ParadeDB \u4e2d\u6587\u6df7\u5408\u68c0\u7d22。",
+		ContentMarkdown: "# Go 1.27 \u9ad8\u5e76\u53d1\n\n\u4ecb\u7ecd PostgreSQL\u6743\u9650\u9694\u79bb \u4e0e ThreeWayMerge \u4ee5\u53ca authorization_epoch。\n\n```xingyu-block\n{\"protocol\":\"xcdp/v1\",\"id\":\"blk-01\",\"catalog_id\":\"urn:xingyu:core\",\"kind\":\"callout\",\"schema_version\":\"1.0.0\",\"payload\":{\"title\":\"\u6838\u5fc3\u6307\u6807\",\"body\":\"ACL Leakage must be zero\",\"tone\":\"info\"}}\n```\n",
 		OwnershipType:   "personal",
 	})
 	if err != nil {
@@ -213,15 +213,15 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	secretDoc, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
 		SpaceID:         secretSpace.ID,
 		Slug:            "secret-roadmap",
-		Title:           "绝密未公开路线图",
-		ContentMarkdown: "# 绝密计划\n\n包含机密口令 SECRET_ALPHA_9988 与 PostgreSQL权限隔离 内部细节。",
+		Title:           "Restricted roadmap",
+		ContentMarkdown: "# Classified plan\n\nContains secret SECRET_ALPHA_9988 \u4e0e PostgreSQL\u6743\u9650\u9694\u79bb internal details.",
 		OwnershipType:   "org",
 	})
 	if err != nil {
 		t.Fatalf("create secret doc: %v", err)
 	}
 
-	// 保留本层计数，累计值不能透露无权限的分支。
+	// Subtree totals must not expose restricted documents.
 	for _, check := range []struct {
 		pc       *domain.PrincipalContext
 		children int
@@ -242,17 +242,17 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	}
 
 	nested, err := spaceSvc.CreateSpace(ctx, adminPC, space.CreateSpaceInput{
-		ParentSpaceID: &secretSpace.ID, Slug: "nested", Name: "三级空间",
+		ParentSpaceID: &secretSpace.ID, Slug: "nested", Name: "Nested space",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
-		SpaceID: nested.ID, Slug: "nested-note", Title: "三级笔记", ContentMarkdown: "三级测试", OwnershipType: "personal",
+		SpaceID: nested.ID, Slug: "nested-note", Title: "Nested note", ContentMarkdown: "Nested test", OwnershipType: "personal",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 即便只取第一页的一个根节点，三级文档也要计入，访客仍看不到隔离的两层。
+	// A page of one still includes readable descendants.
 	for _, check := range []struct {
 		pc    *domain.PrincipalContext
 		total int
@@ -273,11 +273,11 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 
 	// 6. Automated Chinese / English / Code RAG Evaluation Harness (Recall@10, MRR, ACL Leakage = 0)
 	evalRep, err := ragSvc.Evaluate(ctx, guestPC, []rag.EvalCase{
-		{Query: "PostgreSQL权限隔离", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "zh_mixed"},
+		{Query: "PostgreSQL\u6743\u9650\u9694\u79bb", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "zh_mixed"},
 		{Query: "ThreeWayMerge", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "code_ident"},
 		{Query: "authorization_epoch", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "code_ident"},
-		{Query: "核心指标 ACL Leakage", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "xcdp_block"},
-		{Query: "高并发 ParadeDB", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "zh_exact"},
+		{Query: "\u6838\u5fc3\u6307\u6807 ACL Leakage", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "xcdp_block"},
+		{Query: "\u9ad8\u5e76\u53d1 ParadeDB", ExpectedDocID: pubDoc.ID, ForbiddenDocID: secretDoc.ID, Category: "zh_exact"},
 	})
 	if err != nil {
 		t.Fatalf("rag evaluate: %v", err)
@@ -313,7 +313,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		  AND d.lifecycle_status = 'active'
 		ORDER BY b.bm25_score DESC
 		LIMIT 10
-	`, boot.TenantID, rag.TokenizeForSearch("PostgreSQL权限隔离"), []uuid.UUID{boot.SpaceID})
+	`, boot.TenantID, rag.TokenizeForSearch("PostgreSQL\u6743\u9650\u9694\u79bb"), []uuid.UUID{boot.SpaceID})
 	if err != nil {
 		t.Fatalf("explain analyze: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	ann, err := collabSvc.AddAnnotation(ctx, adminPC, collab.Annotation{
 		DocumentID:   pubDoc.ID,
 		QuoteExact:   "ThreeWayMerge",
-		BodyMarkdown: "请补充三路合并冲突样例",
+		BodyMarkdown: "Add a three-way merge conflict example",
 	})
 	if err != nil || ann.Status != "open" {
 		t.Fatalf("add annotation: %v", err)
@@ -388,7 +388,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start realtime session: %v", err)
 	}
-	flushRes, err := collabSvc.FlushRealtimeSession(ctx, adminPC, rtSess.ID, pubDoc.ContentMarkdown+"\n\n## CRDT 协同补充\n已落盘至 Git 级版本库。")
+	flushRes, err := collabSvc.FlushRealtimeSession(ctx, adminPC, rtSess.ID, pubDoc.ContentMarkdown+"\n\n## CRDT Collaboration\nSaved in version history.")
 	if err != nil || flushRes.Status != "updated" {
 		t.Fatalf("flush realtime session: %+v %v", flushRes, err)
 	}
@@ -397,7 +397,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	if _, _, err := webhookSvc.CreateWebhook(ctx, adminPC, "evil-ssrf", "http://127.0.0.1:8080/internal", nil, nil); err == nil {
 		t.Fatalf("webhook SSRF to 127.0.0.1 MUST be blocked!")
 	}
-	if err := webhookSvc.Notify(ctx, boot.TenantID, adminPC.ActorID, "mention", "你被提及了", "在文档中被 @", "document", &pubDoc.ID); err != nil {
+	if err := webhookSvc.Notify(ctx, boot.TenantID, adminPC.ActorID, "mention", "You were mentioned", "mentioned in the document @", "document", &pubDoc.ID); err != nil {
 		t.Fatalf("notify: %v", err)
 	}
 	notifs, err := webhookSvc.ListNotifications(ctx, adminPC, true)
@@ -426,16 +426,16 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		t.Fatalf("L3 clean widget should pass scan: %+v", goodScan)
 	}
 	// Multi-turn Grounded Q&A + Search Misses
-	chatSess, err := chatSvc.CreateSession(ctx, guestPC, "all_readable", nil, "架构问答")
+	chatSess, err := chatSvc.CreateSession(ctx, guestPC, "all_readable", nil, "Architecture Q&A")
 	if err != nil {
 		t.Fatalf("create chat session: %v", err)
 	}
-	chatReply, err := chatSvc.Ask(ctx, guestPC, chatSess.ID, "PostgreSQL权限隔离")
+	chatReply, err := chatSvc.Ask(ctx, guestPC, chatSess.ID, "PostgreSQL\u6743\u9650\u9694\u79bb")
 	if err != nil || len(chatReply.Citations) == 0 || !strings.Contains(chatReply.Content, "[1]") {
 		t.Fatalf("grounded chat ask failed: %+v %v", chatReply, err)
 	}
 	// Trigger a search miss and verify analytics logs it
-	_, _ = chatSvc.Ask(ctx, guestPC, chatSess.ID, "不存在的火星量子词条_ZZZ999")
+	_, _ = chatSvc.Ask(ctx, guestPC, chatSess.ID, "\u4e0d\u5b58\u5728\u7684\u706b\u661f\u91cf\u5b50\u8bcd\u6761_ZZZ999")
 	misses, err := ragSvc.ListSearchMisses(ctx, guestPC, 10)
 	if err != nil || len(misses) == 0 {
 		t.Fatalf("expected search miss to be logged: %+v %v", misses, err)
@@ -555,7 +555,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	if err != nil || flushed == 0 {
 		t.Fatalf("stats flush failed: flushed=%d err=%v", flushed, err)
 	}
-	if _, err := pubSvc.SubmitComment(ctx, adminPool, boot.SiteID, boot.TenantID, published.LogicalPublicationID, "Reader", "写得非常透彻！"); err != nil {
+	if _, err := pubSvc.SubmitComment(ctx, adminPool, boot.SiteID, boot.TenantID, published.LogicalPublicationID, "Reader", "Detailed explanation！"); err != nil {
 		t.Fatalf("submit public comment: %v", err)
 	}
 
@@ -594,9 +594,9 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	imgDoc, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
 		SpaceID:         boot.SpaceID,
 		Slug:            "post-with-embedded-blob",
-		Title:           "图文公开发布附件鉴权验证",
-		Summary:         "验证仅已发布文章引用的 Blob 允许匿名只读访问。",
-		ContentMarkdown: fmt.Sprintf("# 图文测试\n\n![cover](/api/engine/api/v1/blobs/%s)\n", pubBlob.ID.String()),
+		Title:           "Public attachment authorization",
+		Summary:         "Allow anonymous reads only for published attachments。",
+		ContentMarkdown: fmt.Sprintf("# Image test\n\n![cover](/api/engine/api/v1/blobs/%s)\n", pubBlob.ID.String()),
 		OwnershipType:   "personal",
 	})
 	if err != nil {
@@ -636,7 +636,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 
 	// 13. Reproducible Concurrency Benchmark (50 goroutines × 4 requests = 200 ops each)
 	benchSearch := runConcurrentBench(50, 4, func() error {
-		_, err := ragSvc.Search(ctx, adminPC, rag.SearchRequest{Query: "PostgreSQL权限隔离", TopK: 10})
+		_, err := ragSvc.Search(ctx, adminPC, rag.SearchRequest{Query: "PostgreSQL\u6743\u9650\u9694\u79bb", TopK: 10})
 		if err != nil {
 			t.Logf("concurrent ACL search: %v", err)
 		}

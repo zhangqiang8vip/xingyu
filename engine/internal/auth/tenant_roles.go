@@ -127,10 +127,10 @@ func TenantRoleCatalog() []TenantRoleInfo {
 	roles := []string{TenantRoleOwner, TenantRoleAdmin, TenantRoleMember, TenantRoleReadonly}
 	out := make([]TenantRoleInfo, 0, len(roles))
 	descriptions := map[string]string{
-		TenantRoleOwner:    "租户所有者：全部读写与发布权限，可管理成员与 owner 角色",
-		TenantRoleAdmin:    "租户管理员：全部读写与发布权限，可管理非 owner 成员",
-		TenantRoleMember:   "成员：可读写知识与发布内容，不可管理成员与运行指标",
-		TenantRoleReadonly: "只读成员：仅可读取知识，不可写入、发布或管理",
+		TenantRoleOwner:    "Owner: read, write, publish and manage members and owners",
+		TenantRoleAdmin:    "Administrator: read, write, publish and manage non-owner members",
+		TenantRoleMember:   "Member: read, write and publish without access to membership or operational metrics",
+		TenantRoleReadonly: "Viewer: read knowledge only",
 	}
 	for _, role := range roles {
 		out = append(out, TenantRoleInfo{

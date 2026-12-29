@@ -27,7 +27,7 @@ func workflowTemplateTools() []ToolDef {
 	return []ToolDef{
 		{
 			Name:    "template_list",
-			Title:   "工作流模板列表（官方 + 组织）",
+			Title:   "List workflow templates",
 			Profile: "reader",
 			Toolset: "templates",
 			Description: "Use to browse workflow templates (official built-ins plus your tenant's shared/private templates) before applying one. " +
@@ -45,7 +45,7 @@ func workflowTemplateTools() []ToolDef {
 		},
 		{
 			Name:        "template_get",
-			Title:       "读取工作流模板详情",
+			Title:       "Read a workflow template",
 			Profile:     "reader",
 			Toolset:     "templates",
 			Description: "Use to read one workflow template (built-in id like builtin:code-review or a custom uuid) including its definition (system_prompt, steps, starter_messages, variables) before applying it.",
@@ -57,7 +57,7 @@ func workflowTemplateTools() []ToolDef {
 		},
 		{
 			Name:    "template_apply",
-			Title:   "应用工作流模板并渲染提示词",
+			Title:   "Render a workflow template",
 			Profile: "writer",
 			Toolset: "templates",
 			Description: "Use to apply a workflow template with variables (map of name to value); returns rendered system_prompt/steps/starter_message and records a usage row. " +
@@ -74,7 +74,7 @@ func workflowTemplateTools() []ToolDef {
 		},
 		{
 			Name:    "template_create",
-			Title:   "创建自定义工作流模板",
+			Title:   "Create a custom workflow template",
 			Profile: "writer",
 			Toolset: "templates",
 			Description: "Use to publish a new workflow template owned by you in this tenant. Provide name and definition (system_prompt/steps/variables); optional description/category/icon/tags/visibility (org shares with the tenant, private keeps it to you). " +
@@ -96,7 +96,7 @@ func workflowTemplateTools() []ToolDef {
 		},
 		{
 			Name:    "template_update",
-			Title:   "更新自定义工作流模板",
+			Title:   "Update a workflow template",
 			Profile: "writer",
 			Toolset: "templates",
 			Description: "Use to edit a tenant workflow template you own (admins may edit any); built-in templates are read-only. Only the fields you pass are changed. " +
@@ -119,7 +119,7 @@ func workflowTemplateTools() []ToolDef {
 		},
 		{
 			Name:        "template_delete",
-			Title:       "停用自定义工作流模板",
+			Title:       "Disable a custom workflow template",
 			Profile:     "writer",
 			Toolset:     "templates",
 			Description: "Use to disable (soft-delete) a tenant workflow template you own (admins may disable any); built-in templates are read-only. Disabled templates disappear from template_list and cannot be applied until re-enabled with template_update(status=active).",
@@ -131,7 +131,7 @@ func workflowTemplateTools() []ToolDef {
 		},
 		{
 			Name:    "template_run",
-			Title:   "将工作流模板运行为任务卡 DAG（Workflow Run）",
+			Title:   "Run a template as a task dependency graph",
 			Profile: "writer",
 			Toolset: "templates",
 			Description: "Use to instantiate a workflow template into durable task cards (agent_room_messages kind=dispatch) inside a conversation you belong to, forming a dependency DAG. " +

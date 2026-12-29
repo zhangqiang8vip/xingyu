@@ -35,7 +35,7 @@ func TestNormalizeCategoryFilter(t *testing.T) {
 		"a/b",
 		"-leading",
 		"_leading",
-		"中文",
+		"\u4e2d\u6587",
 		"eng\nops",
 		"eng.ops",
 		"ops!",

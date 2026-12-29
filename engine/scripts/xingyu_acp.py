@@ -44,8 +44,8 @@ def _match_permission_option(options: list[dict[str, Any]], resolution: str) -> 
             return opt_id
     # Semantic fallback based on ACP option kind when UI label is localized.
     reject_exact = {"no", "n", "deny", "reject", "cancel"}
-    allow_exact = {"yes", "y", "ok", "allow", "approve", "approved", "allow once", "允许", "同意", "允许一次", "同意一次", "通过"}
-    reject_substr = ("拒绝", "reject", "deny", "cancel", "取消")
+    allow_exact = {"yes", "y", "ok", "allow", "approve", "approved", "allow once", "\u5141\u8bb8", "\u540c\u610f", "\u5141\u8bb8\u4e00\u6b21", "\u540c\u610f\u4e00\u6b21", "\u901a\u8fc7"}
+    reject_substr = ("\u62d2\u7edd", "reject", "deny", "cancel", "\u53d6\u6d88")
     if res_norm in reject_exact or any(h in res_norm for h in reject_substr):
         for kind in ("reject_once", "reject_always"):
             for opt in options:
@@ -72,7 +72,7 @@ def resolve_permission_via_gate(
 
     tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
     title = str(tool_call.get("title") or tool_call.get("kind") or "Tool execution").strip()
-    question = f"[ACP 权限请求] {title}"
+    question = f"[ACP permission request] {title}"
     labels = [str(o.get("name") or o.get("optionId")).strip() for o in options]
 
     gate_fn = approval_fn

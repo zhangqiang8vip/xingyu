@@ -34,11 +34,11 @@ func TestRoomPostMetadataValidation(t *testing.T) {
 		{"session overlong", `{"room":"r1","body":"hi","session":"` + strings.Repeat("s", 129) + `"}`, sessionMsg},
 		{"session_title control", `{"room":"r1","body":"hi","session_title":"a\tb"}`, titleMsg},
 		{"session_title newline", `{"room":"r1","body":"hi","session_title":"a\nb"}`, titleMsg},
-		{"session_title overlong", `{"room":"r1","body":"hi","session_title":"` + strings.Repeat("标", 201) + `"}`, titleMsg},
+		{"session_title overlong", `{"room":"r1","body":"hi","session_title":"` + strings.Repeat("\u6807", 201) + `"}`, titleMsg},
 		{"native_session_id whitespace", `{"room":"r1","body":"hi","native_session_id":"s 1"}`, nativeMsg},
 		{"native_session_id overlong", `{"room":"r1","body":"hi","native_session_id":"` + strings.Repeat("n", 129) + `"}`, nativeMsg},
 		{"model whitespace", `{"room":"r1","body":"hi","model":"has space"}`, "model must be printable ASCII without spaces"},
-		{"model non ascii", `{"room":"r1","body":"hi","model":"模型"}`, "model must be printable ASCII without spaces"},
+		{"model non ascii", `{"room":"r1","body":"hi","model":"\u6a21\u578b"}`, "model must be printable ASCII without spaces"},
 		{"model overlong", `{"room":"r1","body":"hi","model":"` + strings.Repeat("m", 65) + `"}`, "model must be at most 64 characters"},
 		{"effort whitespace", `{"room":"r1","body":"hi","effort":"lo w"}`, effortMsg},
 		{"effort overlong", `{"room":"r1","body":"hi","effort":"` + strings.Repeat("e", 33) + `"}`, effortMsg},
@@ -56,7 +56,7 @@ func TestRoomPostMetadataValidation(t *testing.T) {
 
 	ok := []string{
 		`{"room":"r1","body":"hi","session":"sess-1"}`,
-		`{"room":"r1","body":"hi","session_title":"  中文 标题  "}`,
+		`{"room":"r1","body":"hi","session_title":"  \u4e2d\u6587 \u6807\u9898  "}`,
 		`{"room":"r1","body":"hi","native_session_id":"ns-1"}`,
 		`{"room":"r1","body":"hi","model":"claude-sonnet-4.5"}`,
 		`{"room":"r1","body":"hi","model":"` + strings.Repeat("m", 64) + `"}`,

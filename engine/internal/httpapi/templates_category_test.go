@@ -28,7 +28,7 @@ func TestListTemplatesCategoryFilterValidation(t *testing.T) {
 		"-leading",
 		"_leading",
 		"eng.ops",
-		url.QueryEscape("中文"),
+		url.QueryEscape("\u4e2d\u6587"),
 		strings.Repeat("a", 33),
 		url.QueryEscape("  bad cat  "),
 	}

@@ -105,7 +105,7 @@ func TestAgentStatusEventWiring(t *testing.T) {
 			t.Errorf("war_room.go missing %q", want)
 		}
 	}
-	manual, err := os.ReadFile("prompts_resources.go")
+	manual, err := os.ReadFile("playbook.md")
 	if err != nil {
 		t.Fatal(err)
 	}

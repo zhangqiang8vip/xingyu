@@ -11,10 +11,10 @@ import (
 )
 
 func TestParseCategoryCreate(t *testing.T) {
-	longName := strings.Repeat("名", categoryNameMaxRunes+1)
-	maxName := strings.Repeat("名", categoryNameMaxRunes)
-	longDesc := strings.Repeat("述", categoryDescriptionMaxRunes+1)
-	maxDesc := strings.Repeat("述", categoryDescriptionMaxRunes)
+	longName := strings.Repeat("\u540d", categoryNameMaxRunes+1)
+	maxName := strings.Repeat("\u540d", categoryNameMaxRunes)
+	longDesc := strings.Repeat("\u8ff0", categoryDescriptionMaxRunes+1)
+	maxDesc := strings.Repeat("\u8ff0", categoryDescriptionMaxRunes)
 	longSlug := strings.Repeat("a", categorySlugMaxRunes+1)
 	maxSlug := strings.Repeat("a", categorySlugMaxRunes)
 
@@ -34,8 +34,8 @@ func TestParseCategoryCreate(t *testing.T) {
 		{"trailing garbage", `{"name":"a"} x`, "", "", "", "invalid JSON"},
 		{"missing name", `{"slug":"notes"}`, "", "", "", "name required"},
 		{"blank name", `{"name":"   "}`, "", "", "", "name required"},
-		{"trimmed values", `{"name":" 随笔 ","slug":" notes ","description":" 日常 "}`, "随笔", "notes", "日常", ""},
-		{"slug optional", `{"name":"设计"}`, "设计", "", "", ""},
+		{"trimmed values", `{"name":" \u968f\u7b14 ","slug":" notes ","description":" \u65e5\u5e38 "}`, "\u968f\u7b14", "notes", "\u65e5\u5e38", ""},
+		{"slug optional", `{"name":"\u8bbe\u8ba1"}`, "\u8bbe\u8ba1", "", "", ""},
 		{"max name", `{"name":"` + maxName + `"}`, maxName, "", "", ""},
 		{"overlong name", `{"name":"` + longName + `"}`, "", "", "", "name must be at most 120 characters"},
 		{"max description", `{"name":"a","description":"` + maxDesc + `"}`, "a", "", maxDesc, ""},
@@ -44,7 +44,7 @@ func TestParseCategoryCreate(t *testing.T) {
 		{"overlong slug", `{"name":"a","slug":"` + longSlug + `"}`, "", "", "", "slug must be at most 64 characters"},
 		{"slug with space", `{"name":"a","slug":"my notes"}`, "", "", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
 		{"slug with slash", `{"name":"a","slug":"a/b"}`, "", "", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
-		{"slug non ascii", `{"name":"a","slug":"分类"}`, "", "", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
+		{"slug non ascii", `{"name":"a","slug":"\u5206\u7c7b"}`, "", "", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
 		{"slug mixed ascii", `{"name":"a","slug":"Notes_2026-x"}`, "a", "Notes_2026-x", "", ""},
 		{"whitespace only slug falls back", `{"name":"a","slug":"   "}`, "a", "", "", ""},
 	}

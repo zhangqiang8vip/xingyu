@@ -7,30 +7,30 @@ import (
 
 func TestApplyPatchOps_AllOperations(t *testing.T) {
 	base := strings.Join([]string{
-		"# 星屿架构设计",
+		"# XINGYU architecture",
 		"",
-		"## 概述",
-		"这是第一版概述。",
+		"## Overview",
+		"First overview.",
 		"",
-		"## 核心模块",
-		"### 存储层",
-		"使用 PostgreSQL 18。",
+		"## Core modules",
+		"### Storage",
+		"Using PostgreSQL 18.",
 		"",
-		"### 检索层",
-		"使用 BM25 + pgvector。",
+		"### Retrieval",
+		"Using BM25 + pgvector.",
 		"",
-		"## 变更记录",
-		"- 2026-12-15 初始化",
+		"## Changelog",
+		"- 2026-12-15 Initial release",
 	}, "\n")
 
 	t.Run("replace_text unique", func(t *testing.T) {
 		out, stats, err := ApplyPatchOps(base, []PatchOp{
-			{Op: "replace_text", OldText: "这是第一版概述。", NewText: "这是第二版概述（支持局部增量更新）。"},
+			{Op: "replace_text", OldText: "First overview.", NewText: "Second overview (incremental edits)."},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !strings.Contains(out, "这是第二版概述（支持局部增量更新）。") {
+		if !strings.Contains(out, "Second overview (incremental edits).") {
 			t.Fatalf("replacement not applied: %s", out)
 		}
 		if stats.OpsApplied != 1 || stats.CharsDelta <= 0 {
@@ -50,20 +50,20 @@ func TestApplyPatchOps_AllOperations(t *testing.T) {
 	})
 
 	t.Run("replace_text missing rejected", func(t *testing.T) {
-		if _, _, err := ApplyPatchOps(base, []PatchOp{{Op: "replace_text", OldText: "不存在的文本", NewText: "x"}}); err == nil {
+		if _, _, err := ApplyPatchOps(base, []PatchOp{{Op: "replace_text", OldText: "Missing text", NewText: "x"}}); err == nil {
 			t.Fatal("expected error when old_text not found")
 		}
 	})
 
 	t.Run("replace_lines inclusive range and bounds", func(t *testing.T) {
 		out, _, err := ApplyPatchOps(base, []PatchOp{
-			{Op: "replace_lines", StartLine: 4, EndLine: 4, NewText: "行号精准替换成功。"},
+			{Op: "replace_lines", StartLine: 4, EndLine: 4, NewText: "Line replaced."},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		lines := strings.Split(out, "\n")
-		if lines[3] != "行号精准替换成功。" {
+		if lines[3] != "Line replaced." {
 			t.Fatalf("expected line 4 replaced, got %q", lines[3])
 		}
 		if _, _, err := ApplyPatchOps(base, []PatchOp{{Op: "replace_lines", StartLine: 1, EndLine: 999, NewText: "x"}}); err == nil {
@@ -73,54 +73,54 @@ func TestApplyPatchOps_AllOperations(t *testing.T) {
 
 	t.Run("replace_section includes subheadings and keep_heading", func(t *testing.T) {
 		out, _, err := ApplyPatchOps(base, []PatchOp{
-			{Op: "replace_section", Heading: "核心模块", KeepHeading: true, NewText: "已精简为统一引擎。"},
+			{Op: "replace_section", Heading: "Core modules", KeepHeading: true, NewText: "Consolidated into one engine."},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !strings.Contains(out, "## 核心模块\n已精简为统一引擎。") {
+		if !strings.Contains(out, "## Core modules\nConsolidated into one engine.") {
 			t.Fatalf("section body not replaced cleanly:\n%s", out)
 		}
-		if strings.Contains(out, "### 存储层") || strings.Contains(out, "### 检索层") {
+		if strings.Contains(out, "### Storage") || strings.Contains(out, "### Retrieval") {
 			t.Fatalf("subheadings should have been replaced with parent section:\n%s", out)
 		}
-		if !strings.Contains(out, "## 变更记录") {
+		if !strings.Contains(out, "## Changelog") {
 			t.Fatalf("following sibling section should remain intact:\n%s", out)
 		}
 	})
 
 	t.Run("insert_after_heading appends to target section", func(t *testing.T) {
 		out, _, err := ApplyPatchOps(base, []PatchOp{
-			{Op: "insert_after_heading", Heading: "变更记录", NewText: "- 2026-12-16 新增 document_patch"},
+			{Op: "insert_after_heading", Heading: "Changelog", NewText: "- 2026-12-16 Added document_patch"},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !strings.Contains(out, "- 2026-12-15 初始化\n- 2026-12-16 新增 document_patch") {
+		if !strings.Contains(out, "- 2026-12-15 Initial release\n- 2026-12-16 Added document_patch") {
 			t.Fatalf("insert_after_heading failed:\n%s", out)
 		}
 	})
 
 	t.Run("append on non-empty and empty doc", func(t *testing.T) {
 		out, _, err := ApplyPatchOps(base, []PatchOp{
-			{Op: "append", NewText: "## 附录\n新增附录内容。"},
+			{Op: "append", NewText: "## Appendix\nNew appendix text."},
 		})
-		if err != nil || !strings.HasSuffix(out, "## 附录\n新增附录内容。") {
+		if err != nil || !strings.HasSuffix(out, "## Appendix\nNew appendix text.") {
 			t.Fatalf("append failed: %q err=%v", out, err)
 		}
-		outEmpty, _, err := ApplyPatchOps("", []PatchOp{{Op: "append", NewText: "第一行"}})
-		if err != nil || outEmpty != "第一行" {
+		outEmpty, _, err := ApplyPatchOps("", []PatchOp{{Op: "append", NewText: "First line"}})
+		if err != nil || outEmpty != "First line" {
 			t.Fatalf("append on empty failed: %q err=%v", outEmpty, err)
 		}
 	})
 
 	t.Run("ignores headings inside fenced code blocks", func(t *testing.T) {
-		withFence := "# 标题\n\n```markdown\n## 假标题\n```\n\n## 真标题\n正文"
-		if _, _, err := ApplyPatchOps(withFence, []PatchOp{{Op: "insert_after_heading", Heading: "假标题", NewText: "x"}}); err == nil {
+		withFence := "# Heading\n\n```markdown\n## Example heading\n```\n\n## Real heading\nBody"
+		if _, _, err := ApplyPatchOps(withFence, []PatchOp{{Op: "insert_after_heading", Heading: "Example heading", NewText: "x"}}); err == nil {
 			t.Fatal("should not match heading inside code fence")
 		}
-		out, _, err := ApplyPatchOps(withFence, []PatchOp{{Op: "insert_after_heading", Heading: "真标题", NewText: "追加行"}})
-		if err != nil || !strings.Contains(out, "正文\n追加行") {
+		out, _, err := ApplyPatchOps(withFence, []PatchOp{{Op: "insert_after_heading", Heading: "Real heading", NewText: "Extra line"}})
+		if err != nil || !strings.Contains(out, "Body\nExtra line") {
 			t.Fatalf("failed on real heading: %q err=%v", out, err)
 		}
 	})

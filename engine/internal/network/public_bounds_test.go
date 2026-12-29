@@ -30,7 +30,7 @@ func TestNormalizeWebFingerResource(t *testing.T) {
 	for _, over := range []string{
 		strings.Repeat("a", webFingerResourceMaxBytes+1),
 		"  " + strings.Repeat("a", webFingerResourceMaxBytes+1) + "  ",
-		strings.Repeat("号", 86), // 258 bytes
+		strings.Repeat("\u53f7", 86), // 258 bytes
 	} {
 		_, err := normalizeWebFingerResource(over)
 		assertAppErr(t, err, http.StatusBadRequest, "resource must be at most 256 bytes")

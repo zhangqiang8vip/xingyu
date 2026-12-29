@@ -123,12 +123,12 @@ func TestParseMemoryRecallQuery(t *testing.T) {
 
 	// q is bounded to 200 runes after trimming (multibyte-safe); longer values are a strict 400
 	// instead of being passed through unbounded to ILIKE patterns.
-	exact := strings.Repeat("记", 200)
+	exact := strings.Repeat("\u8bb0", 200)
 	in, err = parseMemoryRecallQuery(url.Values{"q": {"  " + exact + "  "}})
 	if err != nil || in.Query != "  "+exact+"  " {
 		t.Errorf("q 200 runes: got %+v err=%v", in, err)
 	}
-	for _, raw := range []string{strings.Repeat("a", 201), "  " + strings.Repeat("记", 201) + "  ", strings.Repeat("a", 5000)} {
+	for _, raw := range []string{strings.Repeat("a", 201), "  " + strings.Repeat("\u8bb0", 201) + "  ", strings.Repeat("a", 5000)} {
 		_, err := parseMemoryRecallQuery(url.Values{"q": {raw}})
 		appErr, ok := err.(*domain.AppError)
 		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "q must be at most 200 characters" {

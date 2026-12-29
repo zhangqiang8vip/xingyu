@@ -181,7 +181,7 @@ func (c *ChatService) AskStream(ctx context.Context, pc *domain.PrincipalContext
 }
 
 func (c *ChatService) streamLLM(ctx context.Context, question, contextBlock string, onDelta func(string)) error {
-	return c.streamLLMWithSystem(ctx, "你是 XINGYU 知识库问答助手。严格仅基于提供的带编号证据回答问题，使用 [1]、[2] 格式标注来源，不得编造未提供的信息。", question, contextBlock, onDelta)
+	return c.streamLLMWithSystem(ctx, "Answer in the language of the question, defaulting to English. Use only the numbered XINGYU evidence. Cite [1], [2] and state when evidence is insufficient.", question, contextBlock, onDelta)
 }
 
 func (c *ChatService) streamLLMWithSystem(ctx context.Context, systemPrompt, question, contextBlock string, onDelta func(string)) error {
@@ -190,7 +190,7 @@ func (c *ChatService) streamLLMWithSystem(ctx context.Context, systemPrompt, que
 		"stream": true,
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": fmt.Sprintf("参考证据：\n%s\n\n问题：%s", contextBlock, question)},
+			{"role": "user", "content": fmt.Sprintf("Evidence:\n%s\n\nQuestion: %s", contextBlock, question)},
 		},
 		"temperature": 0.2,
 	}

@@ -107,7 +107,7 @@ def migrate(conn: sqlite3.Connection, client: EngineClient, handle: str, dry_run
     if table_exists(conn, "site_settings"):
         row = conn.execute("SELECT * FROM site_settings LIMIT 1").fetchone()
         if row:
-            title = row["brand_name"] if "brand_name" in row.keys() else "星屿"
+            title = row["brand_name"] if "brand_name" in row.keys() else "XINGYU"
             subtitle = row["description"] if "description" in row.keys() else ""
             print(f"[site] title={title!r}")
             if not dry_run:
@@ -174,7 +174,7 @@ def migrate(conn: sqlite3.Connection, client: EngineClient, handle: str, dry_run
             existing_spaces[name] = created["id"]
         return created["id"]
 
-    blog_space_id = ensure_space("公开博客", "public-blog")
+    blog_space_id = ensure_space("Public blog", "public-blog")
     space_id_map: dict[int, str] = {}
     if table_exists(conn, "spaces"):
         # Multi-pass topological insert so arbitrary nesting depth preserves parent_space_id
@@ -216,7 +216,7 @@ def migrate(conn: sqlite3.Connection, client: EngineClient, handle: str, dry_run
             content = row["content"] or ""
             status = row["status"]
             old_space_id = row["space_id"]
-            cat_name = cat_by_id.get(row["category_id"], "随笔")
+            cat_name = cat_by_id.get(row["category_id"], "Notes")
 
             target_space_id = space_id_map.get(old_space_id, blog_space_id) if old_space_id else blog_space_id
             is_public = old_space_id is None and status == "published"

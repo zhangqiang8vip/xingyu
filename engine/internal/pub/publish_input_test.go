@@ -31,7 +31,7 @@ func TestNormalizePublishInput(t *testing.T) {
 		Slug:         "  My-Post_1.2  ",
 		Visibility:   " PUBLIC ",
 		CanonicalURL: " https://example.com/posts/1?x=1 ",
-		Authors:      []AuthorCredit{{PrincipalID: uuid.New(), DisplayName: " 张鑫淼 ", Role: " EDITOR ", ContributionNote: " note "}},
+		Authors:      []AuthorCredit{{PrincipalID: uuid.New(), DisplayName: " \u5f20\u946b\u6dfc ", Role: " EDITOR ", ContributionNote: " note "}},
 	})
 	if err != nil {
 		t.Fatalf("valid input rejected: %v", err)
@@ -39,7 +39,7 @@ func TestNormalizePublishInput(t *testing.T) {
 	if got.Slug != "My-Post_1.2" || got.Visibility != "public" || got.CanonicalURL != "https://example.com/posts/1?x=1" {
 		t.Fatalf("normalized input = %+v", got)
 	}
-	if len(got.Authors) != 1 || got.Authors[0].DisplayName != "张鑫淼" || got.Authors[0].Role != "editor" || got.Authors[0].ContributionNote != "note" {
+	if len(got.Authors) != 1 || got.Authors[0].DisplayName != "\u5f20\u946b\u6dfc" || got.Authors[0].Role != "editor" || got.Authors[0].ContributionNote != "note" {
 		t.Fatalf("normalized authors = %+v", got.Authors)
 	}
 	// Empty slug (auto-generated later), empty canonical_url, default role and default visibility.
@@ -62,13 +62,13 @@ func TestNormalizePublishInput(t *testing.T) {
 	if _, err := NormalizePublishInput(PublishInput{
 		Slug:         strings.Repeat("a", 80),
 		CanonicalURL: "http://example.com/" + strings.Repeat("x", 2048-len("http://example.com/")),
-		Authors:      []AuthorCredit{{DisplayName: strings.Repeat("名", 200), Role: "ai_assisted", ContributionNote: strings.Repeat("注", 500)}},
+		Authors:      []AuthorCredit{{DisplayName: strings.Repeat("\u540d", 200), Role: "ai_assisted", ContributionNote: strings.Repeat("\u6ce8", 500)}},
 	}); err != nil {
 		t.Fatalf("boundary values rejected: %v", err)
 	}
 
 	const slugErr = "slug must be 1-80 characters of letters, digits, '.', '_' or '-' and start with a letter or digit"
-	for _, bad := range []string{"has space", "a/b", "-leading", "_leading", ".hidden", "中文", "a?b", strings.Repeat("a", 81)} {
+	for _, bad := range []string{"has space", "a/b", "-leading", "_leading", ".hidden", "\u4e2d\u6587", "a?b", strings.Repeat("a", 81)} {
 		_, err := NormalizePublishInput(PublishInput{Slug: bad})
 		assertBad(t, "slug "+bad, err, slugErr)
 	}
@@ -88,13 +88,13 @@ func TestNormalizePublishInput(t *testing.T) {
 	_, err = NormalizePublishInput(PublishInput{Authors: []AuthorCredit{{DisplayName: "  "}}})
 	assertBad(t, "empty display_name", err, "authors[0].display_name is required")
 
-	_, err = NormalizePublishInput(PublishInput{Authors: []AuthorCredit{{DisplayName: "A"}, {DisplayName: strings.Repeat("名", 201)}}})
+	_, err = NormalizePublishInput(PublishInput{Authors: []AuthorCredit{{DisplayName: "A"}, {DisplayName: strings.Repeat("\u540d", 201)}}})
 	assertBad(t, "long display_name", err, "authors[1].display_name too long (max 200 characters)")
 
 	_, err = NormalizePublishInput(PublishInput{Authors: []AuthorCredit{{DisplayName: "A", Role: "owner"}}})
 	assertBad(t, "bad role", err, "authors[0].role must be one of author, co_author, editor, ai_assisted")
 
-	_, err = NormalizePublishInput(PublishInput{Authors: []AuthorCredit{{DisplayName: "A", ContributionNote: strings.Repeat("注", 501)}}})
+	_, err = NormalizePublishInput(PublishInput{Authors: []AuthorCredit{{DisplayName: "A", ContributionNote: strings.Repeat("\u6ce8", 501)}}})
 	assertBad(t, "long note", err, "authors[0].contribution_note too long (max 500 characters)")
 }
 

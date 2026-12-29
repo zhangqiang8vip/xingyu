@@ -58,20 +58,20 @@ func TestSCIMProvisionAndPatchBounds(t *testing.T) {
 	_, err = svc.ProvisionSCIMUser(ctx, tid, "not-an-email", "Name", true)
 	expectCommerceErr(t, err, http.StatusBadRequest, "userName must be a valid email")
 
-	_, err = svc.ProvisionSCIMUser(ctx, tid, "user@example.com", strings.Repeat("名", 86), true)
+	_, err = svc.ProvisionSCIMUser(ctx, tid, "user@example.com", strings.Repeat("\u540d", 86), true)
 	expectCommerceErr(t, err, http.StatusBadRequest, "displayName must be at most 256 bytes")
 
 	if !panics(func() {
-		_, _ = svc.ProvisionSCIMUser(ctx, tid, strings.Repeat("a", scimEmailMaxBytes-6)+"@x.com", strings.Repeat("名", 85), true)
+		_, _ = svc.ProvisionSCIMUser(ctx, tid, strings.Repeat("a", scimEmailMaxBytes-6)+"@x.com", strings.Repeat("\u540d", 85), true)
 	}) {
 		t.Fatal("expected SCIM user at cap to pass validation and reach the database")
 	}
 
-	over := strings.Repeat("名", 86)
+	over := strings.Repeat("\u540d", 86)
 	_, err = svc.PatchSCIMUser(ctx, tid, uuid.New(), &over, nil)
 	expectCommerceErr(t, err, http.StatusBadRequest, "displayName must be at most 256 bytes")
 
-	exact := strings.Repeat("名", 85)
+	exact := strings.Repeat("\u540d", 85)
 	if !panics(func() { _, _ = svc.PatchSCIMUser(ctx, tid, uuid.New(), &exact, nil) }) {
 		t.Fatal("expected PATCH displayName at cap to pass validation and reach the database")
 	}

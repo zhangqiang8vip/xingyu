@@ -61,7 +61,7 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 		}
 	}
 
-	cs := compactSpaces([]space.Space{{ID: uuid.New(), TenantID: uuid.New(), Name: "研发", Slug: "eng"}})
+	cs := compactSpaces([]space.Space{{ID: uuid.New(), TenantID: uuid.New(), Name: "\u7814\u53d1", Slug: "eng"}})
 	if _, hasTenant := cs[0]["tenant_id"]; hasTenant {
 		t.Fatal("compactSpaces should omit tenant_id")
 	}
@@ -252,18 +252,18 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 }
 
 func TestContextPackTokenEstimationAndTruncation(t *testing.T) {
-	if got := estimateTokens("你好世界"); got != 4 {
+	if got := estimateTokens("\u4f60\u597d\u4e16\u754c"); got != 4 {
 		t.Fatalf("expected 4 CJK tokens, got %d", got)
 	}
 	if got := estimateTokens("abcdefgh"); got != 2 {
 		t.Fatalf("expected 2 ASCII tokens, got %d", got)
 	}
-	cut, truncated := truncateToTokenBudget("你好世界", 2)
-	if !truncated || cut != "你好…" {
+	cut, truncated := truncateToTokenBudget("\u4f60\u597d\u4e16\u754c", 2)
+	if !truncated || cut != "\u4f60\u597d…" {
 		t.Fatalf("unexpected truncation: %q %v", cut, truncated)
 	}
-	full, truncated := truncateToTokenBudget("你好", 2)
-	if truncated || full != "你好" {
+	full, truncated := truncateToTokenBudget("\u4f60\u597d", 2)
+	if truncated || full != "\u4f60\u597d" {
 		t.Fatalf("within-budget string must not truncate: %q %v", full, truncated)
 	}
 }

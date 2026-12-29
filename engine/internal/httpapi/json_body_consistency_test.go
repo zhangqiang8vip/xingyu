@@ -37,9 +37,9 @@ func TestResetPasswordSeparatesParseErrorsFromLengthValidation(t *testing.T) {
 		{"array json", `["x"]`, http.StatusBadRequest, "invalid JSON"},
 		{"wrong type", `{"new_password":12345678}`, http.StatusBadRequest, "invalid JSON"},
 		{"oversized", strings.Repeat("x", resetPasswordBodyMaxBytes+1), http.StatusRequestEntityTooLarge, "request body too large"},
-		{"empty body keeps length message", ``, http.StatusBadRequest, "新密码不少于 8 位"},
-		{"empty object keeps length message", `{}`, http.StatusBadRequest, "新密码不少于 8 位"},
-		{"short password", `{"token":"t","new_password":"short"}`, http.StatusBadRequest, "新密码不少于 8 位"},
+		{"empty body keeps length message", ``, http.StatusBadRequest, "New password must be at least 8 characters"},
+		{"empty object keeps length message", `{}`, http.StatusBadRequest, "New password must be at least 8 characters"},
+		{"short password", `{"token":"t","new_password":"short"}`, http.StatusBadRequest, "New password must be at least 8 characters"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,7 +135,7 @@ func TestRetractMessageSeparatesParseErrorsBeforeDB(t *testing.T) {
 		{"array json", `["x"]`, http.StatusBadRequest, "invalid JSON"},
 		{"wrong type", `{"reason":123}`, http.StatusBadRequest, "invalid JSON"},
 		{"oversized", `{"reason":"` + strings.Repeat("x", messageRetractBodyMaxBytes) + `"}`, http.StatusRequestEntityTooLarge, "request body too large"},
-		{"valid json but reason too long", `{"reason":"` + strings.Repeat("长", 201) + `"}`, http.StatusBadRequest, "reason too long"},
+		{"valid json but reason too long", `{"reason":"` + strings.Repeat("\u957f", 201) + `"}`, http.StatusBadRequest, "reason too long"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

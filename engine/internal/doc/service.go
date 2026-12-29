@@ -129,7 +129,7 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 			in.Title = strings.TrimSpace(env.MaskTitle)
 		}
 		if in.Title == "" {
-			in.Title = "🔒 私密文档"
+			in.Title = "🔒 Private document"
 		}
 		in.Summary = ""
 		in.Tags = []string{}
@@ -395,7 +395,7 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	}
 
 	if (in.RequireExactVersion && in.BaseVersion != curVer) || (entryVer > 1 && in.BaseVersion < entryVer) {
-		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "文档已由其他编辑者更新，请重新读取", nil)
+		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "Another editor updated this document. Reload before saving.", nil)
 	}
 	// Enforce write_policy: route to Proposal when required
 	if writePolicy == "all_propose" || (writePolicy == "ai_propose_only" && pc.ActorType == "agent") {

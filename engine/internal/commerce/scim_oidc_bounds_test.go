@@ -20,7 +20,7 @@ func TestBuildOIDCAuthURLRejectsOverlongRedirect(t *testing.T) {
 	for _, over := range []string{
 		strings.Repeat("a", oidcRedirectURIMaxBytes+1),
 		"  " + strings.Repeat("a", oidcRedirectURIMaxBytes+1) + "  ",
-		"https://example.com/cb?x=" + strings.Repeat("号", 700),
+		"https://example.com/cb?x=" + strings.Repeat("\u53f7", 700),
 	} {
 		_, err := svc.BuildOIDCAuthURL(ctx, pid, over)
 		var ae *domain.AppError

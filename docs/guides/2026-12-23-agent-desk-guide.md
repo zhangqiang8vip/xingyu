@@ -1,12 +1,12 @@
 # 工作室（Studio）协作与会话指南（DM / 群聊 / 任务 / 问答 / 引用）
 
-面向星屿（Xingyu）用户与接入 Agent 的操作说明，覆盖 Web 工作室与桌面端（底层 REST `/api/v1/war-room/*` 与 MCP `?toolset=war-room` 保持向后兼容）。
+本指南以 Go 服务提供的 REST 和 MCP 接口为准。后文的客户端操作和发布记录仅供历史参考。
 
-## 1. 入口与视图
+## 1. 服务入口
 
-- 桌面端：左侧导航进入「协作会话」，支持 `全部 / 未读 / 私聊 / 工作室 / 按智能体` 视图切换，以及顶部全文检索会话标题、消息正文、会话 ID 与本机 CLI 会话索引（覆盖 `agy`、`codex`、`claude`、`claude-zh`、`gemini`、`grok`、`opencode`）；右侧面板提供在室成员/模型、会话树与任务列表。
-- Web 端：打开 `https://zhangwansen.click/studio?view=chat`（或 `?view=rooms`；登录后进入；`?demo=1` 可免登录查看演示数据）；窄屏设备点击会话进入消息线程，标题栏返回按钮回到会话列表。
-- 双端共用同一套 REST/MCP 会话数据与 SSE 实时事件，任一端的已读、消息、任务状态会实时同步。
+- REST 会话接口沿用 `/api/v1/war-room/*`。
+- MCP 客户端通过 `/mcp?toolset=rooms` 接入，使用 `tools/list` 查询当前可用工具。
+- 事件订阅使用 `/api/v1/events/stream`，由外部客户端处理展示与断线重连。
 
 ## 2. 会话管理
 

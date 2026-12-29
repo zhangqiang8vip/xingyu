@@ -116,9 +116,9 @@ def _local_file_markdown(room: str, agent: str, day: str, entry_block: str) -> s
         f"date: {day}\n"
         "source: xingyu-agent-journal\n"
         "---\n\n"
-        f"# {day} · @{agent} 工作记录（{room}）\n\n"
-        "> 本文件由 Agent 完成后自动写入，并与云端 Tier-2 raw 文档保存同一 Markdown 记录块；"
-        "日/周/月总结由 Curator 统一调度生成。\n\n"
+        f"# {day} · @{agent} work log ({room})\n\n"
+        "> The agent writes the same entry here and in the Tier 2 raw document. "
+        "The curator prepares daily, weekly and monthly summaries.\n\n"
         f"{entry_block.strip()}\n"
     )
 

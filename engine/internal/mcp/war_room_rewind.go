@@ -76,12 +76,12 @@ const (
 	rewindBatchIDMaxBytes    = 64
 )
 
-// HandleRoomRewind 实现多端协作“检查点撤回 / 时间旅行回退”与一键恢复：
-//   - rewind_to  : 保留 to_message_id，将同房间同会话其后全部消息软作废，并联动回滚文档/下发本地 Relay 快照恢复单；
-//   - retract_one: 撤回单条消息及挂靠其上的未闭合子消息；
-//   - restore    : 按 batch_id 一键撤销回退（恢复被作废消息与文档版本）。
+// HandleRoomRewind processes checkpoint and timeline recovery requests.
+// rewind_to keeps the target message.
+// retract_one retracts a single message and pending direct replies.
+// restore reverses a previous batch.
 //
-// 纯参数校验（room/session/reason/batch_id/action/mode）先于数据库可用性检查执行，畸形输入一律 400。
+// Validate identifiers and reason before accessing storage.
 func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
@@ -258,7 +258,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 			}
 			rows.Close()
 		} else {
-			// retract_one: 撤回目标单条消息及其直属 reply_to_id 派生子消息，锚点时间回到其紧邻前驱
+			// Retract only the target and its direct replies.
 			cutoffTime = aCreated.Add(-time.Millisecond)
 			var pFrom, pTo string
 			var pMetaBytes []byte
@@ -319,7 +319,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 			}
 		}
 
-		// 若模式包含知识库文档回滚，顺带定位同房间一/二级空间下在截止时间之后新建或更新的文档
+		// Find affected project and log documents after the cutoff.
 		if mode == "messages_and_docs" || mode == "full" {
 			roomSlug := slugifyRoomSQL(room)
 			drows, derr := tx.Query(ctx, `
@@ -356,7 +356,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 		return nil, err
 	}
 
-	// 第 4 层：回滚知识库文档版本（或将回退点后新建草稿归档）
+	// Restore document versions or archive newly created drafts.
 	docRollbacks := make([]map[string]any, 0)
 	if (mode == "messages_and_docs" || mode == "full") && s.docSvc != nil && len(docIDs) > 0 {
 		for _, did := range docIDs {
@@ -394,7 +394,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 		}
 	}
 
-	// 写入 checkpoint 控制/审计事件（full 模式设为 open 等待本地 Relay 执行代码与 CLI 会话回退）
+	// Record checkpoint control and audit events.
 	cpStatus := "done"
 	if mode == "full" {
 		cpStatus = "open"

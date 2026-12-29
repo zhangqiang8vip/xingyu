@@ -164,7 +164,7 @@ func (s *Service) putSearchResultCache(key string, resp *SearchResponse) {
 	s.searchCacheMu.Unlock()
 }
 
-// normalizeEmbedCacheKey canonicalizes whitespace/case so "Xingyu  部署" and "xingyu 部署"
+// normalizeEmbedCacheKey normalizes equivalent query forms.
 // share one cached query embedding.
 func normalizeEmbedCacheKey(q string) string {
 	return strings.ToLower(strings.Join(strings.Fields(q), " "))
@@ -312,20 +312,20 @@ func candidateCountKey(tenantID uuid.UUID, spaces []uuid.UUID) string {
 // --- query cleaning -------------------------------------------------------------------------
 
 // queryStopPhrases are interrogative / filler phrases stripped before tokenization so generic
-// words like "怎么" or "如何" neither dilute BM25 scoring nor trigger title heading boosts
-// (e.g. a doc heading "怎么打包" should not match a query "录像回放怎么办").
+// Question fillers should neither dilute a query
+// nor remove meaningful terms from document headings.
 // Longest phrases come first.
 var queryStopPhrases = []string{
-	"可不可以", "怎么办", "怎么样", "为什么", "是什么", "能不能", "有没有", "是不是",
-	"怎么", "怎样", "如何", "什么", "为何", "哪些", "哪个", "哪里", "请问", "帮我", "帮忙",
-	"一下", "一个", "这个", "那个", "可以", "能否", "是否", "应该", "需要", "关于", "对于",
-	"时候", "东西", "问题", "方法", "具体", "直接",
+	"\u53ef\u4e0d\u53ef\u4ee5", "\u600e\u4e48\u529e", "\u600e\u4e48\u6837", "\u4e3a\u4ec0\u4e48", "\u662f\u4ec0\u4e48", "\u80fd\u4e0d\u80fd", "\u6709\u6ca1\u6709", "\u662f\u4e0d\u662f",
+	"\u600e\u4e48", "\u600e\u6837", "\u5982\u4f55", "\u4ec0\u4e48", "\u4e3a\u4f55", "\u54ea\u4e9b", "\u54ea\u4e2a", "\u54ea\u91cc", "\u8bf7\u95ee", "\u5e2e\u6211", "\u5e2e\u5fd9",
+	"\u4e00\u4e0b", "\u4e00\u4e2a", "\u8fd9\u4e2a", "\u90a3\u4e2a", "\u53ef\u4ee5", "\u80fd\u5426", "\u662f\u5426", "\u5e94\u8be5", "\u9700\u8981", "\u5173\u4e8e", "\u5bf9\u4e8e",
+	"\u65f6\u5019", "\u4e1c\u897f", "\u95ee\u9898", "\u65b9\u6cd5", "\u5177\u4f53", "\u76f4\u63a5",
 }
 
 // stripQueryFillers removes standalone filler phrases from a query. A phrase embedded in a
-// meaningful compound is preserved (e.g. "使用方法" keeps 方法, "不需要" keeps 需要) so the
+// Preserve compounds that would lose meaning after filtering.
 // global replacement cannot flip a query's meaning. Returns the original query when stripping
-// would leave nothing (e.g. the query is literally "怎么办").
+// Keep the original when filtering removes every term.
 func stripQueryFillers(q string) string {
 	out := q
 	for _, p := range queryStopPhrases {
@@ -367,16 +367,16 @@ func protectStopPhrase(r []rune, idx int, phrase string) bool {
 		next = r[idx+len([]rune(phrase))]
 	}
 	switch phrase {
-	case "需要":
-		return prev == '不' || prev == '无' || next == '性'
-	case "可以":
-		return prev == '不' || prev == '还' || next == '性'
-	case "方法":
-		return prev == '用' || prev == '解' || prev == '做' || prev == '想' || prev == '办'
-	case "一个":
-		return prev == '第' || prev == '另' || prev == '每'
-	case "什么":
-		return prev == '没'
+	case "\u9700\u8981":
+		return prev == '\u4e0d' || prev == '\u65e0' || next == '\u6027'
+	case "\u53ef\u4ee5":
+		return prev == '\u4e0d' || prev == '\u8fd8' || next == '\u6027'
+	case "\u65b9\u6cd5":
+		return prev == '\u7528' || prev == '\u89e3' || prev == '\u505a' || prev == '\u60f3' || prev == '\u529e'
+	case "\u4e00\u4e2a":
+		return prev == '\u7b2c' || prev == '\u53e6' || prev == '\u6bcf'
+	case "\u4ec0\u4e48":
+		return prev == '\u6ca1'
 	}
 	return false
 }
@@ -393,30 +393,30 @@ func QueryTokensForSearch(q string) string {
 
 // querySynonymGroups maps domain vocabulary across Chinese/English and common alternative
 // wordings. If any term of a group is mentioned in the query, the remaining terms are appended
-// to the BM25 query (and to the lexical coverage guard) so "报警推送怎么配" also finds docs that
-// only say "告警通知"/"alarm notify". Groups are symmetric; keep them precise — generic words
-// like "问题/方法" or overly broad English tokens ("key", "image") must not appear here.
+// to the BM25 query and lexical reranking.
+// Include synonyms such as alert and alarm.
+// Exclude vague terms and overly broad English words.
 var querySynonymGroups = [][]string{
-	{"告警", "报警", "预警", "alarm", "alert"},
-	{"发送", "发布", "触发", "send", "publish", "trigger"},
-	{"推送", "通知", "notify", "notification"},
-	{"部署", "上线", "发布", "deploy", "release"},
-	{"端口", "port"},
-	{"证书", "cert", "certificate"},
-	{"网关", "gateway"},
-	{"登录", "登陆", "login"},
-	{"录像", "回放", "rtsp", "playback"},
-	{"数据库", "postgres", "postgresql", "paradedb"},
-	{"索引", "index"},
-	{"缓存", "cache"},
-	{"配置", "config", "configuration"},
-	{"加密", "解密", "encrypt", "decrypt"},
-	{"权限", "鉴权", "acl", "permission"},
-	{"报错", "错误", "error"},
-	{"密钥", "私钥", "privatekey"},
-	{"日志", "log", "logs"},
-	{"重启", "restart"},
-	{"升级", "upgrade"},
+	{"\u544a\u8b66", "\u62a5\u8b66", "\u9884\u8b66", "alarm", "alert"},
+	{"\u53d1\u9001", "\u53d1\u5e03", "\u89e6\u53d1", "send", "publish", "trigger"},
+	{"\u63a8\u9001", "\u901a\u77e5", "notify", "notification"},
+	{"\u90e8\u7f72", "\u4e0a\u7ebf", "\u53d1\u5e03", "deploy", "release"},
+	{"\u7aef\u53e3", "port"},
+	{"\u8bc1\u4e66", "cert", "certificate"},
+	{"\u7f51\u5173", "gateway"},
+	{"\u767b\u5f55", "\u767b\u9646", "login"},
+	{"\u5f55\u50cf", "\u56de\u653e", "rtsp", "playback"},
+	{"\u6570\u636e\u5e93", "postgres", "postgresql", "paradedb"},
+	{"\u7d22\u5f15", "index"},
+	{"\u7f13\u5b58", "cache"},
+	{"\u914d\u7f6e", "config", "configuration"},
+	{"\u52a0\u5bc6", "\u89e3\u5bc6", "encrypt", "decrypt"},
+	{"\u6743\u9650", "\u9274\u6743", "acl", "permission"},
+	{"\u62a5\u9519", "\u9519\u8bef", "error"},
+	{"\u5bc6\u94a5", "\u79c1\u94a5", "privatekey"},
+	{"\u65e5\u5fd7", "log", "logs"},
+	{"\u91cd\u542f", "restart"},
+	{"\u5347\u7ea7", "upgrade"},
 }
 
 func isCJKTerm(s string) bool {
@@ -481,7 +481,7 @@ func BM25QueryTokens(q string) string {
 
 // BM25ExpandedQueryTokens returns the primary tokens plus synonym expansions. It is used only as
 // a recall fallback when the primary BM25 search returns too few candidates (e.g. the doc uses
-// "告警通知" while the query says "报警推送").
+// notification vocabulary can vary between queries and documents.
 func BM25ExpandedQueryTokens(q string) string {
 	base := QueryTokensForSearch(q)
 	exp := expansionTerms(q)
@@ -492,14 +492,14 @@ func BM25ExpandedQueryTokens(q string) string {
 }
 
 // trailingGenericTerms are bigrams/trigrams left over from colloquial phrasing that carry no
-// retrieval signal even after phrase stripping (e.g. "出来" from "调不出来").
+// Retain the original signal after phrase expansion.
 var trailingGenericTerms = map[string]bool{
-	"出来": true, "不起": true, "起来": true, "下来": true, "上去": true, "不了": true, "得到": true,
-	"知道": true, "觉得": true, "告诉": true, "看看": true, "试试": true, "的话": true, "这边": true,
-	"那边": true, "这里": true, "那里": true, "现在": true, "已经": true, "还是": true, "或者": true,
-	"但是": true, "因为": true, "所以": true, "如果": true, "然后": true, "就是": true, "只是": true,
-	"不是": true, "没有": true, "以及": true, "进行": true, "通过": true, "使用": true, "这个": true,
-	"那个": true, "我们": true, "你们": true, "他们": true, "自己": true, "时候": true, "东西": true,
+	"\u51fa\u6765": true, "\u4e0d\u8d77": true, "\u8d77\u6765": true, "\u4e0b\u6765": true, "\u4e0a\u53bb": true, "\u4e0d\u4e86": true, "\u5f97\u5230": true,
+	"\u77e5\u9053": true, "\u89c9\u5f97": true, "\u544a\u8bc9": true, "\u770b\u770b": true, "\u8bd5\u8bd5": true, "\u7684\u8bdd": true, "\u8fd9\u8fb9": true,
+	"\u90a3\u8fb9": true, "\u8fd9\u91cc": true, "\u90a3\u91cc": true, "\u73b0\u5728": true, "\u5df2\u7ecf": true, "\u8fd8\u662f": true, "\u6216\u8005": true,
+	"\u4f46\u662f": true, "\u56e0\u4e3a": true, "\u6240\u4ee5": true, "\u5982\u679c": true, "\u7136\u540e": true, "\u5c31\u662f": true, "\u53ea\u662f": true,
+	"\u4e0d\u662f": true, "\u6ca1\u6709": true, "\u4ee5\u53ca": true, "\u8fdb\u884c": true, "\u901a\u8fc7": true, "\u4f7f\u7528": true, "\u8fd9\u4e2a": true,
+	"\u90a3\u4e2a": true, "\u6211\u4eec": true, "\u4f60\u4eec": true, "\u4ed6\u4eec": true, "\u81ea\u5df1": true, "\u65f6\u5019": true, "\u4e1c\u897f": true,
 }
 
 // --- heading / lexical scoring ---------------------------------------------------------------
@@ -521,7 +521,7 @@ func headingTerms(query string) []string {
 }
 
 // coreTerms is headingTerms plus synonym expansions: the set used by the lexical precision guard
-// so a candidate that only matches a synonym ("报警" for query "告警") is not treated as noise.
+// so matching a filler alone does not raise a result.
 func coreTerms(query string) []string {
 	terms := headingTerms(query)
 	seen := make(map[string]bool, len(terms))
@@ -560,14 +560,14 @@ func lexicalMatchCounts(h SearchHit, headTerms, lexTerms []string) (headMatched,
 
 // candidateScore combines RRF ranks with a heading boost and a lexical precision guard.
 //   - heading boost: up to +20% when original query terms appear in title/ast_path
-//     (e.g. heading "边缘模拟告警接口")
+// Prefer headings that cover the subject.
 //   - lexical guard: a BM25-only candidate (not present in vector results) that contains none of
 //     the core query terms (incl. synonyms) in its text is demoted — it only matched leftover
 //     unigrams/fillers.
 //   - concept completeness: when a multi-concept query has a candidate matching every concept
-//     (exact term or proximity-verified domain synonym, e.g. 发送告警 -> 通道发布告警成功), that
+// Require an exact or proximity-verified match.
 //     candidate gets a strong boost so a high-frequency partial match (e.g. a screenshot list that
-//     only repeats 卫健委/告警) cannot beat the chunk that actually answers all parts of the query.
+// Do not promote repeated generic terms.
 func candidateScore(rBM25, rVec, headMatched, contentMatched, nHeadTerms, nCoreTerms, conceptMatched, conceptCount int) float64 {
 	score := 0.0
 	if rBM25 > 0 {
@@ -584,7 +584,7 @@ func candidateScore(rBM25, rVec, headMatched, contentMatched, nHeadTerms, nCoreT
 		if contentMatched == 0 && nCoreTerms >= 2 {
 			score *= lexicalNoOverlapPenalty
 		} else if conceptCount >= 2 && conceptMatched == 0 {
-			// A single synonym somewhere in the text (e.g. "发布" in a packaging guide) can
+			// An isolated synonym cannot establish relevance.
 			// satisfy the raw core-term guard; still demote BM25-only hits that cover none of
 			// the query concepts.
 			score *= lexicalNoOverlapPenalty
@@ -610,8 +610,8 @@ func conceptCoverageFactor(matched, total int) float64 {
 }
 
 // queryConcept is one semantic unit of a query. Exact variants match anywhere in the hit text;
-// synonyms (domain vocabulary swaps such as 发送 -> 发布/触发) must appear near another concept's
-// variant so an unrelated "手册未发布 … 告警表" sentence does not count as "发送告警".
+// Treat domain synonyms as alternatives.
+// Avoid matching unrelated occurrences far apart.
 type queryConcept struct {
 	exact    []string
 	synonyms []string
@@ -620,11 +620,11 @@ type queryConcept struct {
 const conceptProximityWindowBytes = 24 // ~8 CJK characters in UTF-8
 
 // queryConcepts splits a cleaned query into semantic units:
-//   - synonym-group triggers in a field become concepts (e.g. "报警推送" -> alarm + push)
-//   - remaining non-filler segments become exact concepts (e.g. "卫健委")
+// Match synonym triggers within a field.
+// Keep non-filler terms as anchors.
 //
 // Synonyms are emitted only in the query language (CJK triggers -> CJK synonyms) so English code
-// identifiers like publish.do in an MQTT chunk do not accidentally satisfy a Chinese 发送 concept.
+// Preserve code identifiers such as publish.do.
 func queryConcepts(query string) []queryConcept {
 	cleaned := strings.TrimSpace(stripQueryFillers(query))
 	fields := strings.Fields(cleaned)
@@ -945,7 +945,7 @@ type fusedCandidate struct {
 
 // fuseHybridHits merges BM25 and vector candidate lists with Reciprocal Rank Fusion (k=60) and
 // applies a heading/title lexical boost: when several query terms appear in ast_path/title
-// (e.g. section heading "边缘模拟告警接口"), that hit outranks incidental body matches
+// Prefer matching section headings.
 // (e.g. a change log that merely mentions the same words).
 func fuseHybridHits(bm25Hits, vecHits []SearchHit, query string, topK int) []SearchHit {
 	byID := make(map[uuid.UUID]*fusedCandidate, len(bm25Hits)+len(vecHits))
@@ -1211,7 +1211,7 @@ func normalizeSpaceKey(s string) string {
 }
 
 // spaceSlugKeys returns distinctive latin tokens of a slug (len >= 4, not generic).
-// E.g. "xingyu-war-room-log" -> ["xingyu", "room"]; "卫健委-65" -> nil.
+// Split hyphenated project slugs into searchable parts.
 func spaceSlugKeys(slug string) []string {
 	var keys []string
 	for _, part := range strings.FieldsFunc(strings.ToLower(slug), func(r rune) bool {
@@ -1272,7 +1272,7 @@ func (s *Service) spaceMetas(ctx context.Context, tenantID uuid.UUID, ids []uuid
 }
 
 // autoScopeSpaces returns the readable spaces whose name or distinctive slug token is explicitly
-// mentioned in the query (e.g. query "卫健委 告警 发送" -> the 卫健委 space; "xingyu 部署" ->
+// Require explicit query evidence for project names.
 // xingyu spaces). An empty result means "no explicit space mention — search everything".
 // Only spaces already in the caller's readable set are ever returned (ACL boundary unchanged).
 func (s *Service) autoScopeSpaces(ctx context.Context, tenantID uuid.UUID, readable []uuid.UUID, query string) []uuid.UUID {

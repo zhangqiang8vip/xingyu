@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	previewLinkLabelDefault  = "限时审阅链接"
+	previewLinkLabelDefault  = "Time-limited review link"
 	previewLinkLabelMaxRunes = 120
 	previewLinkTTLHoursDef   = 72
 	previewLinkTTLHoursMax   = 720

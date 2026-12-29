@@ -48,7 +48,7 @@ func conversationMentionNotifyTargets(sender uuid.UUID, mentionUsers []string, m
 }
 
 // excludeMutedNotifyTargets drops humans whose conversation membership has notify_muted set
-// (免打扰): they remain mentionable and still see the mention metadata, but no in-app
+// (muted) remain addressable without receiving alerts.
 // conversation.mention notification is created for them. Order is preserved.
 func excludeMutedNotifyTargets(targets []uuid.UUID, muted map[uuid.UUID]bool) []uuid.UUID {
 	if len(targets) == 0 || len(muted) == 0 {
@@ -81,21 +81,21 @@ func conversationMentionSnippet(body string) string {
 func conversationMentionNotification(senderName, convTitle, convKind string, mentionAll bool, body string) (string, string) {
 	sender := strings.TrimSpace(senderName)
 	if sender == "" {
-		sender = "成员"
+		sender = "Member"
 	}
 	label := strings.TrimSpace(convTitle)
 	if label == "" {
 		if strings.EqualFold(strings.TrimSpace(convKind), "dm") {
-			label = "单聊"
+			label = "Direct message"
 		} else {
-			label = "群聊"
+			label = "Group chat"
 		}
 	}
-	action := "@ 了你"
+	action := "mentioned you"
 	if mentionAll {
-		action = "@ 了所有人"
+		action = "mentioned everyone"
 	}
-	return fmt.Sprintf("%s 在「%s」%s", sender, label, action), conversationMentionSnippet(body)
+	return fmt.Sprintf("%s in %s: %s", sender, label, action), conversationMentionSnippet(body)
 }
 
 // notifyConversationMentions writes conversation.mention rows into the notification center for

@@ -126,7 +126,7 @@ def get_saved_session(session_key: str) -> str | None:
 
 
 def get_latest_agent_session_id(agent: str) -> str | None:
-    """返回指定 CLI 最近一次写入注册表的 native_session_id，用于判断单窗口外部桥接（如 claude-us）是否仍处于同一会话上下文。"""
+    """Return the latest native session ID to detect external session changes."""
     target = (agent or "").strip().lower()
     if not target:
         return None
@@ -490,7 +490,7 @@ def _scan_agy_sessions(repo_dir: Path | None = None, limit: int = 30) -> list[di
         out.append({
             "agent": "agy",
             "id": sid,
-            "title": title or f"Antigravity 会话 {sid[:8]}",
+            "title": title or f"Antigravity session {sid[:8]}",
             "xy_tagged": bool(parse_xy_title(title)),
             "cwd": cwd,
             "updated_at": updated,
@@ -596,7 +596,7 @@ def _scan_grok_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
                 except Exception:
                     pass
         sid = str(info.get("id") or sdir.name).strip()
-        title = title or snippet or f"Grok 会话 {sid.replace('-', '')[-8:]}"
+        title = title or snippet or f"Grok session {sid.replace('-', '')[-8:]}"
         updated = str(summary.get("updated_at") or summary.get("last_active_at") or "").strip() or _mtime_iso(sp if sp.is_file() else sdir)
         results.append({
             "agent": "grok",
@@ -859,7 +859,7 @@ def _scan_claude_zh_sessions(repo_dir: Path, limit: int = 30) -> list[dict]:
             if not isinstance(obj, dict):
                 obj = {}
             raw_name = str(obj.get("name") or "").strip()
-            title = str(obj.get("nameZh") or "").strip() or title_map.get(raw_name, "") or raw_name or f"Claude ZH 会话 {sid_s[-8:]}"
+            title = str(obj.get("nameZh") or "").strip() or title_map.get(raw_name, "") or raw_name or f"Claude ZH session {sid_s[-8:]}"
             msgs = obj.get("messages") if isinstance(obj.get("messages"), list) else []
             snippet = ""
             for m in msgs:
@@ -891,7 +891,7 @@ def _scan_claude_zh_sessions(repo_dir: Path, limit: int = 30) -> list[dict]:
 def _detail_claude_zh(sid: str, repo_dir: Path, full: bool = False) -> dict:
     db = CLAUDE_ZH_CACHE_DB
     if not db.is_file():
-        return {"error": f"未找到 Claude ZH 会话库：{db}"}
+        return {"error": f"Claude ZH session store not found: {db}"}
     con = None
     try:
         try:
@@ -900,7 +900,7 @@ def _detail_claude_zh(sid: str, repo_dir: Path, full: bool = False) -> dict:
             con = sqlite3.connect(str(db), timeout=2)
         row = con.execute("SELECT saved_at, data FROM session_history WHERE uuid = ?", (sid,)).fetchone()
         if not row:
-            return {"error": f"未找到 Claude ZH 会话：{sid}"}
+            return {"error": f"Claude ZH session not found: {sid}"}
         saved_at, raw_json = row
         obj = json.loads(raw_json) if isinstance(raw_json, str) else {}
         if not isinstance(obj, dict):
@@ -914,7 +914,7 @@ def _detail_claude_zh(sid: str, repo_dir: Path, full: bool = False) -> dict:
                     title = str(trow[0]).strip()
             except sqlite3.Error:
                 pass
-        title = title or raw_name or f"Claude ZH 会话 {sid[-8:]}"
+        title = title or raw_name or f"Claude ZH session {sid[-8:]}"
         messages: list[dict] = []
         for m in (obj.get("messages") or []):
             if not isinstance(m, dict):
@@ -930,7 +930,7 @@ def _detail_claude_zh(sid: str, repo_dir: Path, full: bool = False) -> dict:
             res["updated_at"] = _ms_to_iso_utc(saved_at)
         return res
     except Exception as e:
-        return {"error": f"读取 Claude ZH 会话失败：{e}"}
+        return {"error": f"Could not read Claude ZH session: {e}"}
     finally:
         if con is not None:
             con.close()
@@ -1003,7 +1003,7 @@ def _detail_result(agent: str, sid: str, title: str, cwd: str, storage_path: str
     recent = messages if full else messages[-80:]
     first_user = next((m["text"] for m in messages if m.get("role") == "user" and m.get("text")), "")
     first_line = first_user.splitlines()[0][:90] if first_user else ""
-    final_title = (title or "").strip() or first_line or f"{agent} 会话 {sid[-8:]}"
+    final_title = (title or "").strip() or first_line or f"{agent} session {sid[-8:]}"
     updated = ""
     for m in reversed(messages):
         if m.get("time"):
@@ -1030,7 +1030,7 @@ def _detail_claude(sid: str, repo_dir: Path, full: bool = False) -> dict:
     root = Path.home() / ".claude" / "projects"
     matches = list(root.glob(f"*/{sid}.jsonl")) if root.is_dir() else []
     if not matches:
-        return {"error": f"未找到 Claude 会话文件：{sid}"}
+        return {"error": f"Claude transcript not found: {sid}"}
     fpath = matches[0]
     messages: list[dict] = []
     title = ""
@@ -1075,7 +1075,7 @@ def _detail_codex(sid: str, repo_dir: Path, full: bool = False) -> dict:
             except Exception:
                 continue
     if target is None:
-        return {"error": f"未找到 Codex 会话文件：{sid}"}
+        return {"error": f"Codex transcript not found: {sid}"}
     messages: list[dict] = []
     for line in target.read_text(encoding="utf-8", errors="ignore").splitlines():
         if not line.strip():
@@ -1126,7 +1126,7 @@ def _detail_grok(sid: str, repo_dir: Path, full: bool = False) -> dict:
                     pass
                 break
     if sdir is None:
-        return {"error": f"未找到 Grok 会话目录：{sid}"}
+        return {"error": f"Grok session directory not found: {sid}"}
     sp = sdir / "summary.json"
     summary: dict = {}
     if sp.is_file():
@@ -1162,7 +1162,7 @@ def _detail_dsh(sid: str, repo_dir: Path, full: bool = False) -> dict:
     try:
         import zstandard as zstd  # type: ignore
     except Exception:
-        return {"error": "当前 Python 缺少 zstandard，无法读取 DSH 压缩会话"}
+        return {"error": "Install zstandard to read compressed DSH sessions"}
     root = Path.home() / ".dsh" / "sessions"
     zpath = None
     if root.is_dir():
@@ -1170,7 +1170,7 @@ def _detail_dsh(sid: str, repo_dir: Path, full: bool = False) -> dict:
             zpath = Path(cand)
             break
     if zpath is None:
-        return {"error": f"未找到 DSH 会话文件：{sid}"}
+        return {"error": f"DSH transcript not found: {sid}"}
     header: dict = {}
     cwd = str(repo_dir)
     title = ""
@@ -1217,7 +1217,7 @@ def _detail_dsh(sid: str, repo_dir: Path, full: bool = False) -> dict:
                             role = "user" if t == "user/message" else "assistant"
                             messages.append({"role": role, "text": text, "time": ts})
     except Exception as e:
-        return {"error": f"读取 DSH 会话失败：{e}"}
+        return {"error": f"Could not read DSH session: {e}"}
     return _detail_result("dsh", sid, title, cwd, str(zpath), messages, full=full)
 
 
@@ -1229,7 +1229,7 @@ def _detail_opencode(sid: str, repo_dir: Path, full: bool = False) -> dict:
     dbs.append(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
     db = next((p for p in dbs if p.is_file()), None)
     if db is None:
-        return {"error": "未找到 OpenCode 本地数据库"}
+        return {"error": "OpenCode database not found"}
     messages: list[dict] = []
     title = ""
     cwd = str(repo_dir)
@@ -1278,14 +1278,14 @@ def _detail_opencode(sid: str, repo_dir: Path, full: bool = False) -> dict:
         finally:
             con.close()
     except Exception as e:
-        return {"error": f"读取 OpenCode 会话失败：{e}"}
+        return {"error": f"Could not read OpenCode session: {e}"}
     return _detail_result("opencode", sid, title, cwd, str(db), messages, count, full=full)
 
 
 def _detail_agy(sid: str, repo_dir: Path, full: bool = False) -> dict:
     tf = Path.home() / ".gemini" / "antigravity" / "brain" / sid / ".system_generated" / "logs" / "transcript.jsonl"
     if not tf.is_file():
-        return {"error": f"未找到 Antigravity 会话记录：{sid}"}
+        return {"error": f"Antigravity session not found: {sid}"}
     messages: list[dict] = []
     title = ""
     cwd = "" if _is_all_projects(repo_dir) else str(repo_dir)
@@ -1313,7 +1313,7 @@ def _detail_agy(sid: str, repo_dir: Path, full: bool = False) -> dict:
                 if txt:
                     messages.append({"role": "assistant", "text": txt, "time": ts})
     except Exception as e:
-        return {"error": f"读取 Antigravity 会话失败：{e}"}
+        return {"error": f"Could not read Antigravity session: {e}"}
     return _detail_result("agy", sid, title, cwd, str(tf), messages, full=full)
 
 
@@ -1321,7 +1321,7 @@ def read_session_detail(agent: str, sid: str, repo_dir: Path, full: bool = False
     a = (agent or "").strip().lower()
     sid = (sid or "").strip()
     if not sid:
-        return {"error": "缺少会话 ID"}
+        return {"error": "Missing session ID"}
     try:
         if a == "claude":
             return _detail_claude(sid, repo_dir, full=full)
@@ -1338,8 +1338,8 @@ def read_session_detail(agent: str, sid: str, repo_dir: Path, full: bool = False
         if a == "opencode":
             return _detail_opencode(sid, repo_dir, full=full)
     except Exception as e:
-        return {"error": f"读取会话详情失败：{e}"}
-    return {"error": f"暂不支持读取 {a} 会话详情"}
+        return {"error": f"Could not read session details: {e}"}
+    return {"error": f"Reading session details is unsupported for {a}"}
 
 
 def discover_sessions(repo_dir: Path, agents: list[str] | None = None, limit: int = 15) -> list[dict]:

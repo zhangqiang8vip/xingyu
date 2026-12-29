@@ -153,7 +153,7 @@ func (s *Server) conversationManageCreateInvite(ctx context.Context, pc *domain.
 			Token:            token,
 			RequiresApproval: requiresApproval,
 			MaxUses:          maxUses,
-			JoinPath:         "/studio?view=chat&invite=" + token,
+			JoinPath:         "/api/v1/conversation-invites/" + token,
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO agent_conversation_invites (tenant_id, conversation_id, token, created_by, requires_approval, expires_at, max_uses)
@@ -214,7 +214,7 @@ func (s *Server) conversationManageListInvites(ctx context.Context, pc *domain.P
 			if err := rows.Scan(&it.ID, &it.ConversationID, &it.Token, &it.RequiresApproval, &it.ExpiresAt, &it.MaxUses, &it.Uses, &it.RevokedAt, &it.CreatedAt); err != nil {
 				return err
 			}
-			it.JoinPath = "/studio?view=chat&invite=" + it.Token
+			it.JoinPath = "/api/v1/conversation-invites/" + it.Token
 			invites = append(invites, it)
 		}
 		return rows.Err()

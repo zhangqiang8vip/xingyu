@@ -130,15 +130,15 @@ func (c *ChatService) Ask(ctx context.Context, pc *domain.PrincipalContext, sess
 
 func buildExtractiveAnswer(question string, citations []ChatCitation) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("根据已授权知识库检索结果，关于「%s」的相关依据如下：\n\n", question))
+	sb.WriteString(fmt.Sprintf("Relevant sources for %s:\n\n", question))
 	for _, c := range citations {
-		sb.WriteString(fmt.Sprintf("- **%s** [%d]：%s\n", c.Title, c.Index, c.Snippet))
+		sb.WriteString(fmt.Sprintf("- **%s** [%d]: %s\n", c.Title, c.Index, c.Snippet))
 	}
 	return sb.String()
 }
 
 func (c *ChatService) callLLM(ctx context.Context, question, contextBlock string) (string, error) {
-	return c.callLLMWithSystem(ctx, "你是 XINGYU 知识库问答助手。严格仅基于提供的带编号证据回答问题，使用 [1]、[2] 格式标注来源，不得编造未提供的信息。", question, contextBlock)
+	return c.callLLMWithSystem(ctx, "Answer in the language of the question, defaulting to English. Use only the numbered XINGYU evidence. Cite [1], [2] and state when evidence is insufficient.", question, contextBlock)
 }
 
 func (c *ChatService) callLLMWithSystem(ctx context.Context, systemPrompt, question, contextBlock string) (string, error) {
@@ -146,7 +146,7 @@ func (c *ChatService) callLLMWithSystem(ctx context.Context, systemPrompt, quest
 		"model": c.llmModel,
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": fmt.Sprintf("参考证据：\n%s\n\n问题：%s", contextBlock, question)},
+			{"role": "user", "content": fmt.Sprintf("Evidence:\n%s\n\nQuestion: %s", contextBlock, question)},
 		},
 		"temperature": 0.2,
 	}

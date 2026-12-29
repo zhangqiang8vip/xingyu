@@ -474,7 +474,7 @@ func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContex
 		"elapsed_ms":      time.Since(started).Milliseconds(),
 	}
 	if !includeContent {
-		res["hint"] = "effective 默认只返回轻量 manifest（key/hash/source/version）；需要规则正文或 MCP config 时传 include_content=true，技能正文也可按 content_uri 读取。"
+		res["hint"] = "By default, effective returns key, hash, source and version. Set include_content=true to include rules and MCP config or read each skill via content_uri."
 	}
 	if includeLayers {
 		res["layers"] = layers

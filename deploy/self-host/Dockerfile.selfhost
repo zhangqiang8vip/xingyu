@@ -1,9 +1,11 @@
-FROM golang:1.24-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 WORKDIR /src
 RUN apk add --no-cache git ca-certificates
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY migrations/ migrations/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/xingyu-engine ./cmd/xingyu-engine && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/xingyu-migrate ./cmd/xingyu-migrate
 

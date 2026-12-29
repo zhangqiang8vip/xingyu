@@ -23,7 +23,7 @@ func TestValidateRoomJSONBody(t *testing.T) {
 	overCases := []string{
 		`{"room":"` + strings.Repeat("a", roomKeyMaxBytes+1) + `"}`,
 		`{"room":"  ` + strings.Repeat("a", roomKeyMaxBytes+1) + `  "}`,
-		`{"room":"` + strings.Repeat("房", 43) + `"}`,
+		`{"room":"` + strings.Repeat("\u623f", 43) + `"}`,
 	}
 	for _, body := range overCases {
 		err := validateRoomJSONBody(json.RawMessage(body))

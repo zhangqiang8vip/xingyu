@@ -108,7 +108,7 @@ func TestProductionReadinessFrontendContract(t *testing.T) {
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 
-	boot, err := authSvc.BootstrapAdmin(ctx, "admin@xingyu.local", "xingyu", "星屿主站", "SuperSecret!2026")
+	boot, err := authSvc.BootstrapAdmin(ctx, "admin@xingyu.local", "xingyu", "XINGYU", "SuperSecret!2026")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -201,14 +201,14 @@ func TestProductionReadinessFrontendContract(t *testing.T) {
 	}
 
 	d, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
-		SpaceID: boot.SpaceID, Slug: "prod-doc", Title: "生产基座验收文档",
-		ContentMarkdown: "# 生产基座\n\n第一版正文包含 ParadeDB 索引与 SSE 流式问答。",
+		SpaceID: boot.SpaceID, Slug: "prod-doc", Title: "Production verification",
+		ContentMarkdown: "# Production\n\nFirst version includes ParadeDB index and SSE streaming chat。",
 	})
 	if err != nil {
 		t.Fatalf("create doc: %v", err)
 	}
 	_, _ = docSvc.Update(ctx, adminPC, doc.UpdateInput{
-		DocumentID: d.ID, BaseVersion: 1, ContentMarkdown: "# 生产基座\n\n第二版临时改动。", ChangeSummary: "v2",
+		DocumentID: d.ID, BaseVersion: 1, ContentMarkdown: "# Production\n\nTemporary change。", ChangeSummary: "v2",
 	})
 	rbReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/documents/"+d.ID.String()+"/rollback",
 		bytes.NewBufferString(`{"target_version":1}`))
@@ -226,7 +226,7 @@ func TestProductionReadinessFrontendContract(t *testing.T) {
 	})
 	_ = pubPost
 	cResp, err := http.Post(ts.URL+"/public/v1/sites/xingyu/posts/prod-doc/comments", "application/json",
-		bytes.NewBufferString(`{"guest_name":"Alice","body_text":"生产基座很稳！"}`))
+		bytes.NewBufferString(`{"guest_name":"Alice","body_text":"Production is stable！"}`))
 	if err != nil || cResp.StatusCode != http.StatusCreated {
 		t.Fatalf("submit comment failed: %v %v", cResp, err)
 	}

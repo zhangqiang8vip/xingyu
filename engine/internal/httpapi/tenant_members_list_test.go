@@ -22,7 +22,7 @@ func TestTenantMemberCursorCodec(t *testing.T) {
 	for _, want := range []tenantMemberCursor{
 		{rank: 4, name: "amy", id: id},
 		{rank: 0, name: "", id: id},
-		{rank: 2, name: "张|三|ping", id: id},
+		{rank: 2, name: "\u5f20|\u4e09|ping", id: id},
 	} {
 		raw := encodeTenantMemberCursor(want)
 		if len(raw) > tenantMemberCursorMaxBytes {

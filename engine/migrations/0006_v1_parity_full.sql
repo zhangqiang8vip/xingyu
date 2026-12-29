@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS preview_links (
     tenant_id           UUID NOT NULL REFERENCES tenants(id),
     document_id         UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     token               TEXT NOT NULL UNIQUE,
-    label               TEXT NOT NULL DEFAULT '审阅预览',
+    label               TEXT NOT NULL DEFAULT 'Review preview',
     created_by          UUID REFERENCES principals(id),
     expires_at          TIMESTAMPTZ NOT NULL,
     revoked_at          TIMESTAMPTZ,

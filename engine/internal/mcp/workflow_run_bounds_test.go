@@ -25,10 +25,10 @@ func boundsValidationErr(t *testing.T, err error) (int, string) {
 
 func TestRenderWorkflowRunStepsExpandsVarsAndDefaultsTitle(t *testing.T) {
 	steps := []workflowtpl.Step{
-		{Title: "调研 {{topic}}", Prompt: "请调研 {{topic}} 并给出结论", Agent: "@research"},
-		{Title: "", Prompt: "固定提示", Agent: "", GateQuestion: "是否采用 {{topic}} 方案？", GateOptions: []string{"采用 {{topic}}", "暂缓"}},
+		{Title: "\u8c03\u7814 {{topic}}", Prompt: "\u8bf7\u8c03\u7814 {{topic}} \u5e76\u7ed9\u51fa\u7ed3\u8bba", Agent: "@research"},
+		{Title: "", Prompt: "\u56fa\u5b9a\u63d0\u793a", Agent: "", GateQuestion: "\u662f\u5426\u91c7\u7528 {{topic}} \u65b9\u6848？", GateOptions: []string{"\u91c7\u7528 {{topic}}", "\u6682\u7f13"}},
 	}
-	vars := map[string]string{"topic": "星屿 Agent 台"}
+	vars := map[string]string{"topic": "\u661f\u5c7f Agent \u53f0"}
 	out, err := renderWorkflowRunSteps(steps, vars)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -36,16 +36,16 @@ func TestRenderWorkflowRunStepsExpandsVarsAndDefaultsTitle(t *testing.T) {
 	if len(out) != 2 {
 		t.Fatalf("expected 2 rendered steps, got %d", len(out))
 	}
-	if out[0].Title != "调研 星屿 Agent 台" || out[0].Prompt != "请调研 星屿 Agent 台 并给出结论" || out[0].AgentRaw != "@research" {
+	if out[0].Title != "\u8c03\u7814 \u661f\u5c7f Agent \u53f0" || out[0].Prompt != "\u8bf7\u8c03\u7814 \u661f\u5c7f Agent \u53f0 \u5e76\u7ed9\u51fa\u7ed3\u8bba" || out[0].AgentRaw != "@research" {
 		t.Fatalf("step 1 not expanded correctly: %+v", out[0])
 	}
-	if out[1].Title != "步骤 2" {
-		t.Fatalf("blank title should default to 步骤 2, got %q", out[1].Title)
+	if out[1].Title != "Step 2" {
+		t.Fatalf("expected the fallback title Step 2, got %q", out[1].Title)
 	}
-	if out[1].GateQuestion != "是否采用 星屿 Agent 台 方案？" {
+	if out[1].GateQuestion != "\u662f\u5426\u91c7\u7528 \u661f\u5c7f Agent \u53f0 \u65b9\u6848？" {
 		t.Fatalf("gate question not expanded: %q", out[1].GateQuestion)
 	}
-	if len(out[1].GateOptions) != 2 || out[1].GateOptions[0] != "采用 星屿 Agent 台" || out[1].GateOptions[1] != "暂缓" {
+	if len(out[1].GateOptions) != 2 || out[1].GateOptions[0] != "\u91c7\u7528 \u661f\u5c7f Agent \u53f0" || out[1].GateOptions[1] != "\u6682\u7f13" {
 		t.Fatalf("gate options not expanded: %+v", out[1].GateOptions)
 	}
 }
@@ -53,7 +53,7 @@ func TestRenderWorkflowRunStepsExpandsVarsAndDefaultsTitle(t *testing.T) {
 func TestRenderWorkflowRunStepsPromptCap(t *testing.T) {
 	// Placeholders expand before the cap is measured: 3300 x 30 bytes = 99000 bytes.
 	unit := workflowtpl.Step{Prompt: strings.Repeat("{{a}}", 3300)}
-	vars := map[string]string{"a": strings.Repeat("星", 10)} // 10 runes x 3 bytes = 30 bytes per placeholder
+	vars := map[string]string{"a": strings.Repeat("\u661f", 10)} // 10 runes x 3 bytes = 30 bytes per placeholder
 	_, err := renderWorkflowRunSteps([]workflowtpl.Step{unit}, vars)
 	status, msg := boundsValidationErr(t, err)
 	if status != http.StatusBadRequest {
@@ -78,20 +78,20 @@ func TestRenderWorkflowRunStepsPromptCap(t *testing.T) {
 }
 
 func TestRenderWorkflowRunStepsTitleAndGateCaps(t *testing.T) {
-	vars := map[string]string{"v": strings.Repeat("长", 100)}
+	vars := map[string]string{"v": strings.Repeat("\u957f", 100)}
 	if _, err := renderWorkflowRunSteps([]workflowtpl.Step{{Title: "{{v}}", Prompt: "x"}}, vars); err == nil {
 		t.Fatalf("expected rendered title cap error")
 	} else if _, msg := boundsValidationErr(t, err); msg != "rendered step 1 title is too long (max 80 characters)" {
 		t.Fatalf("unexpected title message: %q", msg)
 	}
 
-	gateVars := map[string]string{"q": strings.Repeat("问", 501)}
+	gateVars := map[string]string{"q": strings.Repeat("\u95ee", 501)}
 	_, err := renderWorkflowRunSteps([]workflowtpl.Step{{Prompt: "x", GateQuestion: "{{q}}"}}, gateVars)
 	if _, msg := boundsValidationErr(t, err); msg != "rendered step 1 gate_question is too long (max 500 characters)" {
 		t.Fatalf("unexpected gate question message: %q", msg)
 	}
 
-	optVars := map[string]string{"o": strings.Repeat("选", 121)}
+	optVars := map[string]string{"o": strings.Repeat("\u9009", 121)}
 	_, err = renderWorkflowRunSteps([]workflowtpl.Step{{Prompt: "x", GateQuestion: "q", GateOptions: []string{"{{o}}"}}}, optVars)
 	if _, msg := boundsValidationErr(t, err); msg != "rendered step 1 gate_options entries must be at most 120 characters" {
 		t.Fatalf("unexpected gate option message: %q", msg)

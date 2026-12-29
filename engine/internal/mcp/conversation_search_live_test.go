@@ -126,7 +126,7 @@ func TestConversationSearchLive(t *testing.T) {
 			return err
 		}
 		// Long body for truncation checks.
-		if _, err := insert(convA, roomA, "human", "deploy-long "+strings.Repeat("星屿搜索长消息。", 80), ""); err != nil {
+		if _, err := insert(convA, roomA, "human", "deploy-long "+strings.Repeat("\u661f\u5c7f\u641c\u7d22\u957f\u6d88\u606f。", 80), ""); err != nil {
 			return err
 		}
 		// A message in convB to use as a cross-conversation cursor when scoping to A.

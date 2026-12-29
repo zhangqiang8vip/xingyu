@@ -305,7 +305,7 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 
 	// Auto space routing: when the caller did not pin spaces and the query explicitly names a
 	// readable space (by name or distinctive slug token), search only that space. This prevents
-	// cross-space false positives (e.g. "xingyu 部署 端口" hitting a 卫健委 manual). If the scoped
+	// Avoid false positives across spaces.
 	// search returns nothing we transparently fall back to searching every readable space.
 	searchSpaces := readableSpaces
 	var autoScoped []uuid.UUID
@@ -462,18 +462,17 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 	}
 
 	var e2eeSess *MCPUnlockSession
-	if cleanPriv := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.E2EEPrivateKey)), "0x"); cleanPriv != "" {
-		if pubHex, pErr := guomi.SM2PublicFromPrivate(cleanPriv); pErr == nil {
-			if fp, fErr := guomi.SM2Fingerprint(pubHex); fErr == nil {
-				if seedHex, sErr := guomi.DeriveSearchSeedHex(cleanPriv); sErr == nil {
-					e2eeSess = &MCPUnlockSession{
-						TenantID:      pc.TenantID,
-						PrincipalID:   pc.EffectiveUserID(),
-						KID:           "sm2-" + fp[:8],
-						Fingerprint:   fp,
-						PrivateHex:    cleanPriv,
-						SearchSeedHex: seedHex,
-					}
+	if rawPriv := strings.TrimSpace(req.E2EEPrivateKey); rawPriv != "" {
+		if info, pErr := guomi.ResolvePrivateKeyInfo(rawPriv); pErr == nil {
+			if suite, seedHex, sErr := guomi.DeriveSearchSeedForKey(info.PrivateKey); sErr == nil {
+				e2eeSess = &MCPUnlockSession{
+					TenantID:      pc.TenantID,
+					PrincipalID:   pc.EffectiveUserID(),
+					KID:           info.KIDPrefix + info.Fingerprint[:8],
+					Suite:         suite,
+					Fingerprint:   info.Fingerprint,
+					PrivateHex:    info.PrivateKey,
+					SearchSeedHex: seedHex,
 				}
 			}
 		}

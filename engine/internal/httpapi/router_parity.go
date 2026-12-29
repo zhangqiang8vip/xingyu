@@ -615,7 +615,7 @@ func (r *Router) registerParityRoutes() {
 	r.mux.HandleFunc("GET /public/v1/preview/{token}", func(w http.ResponseWriter, req *http.Request) {
 		token := strings.TrimSpace(req.PathValue("token"))
 		if !previewTokenAcceptable(token) {
-			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "预览链接无效或已过期", nil))
+			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "Invalid or expired preview link", nil))
 			return
 		}
 		var docID uuid.UUID
@@ -630,7 +630,7 @@ func (r *Router) registerParityRoutes() {
 			    AND d.deleted_at IS NULL AND d.lifecycle_status = 'active'
 		`, token).Scan(&docID, &label, &expiresAt, &title, &summary, &content, &headVersion)
 		if err != nil {
-			domain.WriteError(w, "", domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "预览链接无效或已过期", err))
+			domain.WriteError(w, "", domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "Invalid or expired preview link", err))
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
@@ -742,11 +742,11 @@ func (r *Router) registerParityRoutes() {
 		email := strings.ToLower(strings.TrimSpace(in.Email))
 		if !r.authLimiter.Allow("register:" + email) {
 			w.Header().Set("Retry-After", "60")
-			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "注册请求过于频繁，请稍后再试", nil))
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "Too many registration attempts. Try again later.", nil))
 			return
 		}
 		if email == "" || len(in.Password) < 8 {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "请输入有效邮箱且密码不少于 8 位", nil))
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "Enter a valid email and a password of at least 8 characters", nil))
 			return
 		}
 		if strings.TrimSpace(in.DisplayName) == "" {
@@ -782,14 +782,14 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		email := strings.ToLower(strings.TrimSpace(in.Email))
-		// 未配置邮件投递时不向匿名调用方泄露重置凭证。
+		// Never return recovery credentials to anonymous callers.
 		if email == "" {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email required", nil))
 			return
 		}
 		if !r.resetLimiter.Allow("forgot:" + email) {
 			w.Header().Set("Retry-After", "60")
-			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "请求过于频繁，请稍后再试", nil))
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "Too many requests. Try again later.", nil))
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "manual_recovery"})
@@ -811,9 +811,9 @@ func (r *Router) registerParityRoutes() {
 			if slug == "about" {
 				domain.WriteJSON(w, http.StatusOK, map[string]any{
 					"slug":             "about",
-					"title":            "关于星屿",
-					"subtitle":         "在喧嚣之外，留一座思考的岛。",
-					"content_markdown": "星屿是一座面向个人创作者与团队的知识出版与协作空间。你可以自由地沉淀私有研究、组织多层知识空间、与团队共创，并通过 MCP 与 OAuth 2.1 将知识安全地连接到你信赖的 AI 工具。",
+					"title":            "About XINGYU",
+					"subtitle":         "Shared knowledge for people and agents.",
+					"content_markdown": "Organize private research in nested spaces, collaborate with your team and connect trusted AI clients through MCP and OAuth 2.1.",
 				})
 				return
 			}
@@ -874,7 +874,7 @@ func (r *Router) registerParityRoutes() {
 		var spaceCnt, docCnt, pubCnt, blobCnt, orgCnt int
 		var totalViews int64
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			// 与工作台列表保持一致，排除旧版本、已撤回的发布快照及未完成的上传。
+			// Exclude superseded and withdrawn snapshots and incomplete uploads.
 			return tx.QueryRow(req.Context(), `
 				SELECT (SELECT COUNT(*) FROM spaces WHERE deleted_at IS NULL),
 				       (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL),
@@ -1015,12 +1015,12 @@ func (r *Router) authResetPassword(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if len(in.NewPassword) < 8 {
-		domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
+		domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "New password must be at least 8 characters", nil))
 		return
 	}
 	if !r.resetLimiter.Allow("reset:" + req.RemoteAddr) {
 		w.Header().Set("Retry-After", "60")
-		domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "重置码校验过于频繁，请稍后再试", nil))
+		domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "Too many reset attempts. Try again later.", nil))
 		return
 	}
 	if err := r.svc.Auth.ResetPassword(req.Context(), strings.TrimSpace(in.Token), in.NewPassword); err != nil {

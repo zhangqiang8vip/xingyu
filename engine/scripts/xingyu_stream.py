@@ -2,12 +2,12 @@
 """
 XINGYU Real-Time CLI Stream Collector, Local Live Snapshot & Cloud Zero-DB Publisher (xingyu_stream.py)
 
-消除本地多端 CLI 长任务“黑盒等待”，提供双通道实时可观测能力：
-  1. 逐行解析官方 CLI 的 NDJSON / stream-json 实时事件流（Codex、Grok、Antigravity、Claude Code、Gemini）
-     以及 Claude ZH (:99) 的旁路 SSE 状态流，统一提炼：当前阶段、正在执行的命令、正在修改的文件、思考摘要与输出尾部。
-  2. 本地双路呈现：终端单行去重实时脉搏 + `~/.xingyu/live-streams/` 实时快照文件（支持 `xingyu.py watch` 跨终端盯盘）。
-  3. 云端零落库节流推送：异步守护线程优先推送到 Go 引擎内存网关 `/api/v1/war-room/stream`（0 次消息表写入）；
-     若远端尚未更新该路由（HTTP 404），自动无缝降级到 `~stream:<node_id>`（`agents=[]`）的 `/api/v1/rooms/heartbeat` 载体。
+Observe long-running CLI jobs from the terminal and relay.
+  1. Normalize NDJSON, stream-json and SSE events into a common snapshot
+     of the current phase, command, file, summary and output tail.
+  2. Show progress locally and keep snapshots for xingyu watch.
+  3. Publish throttled updates to the in-memory stream endpoint.
+     Older servers can carry these updates in heartbeats without accepting tasks.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def relativize_work_path(
     work_dir: Path | None = None,
     repo_root: Path | None = None,
 ) -> str:
-    """将工作区文件路径脱敏为相对路径，防止向云端暴露本机绝对盘符与目录层级。"""
+    """Convert workspace paths to relative paths before sharing them."""
     norm = _normalize_fs_str(raw_path)
     if not norm:
         return ""
@@ -79,7 +79,7 @@ def sanitize_command_for_display(
     repo_root: Path | None = None,
     max_len: int = 110,
 ) -> str:
-    """压缩命令空白并将本机工作区绝对路径（含 Windows 与 /mnt/<drive> 形式）替换为 `.`。"""
+    """Normalize whitespace and redact native and mounted workspace paths."""
     text = re.sub(r"\s+", " ", (cmd_str or "").strip())
     if not text:
         return ""
@@ -107,7 +107,7 @@ def _one_line_thought(raw: str, max_len: int = 76) -> str:
     line = re.sub(r"\s+", " ", (raw or "").strip())
     line = re.sub(r"^[#>*\-\s`]+", "", line).strip()
     if not line:
-        return "💭 正在推理分析"
+        return "Analyzing"
     if len(line) > max_len:
         line = line[: max_len - 1] + "…"
     return f"💭 {line}"
@@ -115,7 +115,7 @@ def _one_line_thought(raw: str, max_len: int = 76) -> str:
 
 @dataclass
 class LiveStreamState:
-    """单个正在执行的本地 Agent 任务的内存实时状态快照。"""
+    """In-memory progress for one local task."""
 
     room: str
     session: str
@@ -126,7 +126,7 @@ class LiveStreamState:
     effort: str = ""
     node_id: str = ""
     phase: str = "starting"
-    current_action: str = "启动本地 CLI 进程…"
+    current_action: str = "Starting CLI..."
     thought_buf: str = ""
     output_buf: str = ""
     recent_steps: list[str] = field(default_factory=list)
@@ -174,7 +174,7 @@ class LiveStreamState:
         action = self.current_action
         if error:
             phase = "error"
-            action = f"异常: {error[:96]}"
+            action = f"Error: {error[:96]}"
         elif done and phase not in ("error", "aborted"):
             phase = "done"
         return {
@@ -268,8 +268,8 @@ def ingest_cli_stream_line(
     repo_root: Path | None = None,
 ) -> bool:
     """
-    解析单行 NDJSON / stream-json 输出并更新 `LiveStreamState`。
-    返回状态是否产生了有意义的刷新（用于驱动终端打印与节流推送）。
+    Apply one NDJSON or stream-json event.
+    Return whether the state changed enough to publish an update.
     """
     stripped = (line or "").strip()
     if not stripped or not (stripped.startswith("{") and stripped.endswith("}")):
@@ -295,7 +295,7 @@ def ingest_cli_stream_line(
     # 1. Antigravity (`agy --output-format stream-json`)
     if ev_name in ("init", "step_update", "result"):
         if ev_name == "init":
-            return state.set_action("starting", "初始化工作区与工具链", record_step=False)
+            return state.set_action("starting", "Initializing workspace and tools", record_step=False)
         if ev_name == "step_update" and isinstance(obj.get("step_update"), dict):
             su = obj["step_update"]
             st_type = str(su.get("step_type") or "")
@@ -312,11 +312,11 @@ def ingest_cli_stream_line(
                 delta = su.get("text_delta")
                 if isinstance(delta, str) and delta:
                     state.append_output(delta)
-                    state.set_action("responding", "正在输出回复正文", record_step=(state.phase != "responding"))
+                    state.set_action("responding", "Writing response", record_step=(state.phase != "responding"))
                     return True
                 usage = su.get("usage") if isinstance(su.get("usage"), dict) else {}
                 if int(usage.get("thinking_tokens") or 0) > 0 and state.phase != "responding":
-                    return state.set_action("thinking", "💭 正在推理规划", record_step=(state.phase != "thinking"))
+                    return state.set_action("thinking", "Planning", record_step=(state.phase != "thinking"))
             return False
         if ev_name == "result" and isinstance(obj.get("result"), dict):
             res_obj = obj["result"]
@@ -324,7 +324,7 @@ def ingest_cli_stream_line(
             if isinstance(resp, str) and resp.strip() and not state.output_buf:
                 state.append_output(resp, replace=True)
             if str(res_obj.get("status") or "").upper() == "ERROR":
-                state.set_action("error", str(res_obj.get("error") or "CLI 返回错误"))
+                state.set_action("error", str(res_obj.get("error") or "CLI returned an error"))
             return True
 
     otype = str(obj.get("type") or "").strip()
@@ -332,9 +332,9 @@ def ingest_cli_stream_line(
     # 2. Codex (`codex exec --json`)
     if otype in ("thread.started", "turn.started", "item.started", "item.updated", "item.completed"):
         if otype == "thread.started":
-            return state.set_action("starting", "已建立执行线程", record_step=False)
+            return state.set_action("starting", "Execution thread ready", record_step=False)
         if otype == "turn.started":
-            return state.set_action("thinking", "💭 正在推理与分析上下文", record_step=(state.phase != "thinking"))
+            return state.set_action("thinking", "Analyzing context", record_step=(state.phase != "thinking"))
         item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
         itype = str(item.get("type") or "")
         is_start = otype == "item.started"
@@ -348,7 +348,7 @@ def ingest_cli_stream_line(
                 state.append_thought(txt, replace=True)
                 state.set_action("thinking", _one_line_thought(txt), record_step=is_start)
             else:
-                state.set_action("thinking", "💭 深度推理中", record_step=(state.phase != "thinking"))
+                state.set_action("thinking", "Thinking", record_step=(state.phase != "thinking"))
             return True
         if itype == "command_execution":
             raw_cmd = str(item.get("command") or "")
@@ -382,13 +382,13 @@ def ingest_cli_stream_line(
             txt = str(item.get("text") or item.get("content") or "")
             if txt.strip():
                 state.append_output(txt, replace=True)
-                state.set_action("responding", "正在输出回复正文", record_step=(state.phase != "responding"))
+                state.set_action("responding", "Writing response", record_step=(state.phase != "responding"))
                 return True
         return False
 
     # 3. Grok (`streaming-messages-json`) & Claude Code (`stream-json`)
     if otype == "system" and obj.get("subtype") == "init":
-        return state.set_action("starting", "已加载会话上下文与工具", record_step=False)
+        return state.set_action("starting", "Session context and tools loaded", record_step=False)
 
     if otype == "stream_event" and isinstance(obj.get("event"), dict):
         inner = obj["event"]
@@ -405,7 +405,7 @@ def ingest_cli_stream_line(
             return True
         if dtype == "text_delta" and isinstance(delta.get("text"), str):
             state.append_output(delta["text"])
-            state.set_action("responding", "正在生成回复正文", record_step=(state.phase != "responding"))
+            state.set_action("responding", "Generating response", record_step=(state.phase != "responding"))
             return True
         return False
 
@@ -427,7 +427,7 @@ def ingest_cli_stream_line(
                     changed = True
                 elif btype == "text" and isinstance(blk.get("text"), str) and blk["text"].strip():
                     state.append_output(blk["text"], replace=True)
-                    state.set_action("responding", "正在输出回复正文", record_step=(state.phase != "responding"))
+                    state.set_action("responding", "Writing response", record_step=(state.phase != "responding"))
                     changed = True
         return changed
 
@@ -436,10 +436,10 @@ def ingest_cli_stream_line(
         if isinstance(res_txt, str) and res_txt.strip() and not state.output_buf:
             state.append_output(res_txt, replace=True)
         if obj.get("is_error") is True:
-            state.set_action("error", str(res_txt or "CLI 执行出错")[:96])
+            state.set_action("error", str(res_txt or "CLI execution failed")[:96])
         return True
 
-    # 4. Gemini CLI / 通用 stream-json 兜底
+    # Gemini and generic stream-json fallback.
     if otype in ("tool_call", "tool_use", "function_call"):
         tname = str(obj.get("tool_name") or obj.get("name") or "tool")
         params = obj.get("parameters") or obj.get("args") or obj.get("input") or {}
@@ -452,14 +452,14 @@ def ingest_cli_stream_line(
         val = obj.get(tkey)
         if isinstance(val, str) and val.strip():
             state.append_output(val, replace=(tkey in ("response", "reply")))
-            state.set_action("responding", "正在输出回复正文", record_step=(state.phase != "responding"))
+            state.set_action("responding", "Writing response", record_step=(state.phase != "responding"))
             return True
 
     return False
 
 
 # ---------------------------------------------------------------------------
-# 本地实时快照文件与跨终端 `xingyu.py watch`
+# Local snapshots for xingyu watch.
 # ---------------------------------------------------------------------------
 
 def _safe_file_token(s: str) -> str:
@@ -515,7 +515,7 @@ def load_active_local_snapshots(
     max_age_sec: float = 120.0,
     base_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """读取本机 `~/.xingyu/live-streams/` 下仍在活跃更新的实时流快照，并顺带清理陈旧残留。"""
+    """Read active local stream snapshots and expire stale entries."""
     root = base_dir or LIVE_STREAMS_DIR
     if not root.is_dir():
         return []
@@ -549,7 +549,7 @@ def watch_local_streams(
     once: bool = False,
     base_dir: Path | None = None,
 ) -> int:
-    """在本地终端实时打印所有活跃 Agent 的执行动作、思考摘要与输出片段。"""
+    """Display progress and recent output for all active agents."""
     last_rendered = ""
     try:
         while True:
@@ -559,7 +559,7 @@ def watch_local_streams(
                 return 0
             lines: list[str] = []
             if not items:
-                lines.append(f"[xingyu-watch] 当前无正在执行的本地 Agent 任务（room={room or 'all'}，按 Ctrl+C 退出）")
+                lines.append(f"[xingyu-watch] No local tasks running (room={room or 'all'}, Ctrl+C to exit)")
             else:
                 for it in items:
                     ag = it.get("agent") or "?"
@@ -585,7 +585,7 @@ def watch_local_streams(
 
 
 # ---------------------------------------------------------------------------
-# 云端零落库异步节流推送器（含 404 自动降级 ~stream:<node_id> 心跳载体）
+# Throttled publishing with a heartbeat fallback on 404.
 # ---------------------------------------------------------------------------
 
 def derive_engine_api_base(mcp_url: str) -> str:
@@ -600,10 +600,10 @@ def derive_engine_api_base(mcp_url: str) -> str:
 
 class CloudStreamPublisher:
     """
-    后台异步节流推送器：
-      - 首选 `POST /api/engine/api/v1/war-room/stream`（纯内存 SSEHub 广播，0 数据库写入）；
-      - 若远端生产引擎尚未更新该路由并返回 404，自动无缝降级到 `POST /api/engine/api/v1/rooms/heartbeat`
-        （使用 `node_id="~stream:<node>"`、`agents=[]`，不参与派单竞态，退出时自动置 `offline`）。
+    Asynchronous throttled publisher.
+      Use /api/v1/war-room/stream for in-memory SSE broadcasts.
+      On 404, fall back to /api/v1/rooms/heartbeat with an empty agent list.
+        Mark the synthetic node offline on exit.
     """
 
     def __init__(
@@ -724,7 +724,7 @@ class CloudStreamPublisher:
 
 
 # ---------------------------------------------------------------------------
-# Claude ZH (:99) 旁路 SSE 状态监听与通用流式子进程执行器
+# Claude ZH SSE monitoring and generic subprocess streaming.
 # ---------------------------------------------------------------------------
 
 def _watch_claude_us_sse(
@@ -763,7 +763,7 @@ def _watch_claude_us_sse(
 
 
 class StreamTimeoutError(subprocess.TimeoutExpired):
-    """事件驱动流式超时异常，保留超时类型（空闲假死 vs 硬上限）与已收集的实时输出/现场快照。"""
+    """Preserve timeout type, partial output and the last progress snapshot."""
 
     def __init__(
         self,
@@ -784,8 +784,8 @@ class StreamTimeoutError(subprocess.TimeoutExpired):
 
 def _is_terminal_cli_event(raw_line: str) -> tuple[bool, bool]:
     """
-    识别 CLI 流式协议中的终结结果事件。
-    返回 `(is_terminal, is_clean_success)`，以便在收到完整终包后进入短宽限即时收口（避免孤儿进程阻塞）。
+    Detect terminal events in CLI output.
+    Return terminal and success flags to start a short exit grace period.
     """
     line = (raw_line or "").strip()
     if not (line.startswith("{") and line.endswith("}")):
@@ -814,7 +814,7 @@ def _is_terminal_cli_event(raw_line: str) -> tuple[bool, bool]:
 
 
 def has_clean_terminal_result(stdout: str) -> bool:
-    """判断累计流式 stdout 中是否已包含无报错的终结结果包（用于终包后温和终止挂起句柄时判定成功）。"""
+    """Check accumulated output for a successful terminal event."""
     for raw_line in (stdout or "").splitlines():
         is_term, is_clean = _is_terminal_cli_event(raw_line)
         if is_term and is_clean:
@@ -850,11 +850,11 @@ def run_streaming_subprocess(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[str, str]:
     """
-    以非阻塞事件驱动方式消费已启动的 CLI 子进程 stdout/stderr：
-      - 若传入的是单元测试中的 `FakeProc`（无 `.stdout` 管道对象），平滑退化为 `.communicate()` 兼容旧测试；
-      - 纯事件驱动结束：默认（`timeout_sec=0` / `None`）不设挂钟超时，严格等待子进程正常退出（`proc_exited`）、
-        收到完整终结事件 `result` / `turn.completed` 后的短宽限收口，或外部撤回/中断事件（`abort_check_fn`）；
-      - 若调用方显式指定了正数 `idle_timeout_sec` / `hard_timeout_sec` / `timeout_sec > 0`，才按需启用静默超时保护。
+    Read stdout and stderr without blocking.
+      Use communicate() when a test double has no stdout pipe.
+      By default, wait for exit, an explicit cancellation, or a short grace period
+        after a result or turn.completed event.
+      Enable idle and hard deadlines only when explicitly requested.
     """
     if getattr(proc, "stdout", None) is None:
         sync_timeout = float(timeout_sec) if (timeout_sec is not None and float(timeout_sec) > 0) else None
@@ -1046,7 +1046,7 @@ def run_streaming_subprocess(
         now = time.monotonic()
         res_ts = activity["result_ts"]
         if res_ts is not None and now - res_ts >= grace_sec:
-            # 终结结果已收齐但进程仍未退出，温和终止残余句柄后直接收口返回
+            # Release lingering handles after receiving a complete result.
             try:
                 proc.terminate()
                 proc.wait(timeout=1.5)

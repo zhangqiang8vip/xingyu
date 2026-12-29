@@ -88,12 +88,12 @@ func TestValidateConversationTaskActionBodyOutcome(t *testing.T) {
 			t.Fatalf("%s outcome -> %q err=%v", action, got.Outcome, err)
 		}
 		// 500 runes (multi-byte) accepted.
-		max := strings.Repeat("成", conversationTaskActionMaxOutcomeRunes)
+		max := strings.Repeat("\u6210", conversationTaskActionMaxOutcomeRunes)
 		if got, err := validateConversationTaskActionBody(action, conversationTaskActionBody{Outcome: max}); err != nil || got.Outcome != max {
 			t.Fatalf("%s 500-rune outcome rejected: err=%v len=%d", action, err, len([]rune(got.Outcome)))
 		}
 		// 501 runes rejected.
-		over := strings.Repeat("成", conversationTaskActionMaxOutcomeRunes+1)
+		over := strings.Repeat("\u6210", conversationTaskActionMaxOutcomeRunes+1)
 		_, err = validateConversationTaskActionBody(action, conversationTaskActionBody{Outcome: over})
 		requireTaskActionAppError(t, err, http.StatusBadRequest, "outcome must be at most 500 characters")
 	}

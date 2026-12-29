@@ -19,7 +19,7 @@ func b64url(s string) string {
 
 func TestHumanDirectoryCursorRoundTrip(t *testing.T) {
 	cases := []humanDirectoryCursor{
-		{isMe: true, prio: 1, name: "张三", id: uuid.New()},
+		{isMe: true, prio: 1, name: "\u5f20\u4e09", id: uuid.New()},
 		{isMe: false, prio: 2, name: "A|B|C", id: uuid.New()},
 		{isMe: false, prio: 3, name: "", id: uuid.New()},
 		{isMe: false, prio: 1, name: "line\nbreak", id: uuid.New()},

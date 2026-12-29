@@ -46,7 +46,7 @@ def request_approval_gate(
     timeout_sec: int = 300,
     poll_interval: float = 2.0,
 ) -> dict[str, Any]:
-    opts = options if options else ["允许一次", "拒绝"]
+    opts = options if options else ["Allow once", "Reject"]
     created = mcp_call(
         mcp_url,
         pat,

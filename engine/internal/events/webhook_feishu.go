@@ -9,8 +9,8 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// IsFeishuBotWebhook 判断目标地址是否为飞书/Lark 官方群机器人 Webhook。
-// 命中时将 Outbox EventEnvelope 自动转译为机器人可接受的 text 卡片，避免被以 invalid param 拒绝。
+// IsFeishuBotWebhook detects Feishu or Lark bot endpoints.
+// These endpoints require bot text messages rather than event envelopes.
 func IsFeishuBotWebhook(targetURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || u.Scheme != "https" {
@@ -23,8 +23,8 @@ func IsFeishuBotWebhook(targetURL string) bool {
 	return strings.HasPrefix(u.Path, "/open-apis/bot/v2/hook/")
 }
 
-// formatWebhookBody 根据目标类型序列化 Webhook 请求体：
-// 飞书/Lark 群机器人使用 msg_type=text 格式，其余地址保持标准 HMAC 签名 EventEnvelope JSON。
+// formatWebhookBody selects the payload format for this destination.
+// Other endpoints receive the original event envelope.
 func formatWebhookBody(targetURL string, env domain.EventEnvelope) ([]byte, error) {
 	if IsFeishuBotWebhook(targetURL) {
 		return json.Marshal(map[string]any{
@@ -37,7 +37,7 @@ func formatWebhookBody(targetURL string, env domain.EventEnvelope) ([]byte, erro
 	return json.Marshal(env)
 }
 
-// FormatFeishuWebhookText 将 XINGYU 事件格式化为紧凑可读的飞书群机器人通知文本（自带 [XINGYU] 关键词）。
+// FormatFeishuWebhookText renders a readable event notification.
 func FormatFeishuWebhookText(env domain.EventEnvelope) string {
 	p := env.Payload
 	getStr := func(k string) string {
@@ -54,9 +54,9 @@ func FormatFeishuWebhookText(env domain.EventEnvelope) string {
 		st := getStr("room_status")
 		by := getStr("closed_by")
 		reason := getStr("reason")
-		line := fmt.Sprintf("[XINGYU] 作战室 %s 状态变更：%s（操作人：%s）", room, st, by)
+		line := fmt.Sprintf("[XINGYU] Room %s changed to %s (by %s)", room, st, by)
 		if reason != "" {
-			line += "\n原因：" + reason
+			line += "\nReason: " + reason
 		}
 		return line
 	}

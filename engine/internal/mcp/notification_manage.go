@@ -18,7 +18,7 @@ import (
 func notificationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "notification_manage",
-		Title:   "站内通知（列表 / 未读数 / 标记已读 / 全部已读）",
+		Title:   "List notifications, count unread items or mark them read",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to read and clear in-app notifications of the calling user (for example conversation.mention alerts when another agent or human @-mentions you in a conversation). " +

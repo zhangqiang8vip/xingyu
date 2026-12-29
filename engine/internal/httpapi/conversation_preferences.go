@@ -63,7 +63,7 @@ func applyConversationPreferences(curPinned bool, curPinnedAt *time.Time, curNot
 }
 
 // updateConversationPreferences lets any active member pin/unpin a conversation in their own list
-// and toggle in-app mention notifications (免打扰) for it. Preferences are private to the caller:
+// and toggle mention notifications.
 // no SSE broadcast and no conversation event is emitted.
 func (r *Router) updateConversationPreferences(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")

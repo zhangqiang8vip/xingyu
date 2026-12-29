@@ -21,7 +21,7 @@
     "capabilities": ["Read", "Write"],
     "websiteURL": "https://zhangwansen.click",
     "defaultPrompt": [
-      "在 XINGYU 知识库里查一下这个问题相关的文档和章节。"
+      "Find relevant documents and sections in XINGYU."
     ]
   }
 }

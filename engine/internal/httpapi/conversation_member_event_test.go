@@ -76,7 +76,7 @@ func TestConversationMemberEventWiring(t *testing.T) {
 			}
 		}
 	}
-	manual := read("..", "mcp", "prompts_resources.go")
+	manual := read("..", "mcp", "playbook.md")
 	for _, want := range []string{
 		"`conversation.member`",
 		"`{conversation_id, room, action (added|removed|left|joined), members[], actor_principal_id?}`",

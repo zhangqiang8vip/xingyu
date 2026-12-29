@@ -24,7 +24,7 @@ func TestParseRoomQueryParam(t *testing.T) {
 	for _, over := range []string{
 		strings.Repeat("a", roomKeyMaxBytes+1),
 		"  " + strings.Repeat("a", roomKeyMaxBytes+1) + "  ",
-		strings.Repeat("房", 43), // 129 bytes
+		strings.Repeat("\u623f", 43), // 129 bytes
 	} {
 		_, err := parseRoomQueryParam(over)
 		var ae *domain.AppError

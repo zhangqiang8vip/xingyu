@@ -36,16 +36,16 @@ func TestNormalizeWebhookName(t *testing.T) {
 	} else {
 		requireAppError(t, err, http.StatusBadRequest, "name must be at most 200 characters")
 	}
-	if _, err := normalizeWebhookName(strings.Repeat("名", WebhookNameMaxRunes+1)); err == nil {
+	if _, err := normalizeWebhookName(strings.Repeat("\u540d", WebhookNameMaxRunes+1)); err == nil {
 		t.Fatal("201-rune name must be rejected")
 	} else {
 		requireAppError(t, err, http.StatusBadRequest, "name must be at most 200 characters")
 	}
-	got, err := normalizeWebhookName("  " + strings.Repeat("名", WebhookNameMaxRunes) + "  ")
+	got, err := normalizeWebhookName("  " + strings.Repeat("\u540d", WebhookNameMaxRunes) + "  ")
 	if err != nil {
 		t.Fatalf("200-rune name must be accepted: %v", err)
 	}
-	if got != strings.Repeat("名", WebhookNameMaxRunes) {
+	if got != strings.Repeat("\u540d", WebhookNameMaxRunes) {
 		t.Fatalf("name = %q, want trimmed 200-rune value", got)
 	}
 	if got, err := normalizeWebhookName("  alerts  "); err != nil || got != "alerts" {

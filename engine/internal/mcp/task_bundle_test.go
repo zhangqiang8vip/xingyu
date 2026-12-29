@@ -246,8 +246,8 @@ func TestACPBridgeInitializeAndParsingFailure(t *testing.T) {
 }
 
 func TestACPPromptTextAndAgentNormalization(t *testing.T) {
-	text, fault := acpPromptText([]acpPromptBlock{{Type: "text", Text: "你好"}, {Type: "text", Text: "  world  "}})
-	if fault != nil || text != "你好\n  world" {
+	text, fault := acpPromptText([]acpPromptBlock{{Type: "text", Text: "\u4f60\u597d"}, {Type: "text", Text: "  world  "}})
+	if fault != nil || text != "\u4f60\u597d\n  world" {
 		t.Fatalf("prompt text = %q fault=%+v", text, fault)
 	}
 	if _, fault := acpPromptText(nil); fault == nil || fault.code != acpJSONRPCParams {

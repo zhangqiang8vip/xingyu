@@ -6,7 +6,7 @@ Bridges cloud XINGYU MCP War Rooms (https://zhangwansen.click/mcp) with your loc
 official native AI CLIs (agy, claude, codex, gemini, grok):
 
 Features:
-  1. Explicit Computer Naming (--node-id 家里台式机 / 公司笔记本, persisted in ~/.xingyu/relay-node.json)
+  1. Explicit Computer Naming (--node-id home-pc / work-laptop, persisted in ~/.xingyu/relay-node.json)
      + Live Git Freshness & Local Session Heartbeat for anti-confusion & existing-session discovery.
   2. Logical Project Registry (--projects JSON or --map room=path): cloud never sees local paths.
   3. Multi-Session Isolation + Existing Session Attach + Unified Naming:
@@ -49,9 +49,9 @@ NODE_INSTALL_ROOT = Path(r"D:\dev\mise\data\installs\node")
 UA = "XingyuRelay/2.6"
 AGENT_STATES_META_KEY = "_agent_states"
 
-# 永久仅限纯英文通道的 Agent（提示词、日志、代码、Diff、注释、审计上下文与标题均严禁中文）
+# Enforce English-only output on the configured channels.
 ENGLISH_ONLY_AGENTS = frozenset({"claude", "claude-us"})
-# 低 Token 保护期内默认仅限只读问答/思路咨询（safe=True）的 Agent；可通过环境变量或 config.json 解除
+# Restrict low-budget channels to read-only questions.
 DEFAULT_QA_ONLY_AGENTS = frozenset({"claude", "claude-us"})
 _CHINESE_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff5e]")
 
@@ -202,7 +202,7 @@ def resolve_agent_argv0(agent: str) -> list[str]:
 
 
 def probe_claude_us_bridge(base_url: str | None = None, timeout: float = 1.5) -> tuple[bool, str]:
-    """探测本机 Claude ZH (:99) HTTP 桥接与 VNC 桌面就绪状态。"""
+    """Probe the local Claude ZH bridge and VNC session."""
     target = (base_url or os.environ.get("CLAUDE_US_URL") or CLAUDE_US_DEFAULT_URL).strip().rstrip("/")
     req = urllib.request.Request(f"{target}/api/vnc-ready", headers={"User-Agent": UA}, method="GET")
     try:
@@ -223,7 +223,7 @@ def _claude_config_dir() -> Path:
 
 
 def _read_claude_settings(config_dir: Path) -> tuple[dict[str, str], str, str]:
-    """合并读取 settings.json 与 settings.local.json（local 覆盖 shared），返回 (env, source_name, apiKeyHelper)。"""
+    """Merge shared and local model configuration with local overrides."""
     env: dict[str, str] = {}
     source = "settings env"
     api_key_helper = ""
@@ -248,7 +248,7 @@ def _read_claude_settings(config_dir: Path) -> tuple[dict[str, str], str, str]:
 
 
 def _claude_oauth_state(config_dir: Path) -> tuple[str, str]:
-    """检查 Claude Code OAuth 凭据与过期时间：valid / refreshable / expired / none。"""
+    """Classify OAuth credentials as valid, refreshable, expired or absent."""
     cred_path = config_dir / ".credentials.json"
     if not cred_path.exists():
         return "none", ""
@@ -510,7 +510,7 @@ def probe_agent(agent: str, *, skip_wsl: bool = False) -> tuple[bool, str]:
         authed = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS")) or (home / ".gemini" / "antigravity").is_dir()
         return (True, "ready") if authed else (False, "installed but not initialized (~/.gemini/antigravity)")
     if a == "grok":
-        # Grok CLI 支持用 GROK_HOME 指定数据目录（本机指向独立的 CLI 目录），登录凭据与 sessions 都在该目录下。
+        # GROK_HOME selects the local data directory.
         grok_dirs = [home / ".grok"]
         grok_home = os.environ.get("GROK_HOME", "").strip()
         if grok_home:
@@ -572,7 +572,7 @@ def probe_available_agents(
 
 
 def resolve_node_id(explicit: str) -> str:
-    """Require an explicit human-readable computer name (e.g. '家里台式机' / '公司笔记本') and remember it locally."""
+    """Require an explicit human-readable computer name (e.g. 'home-pc' / 'work-laptop') and remember it locally."""
     name = explicit.strip()
     if name:
         NODE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -586,12 +586,12 @@ def resolve_node_id(explicit: str) -> str:
         except Exception:
             pass
     if sys.stdin.isatty():
-        entered = input("首次加入星屿工作室，请给这台电脑起个名字（例如：家里台式机 / 公司笔记本）: ").strip()
+        entered = input("Name this computer (e.g. home-pc or work-laptop): ").strip()
         if entered:
             NODE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             NODE_CONFIG_PATH.write_text(json.dumps({"node_id": entered}, ensure_ascii=False, indent=2), encoding="utf-8")
             return entered
-    raise SystemExit("Error: 必须先给这台电脑命名（传入 --node-id，例如 --node-id 家里台式机 或 --node-id 公司笔记本）")
+    raise SystemExit("Error: name this computer first, e.g. --node-id home-pc")
 
 
 def get_saved_session(session_key: str) -> str | None:
@@ -607,22 +607,22 @@ CODEX_STDIN_PROMPT_THRESHOLD = 6000
 
 
 def is_human_only_agent(agent: str) -> bool:
-    """判断目标通道是否为面向人类 UI 的拟人桌面代理（严禁注入系统前缀与机器指令）。"""
+    """Check whether this channel requires human-style prompts without system instructions."""
     return (agent or "").strip().lower() == "claude-us"
 
 
 def is_english_only_agent(agent: str) -> bool:
-    """判断目标 Agent 是否受永久纯英文边界约束（任何出站内容严禁含中文）。"""
+    """Check the outbound English-only policy for this agent."""
     return (agent or "").strip().lower() in ENGLISH_ONLY_AGENTS
 
 
 def contains_chinese_text(text: str) -> bool:
-    """检测文本中是否包含汉字、CJK 扩展汉字或全角中文标点。"""
+    """Detect Han characters, extensions and full-width punctuation."""
     return bool(_CHINESE_CHAR_RE.search(text or ""))
 
 
 def find_chinese_snippet(text: str, max_len: int = 32) -> str:
-    """提取首个命中中文的片段，便于阻断报错定位（不包含敏感环境变量，仅短片段）。"""
+    """Return a short excerpt for outbound validation errors."""
     m = _CHINESE_CHAR_RE.search(text or "")
     if not m:
         return ""
@@ -632,7 +632,7 @@ def find_chinese_snippet(text: str, max_len: int = 32) -> str:
 
 
 def validate_english_only_outbound(agent: str, *texts: str) -> tuple[bool, str]:
-    """对永久纯英文通道执行出站零中文硬拦截，发现中文即拒绝调度。"""
+    """Reject Chinese content on English-only channels."""
     a = (agent or "").strip().lower()
     if a not in ENGLISH_ONLY_AGENTS:
         return True, ""
@@ -648,7 +648,7 @@ def validate_english_only_outbound(agent: str, *texts: str) -> tuple[bool, str]:
 
 
 def get_qa_only_agents() -> set[str]:
-    """读取当前仅限问答（禁止写代码/重度执行）的 Agent 列表，默认锁定 claude 与 claude-us。"""
+    """List agents restricted to lightweight questions, defaulting to claude and claude-us."""
     env_val = os.environ.get("XINGYU_QA_ONLY_AGENTS")
     if env_val is not None:
         raw = env_val.strip().lower()
@@ -666,12 +666,12 @@ def get_qa_only_agents() -> set[str]:
 
 
 def is_qa_only_agent(agent: str) -> bool:
-    """判断目标 Agent 当前是否处于低 Token 仅限问答保护状态。"""
+    """Check whether this agent is restricted to questions."""
     return (agent or "").strip().lower() in get_qa_only_agents()
 
 
 def sanitize_english_session_title(title: str, room: str = "", session_name: str = "") -> str:
-    """确保传给纯英文通道的会话标题不含中文；含中文时降级为纯 ASCII slug 或空串。"""
+    """Use an ASCII fallback for non-English session names on restricted channels."""
     clean = (title or "").strip()
     if clean and not contains_chinese_text(clean):
         return clean
@@ -681,7 +681,7 @@ def sanitize_english_session_title(title: str, room: str = "", session_name: str
 
 
 def sanitize_human_prompt_for_claude_us(prompt: str) -> str:
-    """作为 claude-us 出站最终防火墙，剥离任何星屿编排前缀、席位标签与输出契约，仅保留真人自然提问正文。"""
+    """Remove orchestration metadata and preserve the original human question."""
     raw = (prompt or "").strip()
     if not raw:
         return ""
@@ -717,7 +717,7 @@ def sanitize_human_prompt_for_claude_us(prompt: str) -> str:
 
 
 def uses_stdin_prompt(agent: str, prompt: str) -> bool:
-    """判断指定 CLI 在超长提示词下是否改用 stdin 管道传入正文，避免命令行长度或转义受限。"""
+    """Use stdin for long prompts when the CLI supports it."""
     key = (agent or "").strip().lower()
     if key == "openclaw":
         return True
@@ -728,15 +728,15 @@ def uses_stdin_prompt(agent: str, prompt: str) -> bool:
 
 
 def should_claude_us_return_zh(prompt: str, model: str = "") -> bool:
-    """全链路零中文红线下永久禁用 `--zh` 中文回译。"""
+    """Disable --zh on English-only channels."""
     return False
 
 
 def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[str, str]:
     """
-    拆分模型名称与推理强度参数。
-    仅当 `@` 后缀命中已知推理强度档位（如 `gpt-6.3-astra@high`）时才剥离后缀，避免误伤 Vertex `@YYYYMMDD` 模型 ID；
-    显式传入的 `explicit_effort` 优先级高于模型简写后缀。
+    Split model names and reasoning effort.
+    Strip only known effort suffixes to preserve Vertex @YYYYMMDD identifiers.
+    Explicit effort takes precedence.
     """
     raw_model = (model_spec or "").strip()
     inferred_effort = ""
@@ -751,7 +751,7 @@ def parse_model_and_effort(model_spec: str, explicit_effort: str = "") -> tuple[
 
 
 def format_model_with_effort(model: str, effort: str = "") -> str:
-    """格式化模型与推理强度组合标识，用于协作房间消息头与会话审计展示。"""
+    """Format model and effort for room messages and audits."""
     m, eff = parse_model_and_effort(model, effort)
     if m and eff:
         return f"{m}@{eff}"
@@ -934,7 +934,7 @@ def build_official_cli_cmd(
             return ["wsl", "-d", wsl_distro, "--", "hermes", "chat", "-q", prompt, "--format", "stream-json"]
         return ["hermes", "chat", "-q", prompt, "--format", "stream-json"]
     if agent == "openclaw":
-        # 无头单轮执行（不依赖常驻 Gateway），提示词经 stdin 的 --message-file - 传入，避免命令行长度限制。
+        # Run one headless request with the prompt on stdin.
         cmd = ["openclaw", "agent", "exec", "--json", "--message-file", "-"]
         if m:
             cmd += ["--model", m]
@@ -1011,7 +1011,7 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
         part = obj.get("part")
         if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str) and part["text"].strip():
             assistant_chunks.append(part["text"])
-        # 采集流式增量正文作为兜底（如 stream-json 尾包尚未返回汇总 result）
+        # Keep streamed text if the final envelope omits it.
         su = obj.get("step_update")
         if isinstance(su, dict) and su.get("step_type") == "agent_response" and isinstance(su.get("text_delta"), str):
             stream_deltas.append(su["text_delta"])
@@ -1072,8 +1072,8 @@ def _parse_cli_json_objects(stdout: str) -> list[dict]:
 
 def extract_cli_json_error(stdout: str) -> str:
     """
-    识别 CLI 退出码为 0 但实际空输出/被无头权限拦截/返回 ERROR 状态的静默失败，
-    避免把整段错误 JSON 误当成模型正文回传到作战室。
+    Detect failed headless runs even when the exit code is zero.
+    Reject empty output, permission failures and error envelopes.
     """
     objects = _parse_cli_json_objects(stdout)
     if not objects:
@@ -1303,7 +1303,7 @@ def send_heartbeat(
 
 
 def _is_retryable_mcp_error(exc: Exception) -> bool:
-    """判断 MCP 调用异常是否属于可退避重试的瞬态连接/后端抖动。"""
+    """Identify transient MCP transport or backend errors."""
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in (429, 502, 503, 504)
     if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)):
@@ -1313,7 +1313,7 @@ def _is_retryable_mcp_error(exc: Exception) -> bool:
 
 
 def mcp_call(url: str, pat: str, tool_name: str, arguments: dict, max_attempts: int = 3) -> dict:
-    # 写操作（room_post / conversation_send）仅在携带幂等键 client_msg_id 时才对瞬态异常自动重试，防止重复发帖。
+    # Retry writes only when safe.
     can_retry = tool_name not in ("room_post", "conversation_send") or bool(str(arguments.get("client_msg_id") or "").strip())
     attempts = max(1, max_attempts) if can_retry else 1
     request = protocol.tool_request(tool_name, arguments)
@@ -1501,7 +1501,7 @@ def invoke_acp_agent(
                     # Only assistant output belongs on the shared stream. Exclude thoughts and tool inputs.
                     delta = xy_acp.extract_acp_text([event], strip=False)
                     if delta:
-                        stream.set_action("responding", "正在回复")
+                        stream.set_action("responding", "Responding")
                         stream.append_output(delta)
                         publisher.publish(stream.to_dict())
 
@@ -1593,7 +1593,7 @@ def invoke_native_agent(
     display_model = format_model_with_effort(clean_model, clean_effort)
     skey = f"{room}:{session_name}:{agent}"
 
-    # 守卫 A：低 Token 保护期内，qa_only Agent 仅允许 safe=True 的只读问答/思路咨询
+    # Restrict question-only agents to lightweight requests.
     if is_qa_only_agent(agent) and not safe:
         return {
             "ok": False,
@@ -1673,7 +1673,7 @@ def invoke_native_agent(
             room=room,
         )
 
-    # 守卫 B：永久出站零中文防火墙（提示词、日志、代码、Diff、注释、审计上下文与标题一律严禁中文）
+    # Validate outbound language before dispatch.
     ok_en, en_err = validate_english_only_outbound(agent, wrapped_prompt, unified_title)
     if not ok_en:
         return {
@@ -1847,7 +1847,7 @@ def invoke_native_agent(
         p_err = str(getattr(exc, "partial_stderr", "") or "")
         snap = getattr(exc, "snapshot", None) or {}
         reason = str(getattr(exc, "reason", "") or "timeout")
-        # 若超时前其实已经收齐完整终包结果且无错误，直接收口返回成功不丢答案
+        # Preserve a complete result even if process cleanup times out.
         if p_out and xy_stream.has_clean_terminal_result(p_out) and not extract_cli_json_error(p_out):
             rec_text, rec_sid = parse_cli_json_output(p_out)
             if rec_text:
@@ -1890,7 +1890,7 @@ def invoke_native_agent(
         partial_summary = " | ".join(summary_parts[:2]) + (f"\n{summary_parts[2]}" if len(summary_parts) > 2 else "")
         err_desc = f"{reason} after {round(time.time() - started, 1)}s"
         if partial_summary:
-            err_desc = f"{err_desc}\n[保留中断现场]\n{partial_summary}"
+            err_desc = f"{err_desc}\n[Interrupted task snapshot]\n{partial_summary}"
         out_timeout: dict[str, Any] = {
             "ok": False,
             "aborted": xy_rewind.is_task_aborted(task_id),
@@ -1945,7 +1945,7 @@ def _auto_record_dispatch(
         sp_entry = (cfg.get("project_spaces") or {}).get(room) or {}
         project_space_id = str(sp_entry.get("project_space_id") or sp_entry.get("space_id") or "")
         log_space_id = str(sp_entry.get("log_space_id") or "")
-        # 任何项目房间首次留痕时自动在「作战实验室」下建主空间+自动记录子空间并回写配置，不再依赖手动登记。
+        # Create project and log spaces before the first note.
         if not log_space_id and url and pat:
             try:
                 import xingyu_knowledge as xy_kb
@@ -2011,7 +2011,7 @@ def _auto_record_dispatch(
                 flush=True,
             )
 
-        # 云端 raw 写入成功后立即刷新当日零 LLM 汇总，保证干完活马上能看到 daily，不必等下一轮 flywheel。
+        # Refresh the deterministic daily summary after writing the raw entry.
         if rec.get("cloud_ok") and url and pat and project_space_id and log_space_id:
             try:
                 import xingyu_knowledge as xy_kb
@@ -2177,7 +2177,7 @@ def maybe_run_auto_flywheel(
                     })
                 except Exception as exc:
                     results.append({"room": room, "kind": "weekly", "week": closed_week, "ok": False, "error": str(exc)})
-            # 跨月后先把刚结束的上个月定稿一次（仅当它当月已有总结文档时）。
+            # Finalize the previous month when its summary already exists.
             if (
                 str(rs.get("last_monthly_month") or "") == prev_month
                 and str(rs.get("last_monthly_finalized") or "") != prev_month
@@ -2718,7 +2718,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description="XINGYU Active CLI Relay v2.4 (Multi-Session + Model Selection + Git Worktree)")
     p.add_argument("--url", default=os.environ.get("XINGYU_MCP_URL", DEFAULT_MCP_URL))
     p.add_argument("--pat", default=os.environ.get("XINGYU_PAT", ""))
-    p.add_argument("--node-id", default=os.environ.get("XINGYU_NODE_ID", ""), help="Explicit human-readable computer name (e.g. '家里台式机' / '公司笔记本')")
+    p.add_argument("--node-id", default=os.environ.get("XINGYU_NODE_ID", ""), help="Explicit human-readable computer name (e.g. 'home-pc' / 'work-laptop')")
     p.add_argument("--projects", help="Path to JSON file mapping room_name -> local directory")
     p.add_argument("--map", action="append", default=[], help="Inline mapping room=path (repeatable)")
     p.add_argument("--agents", default="auto", help="Comma-separated native CLI handles, or 'auto' (default) to dynamically detect installed & signed-in CLIs")
@@ -2872,7 +2872,7 @@ def main() -> int:
                     room_targets.extend((r, d, True) for r, d in cloud_rooms.items())
                     for room, repo_dir, is_cloud in room_targets:
                         rr = batch.get("rooms", {}).get(room) or {}
-                        # 先消费待执行的代码/CLI 会话回退指令，再领取新 dispatch，避免先跑了旧派单
+                        # Apply checkpoint commands before claiming more work.
                         if not is_cloud:
                             try:
                                 for rw_item in rr.get("pending_rewinds") or []:
@@ -2962,7 +2962,7 @@ def main() -> int:
                     for f in futures:
                         f.result()
                     break
-                # SSE 连通时放宽兜底轮询间隔并依赖事件瞬间唤醒；断线时自动回退到 args.interval
+                # Prefer SSE wakeups and fall back to polling after disconnects.
                 wait_sec = max(args.interval, 30.0) if sse_status.get("sse_connected") else args.interval
                 if poll_failed:
                     wait_sec = min(wait_sec, args.interval)

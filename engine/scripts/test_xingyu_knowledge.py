@@ -20,27 +20,34 @@ import xingyu_merge_gate as xy_mg  # noqa: E402
 
 
 class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
+    def test_legacy_log_keeps_its_heading_and_rolls_up(self) -> None:
+        old = "1. \u4eca\u65e5\u51b3\u7b56 (ADR)"
+        body = f"## {old}\n- Use a per-tenant key.\n"
+        self.assertEqual(xy_kb._stored_heading(body, xy_kb.SECTION_ADR), old)
+        self.assertEqual(xy_kb._extract_section_entries(body)[xy_kb.SECTION_ADR], ["- Use a per-tenant key."])
+        self.assertIn("## 1. Decisions (ADR)", xy_kb.build_raw_note_markdown("demo", "2026-12-29", "agent"))
+
     def test_noise_filtering_and_anchored_format(self) -> None:
         self.assertTrue(xy_kb.is_noise_entry("test", "ok"))
-        self.assertTrue(xy_kb.is_noise_entry("[Smoke Test 1/2]", "测试锁是否正常"))
-        self.assertFalse(xy_kb.is_noise_entry("幂等键作用域", "按租户隔离幂等键，防止跨租户冲突"))
+        self.assertTrue(xy_kb.is_noise_entry("[Smoke Test 1/2]", "Test lock behavior"))
+        self.assertFalse(xy_kb.is_noise_entry("Idempotency scope", "Scope idempotency by tenant， to prevent conflicts"))
 
         block = xy_kb.format_structured_entry(
-            "## 幂等键作用域\n换行",
-            "- 按租户隔离幂等键\n防止跨租户碰撞",
+            "## Idempotency scope\nnewline",
+            "- Scope idempotency by tenant\nprevent collisions",
             section_heading=xy_kb.SECTION_ADR,
             entry_id="ADR-20261216-01",
             agent="codex",
             module="quota-ledger",
             tags="idempotency,concurrency",
             anchors="src/QuotaLedger.java#L78-L94,IDEMPOTENCY_CONFLICT",
-            reason="多租户安全边界",
+            reason="Tenant isolation",
             ref="1f913fd",
             raw_slug="raw-2026-12-16-codex",
             day_str="2026-12-16",
             time_str="18:30",
         )
-        self.assertIn("### [ADR-20261216-01] 幂等键作用域 换行", block)
+        self.assertIn("### [ADR-20261216-01] Idempotency scope newline", block)
         self.assertIn("`#idempotency` `#concurrency`", block)
         self.assertIn("`src/QuotaLedger.java#L78-L94` · `IDEMPOTENCY_CONFLICT`", block)
         self.assertIn("`raw:raw-2026-12-16-codex`", block)
@@ -79,7 +86,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertFalse(ensure("alpha", False)["ok"])
         self.assertEqual(spaces, [])
         self.assertTrue(ensure("alpha")["ok"])
-        self.assertEqual([s["name"] for s in spaces], ["作战实验室", "alpha", "作战实验室 · 自动记录"])
+        self.assertEqual([s["name"] for s in spaces], ["War Room", "alpha", "War Room · Automatic records"])
         self.assertEqual([s.get("parent_space_id") for s in spaces], [None, "1", "2"])
         spaces.extend([{"id": "private", "name": "beta", "slug": "personal"},
                        {"id": "other", "parent_space_id": "private", "slug": "beta-war-room-log"}])
@@ -99,7 +106,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         res = xy_kb.record_daily_entry(
             "http://x", "pat",
             room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier1",
-            section_key="adr", entry_title="违规写入测试", summary="试图直接写入第一层主空间必须被拒绝",
+            section_key="adr", entry_title="Invalid write", summary="Reject direct writes to Tier 1",
         )
         self.assertFalse(res["ok"])
         self.assertIn("Tier 2", res["error"])
@@ -111,8 +118,8 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertIn("vectorize: false", codex_md)
 
         codex_entry = xy_kb.format_structured_entry(
-            "幂等键按租户隔离",
-            "同租户同 key 同金额幂等返回，不同金额抛冲突",
+            "Tenant-specific idempotency",
+            "Replay the same amount and reject a changed amount",
             section_heading=xy_kb.SECTION_ADR,
             agent="codex",
             module="quota-ledger",
@@ -123,8 +130,8 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             time_str="18:10",
         )
         grok_entry = xy_kb.format_structured_entry(
-            "先扣款后写审计存在 OOM 缺口",
-            "auditLog.add 抛异常会导致余额已扣但无审计记录",
+            "Crash between debit and audit",
+            "A failure in auditLog.add leaves an unaudited debit",
             section_heading=xy_kb.SECTION_RULES,
             agent="grok",
             module="quota-ledger",
@@ -190,13 +197,13 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             if tool == "document_get":
                 return {
                     "head_version": 2,
-                    "content_markdown": "# 2026-12-16\n## 1. 今日决策 (ADR)\n- **10:00 | 旧条目**：内容（`ref:sha-old`）\n",
+                    "content_markdown": "# 2026-12-16\n## 1. Decisions (ADR)\n- **10:00 | Previous entry**: Content(`ref:sha-old`)\n",
                 }
             if tool == "knowledge_check_contradictions":
                 checked_spaces.append(args["space_id"])
                 return {
                     "consistent": False,
-                    "contradictions": [{"conflict_reason": "与第一层正式架构规范冲突"}],
+                    "contradictions": [{"conflict_reason": "Tier 1 conflict"}],
                 }
             if tool == "document_patch":
                 patched_docs.append(args)
@@ -210,7 +217,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         dup = xy_kb.record_daily_entry(
             "http://x", "pat",
             room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
-            section_key="adr", entry_title="重复条目", summary="重复内容测试文本", ref="sha-old",
+            section_key="adr", entry_title="Duplicate", summary="Duplicate content sample", ref="sha-old",
             day=day, call_fn=fake_call,
         )
         self.assertTrue(dup["skipped"])
@@ -218,12 +225,12 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         res = xy_kb.record_daily_entry(
             "http://x", "pat",
             room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
-            section_key="adr", entry_title="新方案", summary="改为直接修改生成产物文件", ref="sha-new",
+            section_key="adr", entry_title="New proposal", summary="Edit generated files directly", ref="sha-new",
             day=day, remember_key="xingyu:rule-1", call_fn=fake_call,
         )
         self.assertTrue(res["ok"])
         self.assertEqual(checked_spaces, ["sp-tier1"])
-        self.assertIn("⚠️ 与第一层既有规范存在潜在冲突", res["entry"])
+        self.assertIn("⚠️ Review potential conflict with Tier 1 policy", res["entry"])
         self.assertFalse(res["memory_recorded"])
         self.assertEqual(len(patched_docs), 1)
         self.assertEqual(len(remembered), 0)
@@ -232,8 +239,8 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         created_weekly: list[dict] = []
         created_monthly: list[dict] = []
         anchored = xy_kb.format_structured_entry(
-            "采用 PG18 分区",
-            "按项目与时间分区并保持 raw 不向量化",
+            "Partition PG18",
+            "Partition by project and time without indexing raw notes",
             section_heading=xy_kb.SECTION_ADR,
             agent="agy",
             module="storage",
@@ -256,7 +263,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
                 if args["document_id"] == "n1":
                     return {"content_markdown": f"## {xy_kb.SECTION_ADR}\n\n{anchored}\n"}
                 if args["document_id"] == "d1":
-                    return {"content_markdown": f"## {xy_kb.SECTION_MILESTONES}\n- （当日无合流里程碑）\n- **18:00 | 合流**：完成测试\n"}
+                    return {"content_markdown": f"## {xy_kb.SECTION_MILESTONES}\n- (No integration milestones today)\n- **18:00 | Merge**: Completed tests\n"}
             if tool == "document_create":
                 if args["slug"].startswith("weekly-"):
                     created_weekly.append(args)
@@ -269,7 +276,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         w = xy_kb.sync_weekly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", week_label="2026-W51", call_fn=fake_call)
         self.assertTrue(w["ok"])
         self.assertIn("tier: weekly", created_weekly[0]["content_markdown"])
-        self.assertNotIn("当日无合流里程碑", created_weekly[0]["content_markdown"])
+        self.assertNotIn("No integration milestones today", created_weekly[0]["content_markdown"])
 
         skip = xy_kb.sync_monthly_summary("http://x", "pat", room="xingyu", log_space_id="sp-tier2", month_label="2026-12", today=today, call_fn=fake_call)
         self.assertTrue(skip["skipped"])
@@ -386,8 +393,8 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
                 if tool == "context_pack":
                     return {
                         "chunks": [
-                            {"title": "TrustMore 网关指南", "snippet": "完全不相关的项目内容"},
-                            {"title": "warroom-lab 架构", "snippet": "本项目的有效规则"},
+                            {"title": "TrustMore gateway guide", "snippet": "Unrelated project"},
+                            {"title": "warroom-lab architecture", "snippet": "Current project rules"},
                         ],
                         "recent_decisions": [],
                     }
@@ -396,7 +403,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
             with mock.patch.object(xy_ctx, "_mcp_call", side_effect=fake_mcp):
                 brief = xy_ctx.sync_project_brief("http://x", "pat", "warroom-lab", repo, force=True)
             self.assertNotIn("TrustMore", brief)
-            self.assertIn("warroom-lab 架构", brief)
+            self.assertIn("warroom-lab architecture", brief)
 
     def test_squash_merge_conflict_leaves_clean_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -429,8 +436,8 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         patched: list[dict] = []
         rels: list[dict] = []
         entry_block = xy_kb.format_structured_entry(
-            "单兵 vs 作战室边界",
-            "小改动单兵直出，多模块强契约并行",
+            "Solo or team",
+            "Parallelize independent modules",
             section_heading=xy_kb.SECTION_RULES,
             entry_id="RULE-20261216-2126",
             agent="agy",
@@ -451,7 +458,7 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
                 return {"head_version": 1, "content_markdown": f"# canonical\n## {xy_kb.CANONICAL_SECTION}\n"}
             if tool == "knowledge_check_contradictions":
                 if contradict[0]:
-                    return {"consistent": False, "contradictions": [{"conflict_reason": "与既有规范冲突"}]}
+                    return {"consistent": False, "contradictions": [{"conflict_reason": "Policy conflict"}]}
                 return {"consistent": True, "contradictions": []}
             if tool == "document_patch":
                 patched.append(args)
@@ -510,7 +517,7 @@ class TestDailyEntryMemoryRememberPayload(unittest.TestCase):
         res = xy_kb.record_daily_entry(
             "http://x", "pat",
             room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
-            section_key=section_key, entry_title="新方案", summary="改为直接修改生成产物文件",
+            section_key=section_key, entry_title="New proposal", summary="Edit generated files directly",
             ref="sha-new", day=_dt.date(2026, 12, 16), remember_key="xingyu:rule-1", call_fn=fake_call,
         )
         self.assertTrue(res["ok"])

@@ -1179,8 +1179,8 @@ func TestConversationQueryMaxRunesValidation(t *testing.T) {
 			Params: []byte(`{"name":"` + name + `","arguments":` + args + `}`),
 		})
 	}
-	over := strings.Repeat("长", 201)
-	exact := strings.Repeat("长", 200)
+	over := strings.Repeat("\u957f", 201)
+	exact := strings.Repeat("\u957f", 200)
 
 	for _, args := range []string{
 		`{"q":"` + over + `"}`,
@@ -1599,7 +1599,7 @@ func TestMemoryRecallQueryAndTemplateListQValidation(t *testing.T) {
 			Params: []byte(`{"name":"` + name + `","arguments":` + args + `}`),
 		})
 	}
-	exact := strings.Repeat("记", 200)
+	exact := strings.Repeat("\u8bb0", 200)
 	over := strings.Repeat("a", 201)
 	wantQueryStr := "query must be a string"
 	wantQueryLen := "query must be at most 200 characters"
@@ -1618,7 +1618,7 @@ func TestMemoryRecallQueryAndTemplateListQValidation(t *testing.T) {
 		`{"query":"  ` + over + `  "}`,
 		`{"query":"` + exact + `x"}`,
 		`{"query":"  ` + exact + `x  "}`,
-		`{"query":"` + strings.Repeat("记", 201) + `"}`,
+		`{"query":"` + strings.Repeat("\u8bb0", 201) + `"}`,
 	} {
 		if r := call("memory_recall", args); r.Error == nil || !strings.Contains(r.Error.Message, wantQueryLen) {
 			t.Errorf("memory_recall %s: got %+v, want %s", args, r.Error, wantQueryLen)
@@ -1665,7 +1665,7 @@ func TestMemoryRecallQueryAndTemplateListQValidation(t *testing.T) {
 	for _, args := range []string{
 		`{"scope":"official","q":"` + over + `"}`,
 		`{"scope":"official","q":"  ` + exact + `x  "}`,
-		`{"scope":"official","q":"` + strings.Repeat("评", 201) + `"}`,
+		`{"scope":"official","q":"` + strings.Repeat("\u8bc4", 201) + `"}`,
 	} {
 		if r := call("template_list", args); r.Error == nil || !strings.Contains(r.Error.Message, wantQLen) {
 			t.Errorf("template_list %s: got %+v, want %s", args, r.Error, wantQLen)
@@ -1685,7 +1685,7 @@ func TestMemoryRecallQueryAndTemplateListQValidation(t *testing.T) {
 		`{"scope":"official","q":null}`,
 		`{"scope":"official","q":""}`,
 		`{"scope":"official","q":"   "}`,
-		`{"scope":"official","q":"评审"}`,
+		`{"scope":"official","q":"\u8bc4\u5ba1"}`,
 		`{"scope":"official","q":"  ` + exact + `  "}`,
 	} {
 		if r := call("template_list", args); r.Error != nil {

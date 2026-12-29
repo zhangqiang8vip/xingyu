@@ -59,9 +59,9 @@ func TestConversationReadTokenSavingsLive(t *testing.T) {
 	}()
 
 	room := convID.String()
-	bodyOther := strings.Repeat("星屿协作进度同步：其他智能体的任务上下文。", 8) + " %d"
-	bodyTarget := strings.Repeat("星屿定向任务：只发给 agy 的执行指令。", 8) + " %d"
-	bodyBroadcast := strings.Repeat("星屿广播通知：所有智能体都需要知道的事项。", 8) + " %d"
+	bodyOther := strings.Repeat("\u661f\u5c7f\u534f\u4f5c\u8fdb\u5ea6\u540c\u6b65：\u5176\u4ed6\u667a\u80fd\u4f53\u7684\u4efb\u52a1\u4e0a\u4e0b\u6587。", 8) + " %d"
+	bodyTarget := strings.Repeat("\u661f\u5c7f\u5b9a\u5411\u4efb\u52a1：\u53ea\u53d1\u7ed9 agy \u7684\u6267\u884c\u6307\u4ee4。", 8) + " %d"
+	bodyBroadcast := strings.Repeat("\u661f\u5c7f\u5e7f\u64ad\u901a\u77e5：\u6240\u6709\u667a\u80fd\u4f53\u90fd\u9700\u8981\u77e5\u9053\u7684\u4e8b\u9879。", 8) + " %d"
 	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_conversations (id, tenant_id, kind, room, title, created_by) VALUES ($1,$2,'group',$3,'Token Savings',$4)`, convID, tenantID, room, userID); err != nil {
 			return err

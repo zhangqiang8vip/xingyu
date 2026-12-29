@@ -20,7 +20,7 @@ func TestValidateRoomKeyLength(t *testing.T) {
 	for _, over := range []string{
 		strings.Repeat("a", mcpRoomArgMaxBytes+1),
 		"  " + strings.Repeat("a", mcpRoomArgMaxBytes+1) + "  ",
-		strings.Repeat("房", 43), // 129 bytes
+		strings.Repeat("\u623f", 43), // 129 bytes
 	} {
 		err := validateRoomKeyLength(over)
 		appErr, isApp := err.(*domain.AppError)
@@ -46,7 +46,7 @@ func TestValidateMCPRoomArg(t *testing.T) {
 	overCases := []string{
 		`{"room":"` + strings.Repeat("a", 129) + `","body":"hi"}`,
 		`{"room":"  ` + strings.Repeat("a", 129) + `  "}`,
-		`{"room":"` + strings.Repeat("房", 43) + `"}`,
+		`{"room":"` + strings.Repeat("\u623f", 43) + `"}`,
 	}
 	for _, args := range overCases {
 		err := validateMCPRoomArg(json.RawMessage(args))

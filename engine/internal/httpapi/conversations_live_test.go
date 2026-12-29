@@ -118,7 +118,7 @@ func TestConversationLoopLive(t *testing.T) {
 		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, tenant_id, workspace_type, slug, name, owner_principal_id) VALUES ($1,$2,'personal','ws-test','Test WS',$3)`, wsID, tenantID, userID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO spaces (id, tenant_id, workspace_id, slug, name, description) VALUES ($1,$2,$3,'digest-space','会话沉淀','digest target')`, digestSpaceID, tenantID, wsID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO spaces (id, tenant_id, workspace_id, slug, name, description) VALUES ($1,$2,$3,'digest-space','Conversation digest','digest target')`, digestSpaceID, tenantID, wsID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO space_closure (tenant_id, ancestor_id, descendant_id, depth) VALUES ($1,$2,$2,0)`, tenantID, digestSpaceID); err != nil {
@@ -238,7 +238,7 @@ func TestConversationLoopLive(t *testing.T) {
 
 	// 1b. Agent profile management: register/update/disable with ownership enforcement.
 	code, body = liveJSON(t, srv, "POST", "/api/v1/agents", token, map[string]any{
-		"handle": "@DesignBot", "display_name": "设计助手", "runtime_kind": "remote", "visibility": "workspace",
+		"handle": "@DesignBot", "display_name": "Design assistant", "runtime_kind": "remote", "visibility": "workspace",
 		"capabilities": map[string]any{"model": "claude"},
 	})
 	if code != 201 {
@@ -279,11 +279,11 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 
 	// Owner updates visibility to private and removes org visibility.
-	code, body = liveJSON(t, srv, "PATCH", "/api/v1/agents/designbot", token, map[string]any{"display_name": "设计助手 v2", "visibility": "private"})
+	code, body = liveJSON(t, srv, "PATCH", "/api/v1/agents/designbot", token, map[string]any{"display_name": "Design assistant v2", "visibility": "private"})
 	if code != 200 {
 		t.Fatalf("patch agent profile = %d %v", code, body)
 	}
-	if patched := body["data"].(map[string]any); patched["display_name"] != "设计助手 v2" || patched["visibility"] != "private" {
+	if patched := body["data"].(map[string]any); patched["display_name"] != "Design assistant v2" || patched["visibility"] != "private" {
 		t.Fatalf("unexpected patched profile: %v", patched)
 	}
 	code, colleagueAfter := liveJSON(t, srv, "GET", "/api/v1/agents", colleagueToken, nil)
@@ -342,7 +342,7 @@ func TestConversationLoopLive(t *testing.T) {
 	// 4. @mention routes only to mentioned agent.
 	sseCh, unsubSSE := sseHub.Subscribe(tenantID)
 	defer unsubSSE()
-	code, msg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "@agy 检查构建"})
+	code, msg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "@agy Check the build"})
 	if code != 201 {
 		t.Fatalf("post mention message = %d %v", code, msg)
 	}
@@ -375,7 +375,7 @@ func TestConversationLoopLive(t *testing.T) {
 	firstMsgID, _ := msg["id"].(string)
 
 	// 5. Group chatter with no mention is broadcast.
-	code, msg = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "大家同步一下"})
+	code, msg = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "Team update"})
 	if code != 201 {
 		t.Fatalf("post broadcast = %d %v", code, msg)
 	}
@@ -385,7 +385,7 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 
 	// 6. Explicit multi-recipient.
-	code, msg = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "交给 codex", "to_agents": []string{"@codex"}, "kind": "dispatch"})
+	code, msg = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "Send to  codex", "to_agents": []string{"@codex"}, "kind": "dispatch"})
 	if code != 201 {
 		t.Fatalf("post directed = %d %v", code, msg)
 	}
@@ -444,7 +444,7 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 
 	// 7b. Message search: in-conversation, wildcard escaping, global scope and tenant isolation.
-	code, sr := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages/search?q="+url.QueryEscape("构建"), token, nil)
+	code, sr := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages/search?q="+url.QueryEscape("build"), token, nil)
 	if code != 200 {
 		t.Fatalf("conversation search = %d %v", code, sr)
 	}
@@ -478,7 +478,7 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q=codex&conversation_ids=nope", token, nil); code != 400 {
 		t.Fatalf("global search invalid conversation_ids = %d, want 400", code)
 	}
-	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("构建"), otherToken, nil)
+	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("build"), otherToken, nil)
 	if code != 200 || len(gsr["data"].([]any)) != 0 {
 		t.Fatalf("global search must be tenant-isolated: %d %v", code, gsr)
 	}
@@ -541,7 +541,7 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	code, docResp := liveJSON(t, srv, "GET", "/api/v1/documents/"+docID, token, nil)
 	mdText, _ := docResp["content_markdown"].(string)
-	if code != 200 || !strings.Contains(mdText, "对话时间线") || strings.Contains(mdText, "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890") {
+	if code != 200 || !strings.Contains(mdText, "Timeline") || strings.Contains(mdText, "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890") {
 		t.Fatalf("digest doc not persisted/redacted: code=%d doc=%v", code, docResp)
 	}
 	// 10c. Per-conversation auto_digest switch: milestone messages auto-distill.
@@ -663,18 +663,18 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 
 	// 11b. Rename conversation (title validation, cross-tenant isolation).
-	code, renamed := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": "  重命名验收群  "})
+	code, renamed := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": "  Updated group  "})
 	if code != 200 {
 		t.Fatalf("rename should succeed, got %d", code)
 	}
-	if d, _ := renamed["data"].(map[string]any); d == nil || d["title"] != "重命名验收群" {
+	if d, _ := renamed["data"].(map[string]any); d == nil || d["title"] != "Updated group" {
 		t.Fatalf("rename response mismatch: %v", renamed)
 	}
 	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": "   "})
 	if code != 400 {
 		t.Fatalf("empty title should be 400, got %d", code)
 	}
-	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": strings.Repeat("长", 81)})
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": strings.Repeat("\u957f", 81)})
 	if code != 400 {
 		t.Fatalf("long title should be 400, got %d", code)
 	}
@@ -683,18 +683,18 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("cross-tenant rename should be 404, got %d", code)
 	}
 	// Announcement shares the PATCH endpoint and metadata; clearing uses an empty string.
-	code, announced := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": "  群公告：周五发版  "})
+	code, announced := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": "  Release on Friday  "})
 	if code != 200 {
 		t.Fatalf("set announcement = %d %v", code, announced)
 	}
-	if d, _ := announced["data"].(map[string]any); d == nil || d["announcement"] != "群公告：周五发版" {
+	if d, _ := announced["data"].(map[string]any); d == nil || d["announcement"] != "Release on Friday" {
 		t.Fatalf("announcement patch response mismatch: %v", announced)
 	}
 	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
-	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["announcement"] != "群公告：周五发版" {
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["announcement"] != "Release on Friday" {
 		t.Fatalf("announcement GET mismatch: %d %v", code, conv)
 	}
-	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": strings.Repeat("长", 1001)})
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": strings.Repeat("\u957f", 1001)})
 	if code != 400 {
 		t.Fatalf("long announcement should be 400, got %d", code)
 	}
@@ -718,20 +718,20 @@ func TestConversationLoopLive(t *testing.T) {
 	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["model"] != "claude-opus-4.5" {
 		t.Fatalf("model GET mismatch: %d %v", code, conv)
 	}
-	for _, badModel := range []string{"has space", strings.Repeat("m", 65), "modèle-中文"} {
+	for _, badModel := range []string{"has space", strings.Repeat("m", 65), "modèle-\u4e2d\u6587"} {
 		code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"model": badModel})
 		if code != 400 {
 			t.Fatalf("invalid model %q should be 400, got %d", badModel, code)
 		}
 	}
-	code, inherited := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "继承会话默认模型"})
+	code, inherited := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "Inherit the conversation model"})
 	if code != 201 {
 		t.Fatalf("post message inheriting conversation model = %d %v", code, inherited)
 	}
 	if d, _ := inherited["data"].(map[string]any); d == nil || d["model"] != "claude-opus-4.5" {
 		t.Fatalf("inherited message model mismatch: %v", inherited)
 	}
-	code, overriddenModel := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "显式覆盖模型", "model": " gpt-5.2-codex "})
+	code, overriddenModel := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "Override the model", "model": " gpt-5.2-codex "})
 	if code != 201 {
 		t.Fatalf("post message with explicit model = %d %v", code, overriddenModel)
 	}
@@ -751,7 +751,7 @@ func TestConversationLoopLive(t *testing.T) {
 	} else if _, still := cd["model"]; still {
 		t.Fatalf("cleared model should be omitted from GET: %v", conv)
 	}
-	code, plainModelMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "无默认模型时消息不带模型"})
+	code, plainModelMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "Omit the model when no default is set"})
 	if code != 201 {
 		t.Fatalf("post message after model clear = %d %v", code, plainModelMsg)
 	}
@@ -761,22 +761,22 @@ func TestConversationLoopLive(t *testing.T) {
 		}
 	}
 	// Group profile: description and avatar_url stored in metadata, trimmed, validated and clearable.
-	code, profiled := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"description": "  周五发版前冻结需求  ", "avatar_url": "  https://example.com/group.png  "})
+	code, profiled := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"description": "  Freeze scope before Friday  ", "avatar_url": "  https://example.com/group.png  "})
 	if code != 200 {
 		t.Fatalf("set group profile = %d %v", code, profiled)
 	}
-	if d, _ := profiled["data"].(map[string]any); d == nil || d["description"] != "周五发版前冻结需求" || d["avatar_url"] != "https://example.com/group.png" {
+	if d, _ := profiled["data"].(map[string]any); d == nil || d["description"] != "Freeze scope before Friday" || d["avatar_url"] != "https://example.com/group.png" {
 		t.Fatalf("group profile patch response mismatch: %v", profiled)
 	}
 	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
-	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["description"] != "周五发版前冻结需求" || cd["avatar_url"] != "https://example.com/group.png" {
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["description"] != "Freeze scope before Friday" || cd["avatar_url"] != "https://example.com/group.png" {
 		t.Fatalf("group profile GET mismatch: %d %v", code, conv)
 	}
 	for _, bad := range []map[string]any{
 		{"avatar_url": "ftp://example.com/a.png"},
 		{"avatar_url": "javascript:alert(1)"},
 		{"avatar_url": "not a url"},
-		{"description": strings.Repeat("长", 501)},
+		{"description": strings.Repeat("\u957f", 501)},
 		{"avatar_url": "https://example.com/" + strings.Repeat("a", 500)},
 	} {
 		if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, bad); code != 400 {
@@ -842,7 +842,7 @@ func TestConversationLoopLive(t *testing.T) {
 	// 12b. Message retraction: sender retracts own human message; owner retracts others; outsiders rejected.
 	code, rg := liveJSON(t, srv, "POST", "/api/v1/conversations", token, map[string]any{
 		"kind":    "group",
-		"title":   "撤回验收群",
+		"title":   "Retraction group",
 		"members": []map[string]string{{"type": "agent", "id": "agy"}},
 	})
 	if code != 201 {
@@ -956,7 +956,7 @@ func TestConversationLoopLive(t *testing.T) {
 	// 12c. Group roles & permission matrix: owner grants admin, admin is scoped, readonly is muted.
 	code, roleGroup := liveJSON(t, srv, "POST", "/api/v1/conversations", token, map[string]any{
 		"kind":    "group",
-		"title":   "角色验收群",
+		"title":   "Role tests",
 		"members": []map[string]string{{"type": "agent", "id": "agy"}},
 	})
 	if code != 201 {
@@ -1075,14 +1075,14 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "unmuted post ok"}); code != 201 {
 		t.Fatalf("post after unmute = %d, want 201", code)
 	}
-	// @all / @全体成员: only owner/admin may broadcast-mention; expands to all active agents.
+	// Only owners and administrators can broadcast to all members.
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "@all standup"}); code != 403 {
 		t.Fatalf("member @all post = %d, want 403", code)
 	}
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "explicit all", "mentions": []string{"all"}}); code != 403 {
 		t.Fatalf("member explicit all mention = %d, want 403", code)
 	}
-	if code, allResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@全体成员 开会"}); code != 201 {
+	if code, allResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@\u5168\u4f53\u6210\u5458 Meeting"}); code != 201 {
 		t.Fatalf("owner @all post = %d %v", code, allResp)
 	} else if data, _ := allResp["data"].(map[string]any); data == nil {
 		t.Fatalf("@all response missing data: %v", allResp)
@@ -1107,7 +1107,7 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("demote admin after @all = %d", code)
 	}
 	// @me filter: a human member named via @handle or Chinese display name sees it; @all counts for everyone.
-	if _, err := adminPool.Exec(ctx, `UPDATE principals SET display_name = $2 WHERE id = $1`, colleagueID, "同事小星"); err != nil {
+	if _, err := adminPool.Exec(ctx, `UPDATE principals SET display_name = $2 WHERE id = $1`, colleagueID, "\u540c\u4e8b\u5c0f\u661f"); err != nil {
 		t.Fatalf("update colleague display name: %v", err)
 	}
 	if code, detail := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
@@ -1118,7 +1118,7 @@ func TestConversationLoopLive(t *testing.T) {
 		for _, raw := range members {
 			m, _ := raw.(map[string]any)
 			if m["member_id"] == colleagueID.String() {
-				foundHandle = m["handle"] == "colleague-"+suffix && m["display_name"] == "同事小星"
+				foundHandle = m["handle"] == "colleague-"+suffix && m["display_name"] == "\u540c\u4e8b\u5c0f\u661f"
 			}
 		}
 		if !foundHandle {
@@ -1136,7 +1136,7 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("human @mention response missing id: %v", pingResp)
 	}
 	displayBody := "display-ping " + suffix
-	code, displayPingResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@同事小星 " + displayBody})
+	code, displayPingResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@\u540c\u4e8b\u5c0f\u661f " + displayBody})
 	if code != 201 {
 		t.Fatalf("Chinese display-name @mention post = %d %v", code, displayPingResp)
 	}
@@ -1162,7 +1162,7 @@ func TestConversationLoopLive(t *testing.T) {
 			if id == displayPingID || strings.Contains(body, displayBody) {
 				foundDisplayPing = true
 			}
-			if strings.Contains(body, "admin notice") || strings.Contains(body, "开会") {
+			if strings.Contains(body, "admin notice") || strings.Contains(body, "Meeting") {
 				foundAll = true
 			}
 			if strings.Contains(body, "unmuted post ok") {
@@ -1241,7 +1241,7 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "pin target"}); code != 201 {
 		t.Fatalf("member post for pin = %d", code)
 	}
-	code, pinMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "重要公告置顶候选"})
+	code, pinMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "Important notice"})
 	if code != 201 {
 		t.Fatalf("owner post for pin = %d", code)
 	}
@@ -1259,7 +1259,7 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
 		t.Fatalf("get group after pin = %d", code)
-	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["pinned_message_id"] != pinMsgID || data["pinned_body"] != "重要公告置顶候选" {
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["pinned_message_id"] != pinMsgID || data["pinned_body"] != "Important notice" {
 		t.Fatalf("pinned fields not exposed: %v", convRead["data"])
 	}
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages/"+uuid.NewString()+"/pin", token, nil); code != 404 {
@@ -1375,7 +1375,11 @@ func TestConversationLoopLive(t *testing.T) {
 	if inviteToken == "" || inviteID == "" {
 		t.Fatalf("missing invite token/id: %v", invResp)
 	}
-	if code, pv := liveJSON(t, srv, "GET", "/api/v1/conversation-invites/"+inviteToken, token, nil); code != 200 {
+	joinPath, _ := invObj["join_path"].(string)
+	if joinPath != "/api/v1/conversation-invites/"+inviteToken {
+		t.Fatal("join_path must identify the authenticated invite preview")
+	}
+	if code, pv := liveJSON(t, srv, "GET", joinPath, token, nil); code != 200 {
 		t.Fatalf("preview invite = %d %v", code, pv)
 	} else if data, _ := pv["data"].(map[string]any); data == nil || data["valid"] != true || data["already_member"] != false {
 		t.Fatalf("unexpected invite preview: %v", pv)
@@ -1552,7 +1556,7 @@ func TestConversationLoopLive(t *testing.T) {
 			}
 		}
 	}
-	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("构建"), token, nil)
+	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("build"), token, nil)
 	if code != 200 {
 		t.Fatalf("search after delete failed: %d", code)
 	}

@@ -3,9 +3,9 @@
 XINGYU Project Knowledge Flywheel (xingyu_knowledge.py)
 
 Strict two-tier knowledge governance + scale-ready data contract (100k -> 1B evolution):
-  - Tier 1 (Project Space): `作战实验室 / <room>`
+  - Tier 1 (Project Space): `War Room / <room>`
       Reserved for curated human/team specs and architecture docs. AI auto-write NEVER writes here.
-  - Tier 2 (Child Space under Tier 1): `作战实验室 · 自动记录` (`parent_space_id = project_space_id`)
+  - Tier 2 (Child Space under Tier 1): `War Room · Automatic records` (`parent_space_id = project_space_id`)
       Holds all automated War Room records, cleanly separated by writer & time horizon:
         * Per-agent raw drafts : `raw-YYYY-MM-DD-<agent>` (`vectorize: false`, zero write contention)
         * Daily consolidated   : `daily-YYYY-MM-DD`       (`vectorize: true`, compiled by 1 curator)
@@ -30,14 +30,33 @@ import urllib.request
 from typing import Any
 
 UA = "XingyuKnowledge/2.8"
-LAB_NAME = "作战实验室"
+LAB_NAME = "War Room"
 LAB_SLUG = "war-room-projects"
-LOG_SUBSPACE_NAME = "作战实验室 · 自动记录"
+LOG_SUBSPACE_NAME = "War Room · Automatic records"
 LOG_SUBSPACE_SUFFIX = "-war-room-log"
 
-SECTION_ADR = "1. 今日决策 (ADR)"
-SECTION_MILESTONES = "2. 今日合流里程碑"
-SECTION_RULES = "3. 今日红线与踩坑"
+SECTION_ADR = "1. Decisions (ADR)"
+SECTION_MILESTONES = "2. Integration milestones"
+SECTION_RULES = "3. Constraints and lessons"
+
+# Preserve the exact persisted headings used by pre-English workspaces.
+_LEGACY_HEADINGS = {
+    SECTION_ADR: "1. \u4eca\u65e5\u51b3\u7b56 (ADR)",
+    SECTION_MILESTONES: "2. \u4eca\u65e5\u5408\u6d41\u91cc\u7a0b\u7891",
+    SECTION_RULES: "3. \u4eca\u65e5\u7ea2\u7ebf\u4e0e\u8e29\u5751",
+    "Canonical ADR": "\u5df2\u664b\u5347\u6b63\u5f0f\u89c4\u8303\u4e0e\u51b3\u7b56 (Canonical ADR)",
+}
+_SECTION_ALIASES = {old: current for current, old in _LEGACY_HEADINGS.items()}
+
+
+def _stored_heading(markdown: str, heading: str) -> str:
+    """Append to the original section of an existing log without renaming it."""
+    legacy = _LEGACY_HEADINGS.get(heading)
+    if legacy:
+        headings = {line[3:].strip() for line in markdown.splitlines() if line.startswith("## ")}
+        if heading not in headings and legacy in headings:
+            return legacy
+    return heading
 
 VALID_SECTIONS = {
     "adr": SECTION_ADR,
@@ -56,7 +75,7 @@ SECTION_TYPE_CODES = {
 _NOISE_PATTERNS = (
     re.compile(r"\[smoke\s*test", re.IGNORECASE),
     re.compile(r"^\s*(ok|done|test|wip|tmp|asdf)\s*$", re.IGNORECASE),
-    re.compile(r"(终验冒烟|续聊记忆检查|续聊复用检查|记住口令|口令是什么|首次\s*Relay\s*联测|dev-smoke-|dev-reuse-proof)", re.IGNORECASE),
+    re.compile(r"(\u7ec8\u9a8c\u5192\u70df|\u7eed\u804a\u8bb0\u5fc6\u68c0\u67e5|\u7eed\u804a\u590d\u7528\u68c0\u67e5|\u8bb0\u4f4f\u53e3\u4ee4|\u53e3\u4ee4\u662f\u4ec0\u4e48|\u9996\u6b21\s*Relay\s*\u8054\u6d4b|dev-smoke-|dev-reuse-proof)", re.IGNORECASE),
 )
 
 _DAILY_SLUG_RE = re.compile(r"^daily-(\d{4}-\d{2}-\d{2})$")
@@ -153,9 +172,9 @@ def build_raw_note_markdown(room: str, day_str: str, agent: str) -> str:
     )
     return (
         f"{fm}\n\n"
-        f"# {day_str} · 原始作战笔记（{room} / @{agent}）\n\n"
-        f"> 本文件为 `@{agent}` 个人当日原始记录（第二层冷区 `vectorize: false`），"
-        f"避免多 Agent 并发写冲突；当日由整理员通过 `xingyu.py daily` 提炼至 `daily-{day_str}`。\n\n"
+        f"# {day_str} · Raw notes ({room} / @{agent})\n\n"
+        f"> Private working log for @{agent} (Tier 2, vectorize: false). "
+        f"Separate logs prevent concurrent edits. Run xingyu daily to consolidate into daily-{day_str}.\n\n"
         f"## {SECTION_ADR}\n\n"
         f"## {SECTION_MILESTONES}\n\n"
         f"## {SECTION_RULES}\n"
@@ -176,9 +195,9 @@ def build_daily_log_markdown(room: str, day_str: str, agents: list[str] | None =
     )
     return (
         f"{fm}\n\n"
-        f"# {day_str} · 作战日志（{room}）\n\n"
-        f"> 本文件位于 `{room} / {LOG_SUBSPACE_NAME}`（第二层自动记录区），"
-        f"按统一锚点格式收录当日高信号决策、合流里程碑与红线踩坑；周末由 `xingyu.py weekly` 汇总。\n\n"
+        f"# {day_str} · Daily log ({room})\n\n"
+        f"> Automated records in {room} / {LOG_SUBSPACE_NAME}. "
+        f"Capture decisions, milestones and lessons with evidence. Run xingyu weekly to aggregate.\n\n"
         f"## {SECTION_ADR}\n\n"
         f"## {SECTION_MILESTONES}\n\n"
         f"## {SECTION_RULES}\n"
@@ -243,16 +262,16 @@ def format_structured_entry(
 
     lines = [
         f"### [{eid}] {t}",
-        f"- **类型**: `{type_code}` | **模块**: {mod_str} | **标签**: {tag_str}",
+        f"- **Type**: `{type_code}` | **Module**: {mod_str} | **Tags**: {tag_str}",
     ]
     if anchor_str:
-        lines.append(f"- **锚点**: {anchor_str}")
-    lines.append(f"- **溯源**: {' · '.join(trace_parts)}")
-    lines.append(f"- **结论**: {s}")
+        lines.append(f"- **Anchors**: {anchor_str}")
+    lines.append(f"- **Provenance**: {' · '.join(trace_parts)}")
+    lines.append(f"- **Conclusion**: {s}")
     if reason.strip():
-        lines.append(f"- **依据**: {sanitize_single_line(reason, 160)}")
+        lines.append(f"- **Evidence**: {sanitize_single_line(reason, 160)}")
     if conflict_note.strip():
-        lines.append(f"- **冲突告警**: ⚠️ 与第一层既有规范存在潜在冲突，需复核：{sanitize_single_line(conflict_note, 160)}")
+        lines.append(f"- **Conflict**: ⚠️ Review potential conflict with Tier 1 policy: {sanitize_single_line(conflict_note, 160)}")
     return "\n".join(lines)
 
 
@@ -267,9 +286,9 @@ def ensure_project_knowledge(
     call_fn=mcp_call,
 ) -> dict[str, Any]:
     """
-    在作战实验室下创建项目及自动记录。显式绑定和历史项目沿用原 ID，不自动搬迁。
+    Create project and log spaces under the War Room. Preserve explicit and legacy bindings.
       Tier 1: project space (`room`) — curated human docs only, never written by AI auto-log.
-      Tier 2: child space (`作战实验室 · 自动记录`, parent_space_id=Tier 1) — raw/daily/weekly/monthly.
+      Tier 2: child space (`War Room · Automatic records`, parent_space_id=Tier 1) — raw/daily/weekly/monthly.
     """
     if not url or not pat:
         return {"ok": False, "error": "missing XINGYU url or pat"}
@@ -283,13 +302,13 @@ def ensure_project_knowledge(
         spaces = sp_res.get("spaces") or []
 
     lab = next((sp for sp in spaces if sp.get("slug") == LAB_SLUG), None)
-    if lab and (lab.get("parent_space_id") or lab.get("name") != LAB_NAME):
-        return {"ok": False, "error": "作战实验室标识与已有空间冲突，请核对空间绑定"}
+    if lab and (lab.get("parent_space_id") or lab.get("name") not in (LAB_NAME, "\u4f5c\u6218\u5b9e\u9a8c\u5ba4")):
+        return {"ok": False, "error": "The War Room slug is in use. Check the existing space binding."}
     lab_id = str((lab or {}).get("id") or "")
     resolved_root_id = project_space_id.strip()
     created_root = False
     if not resolved_root_id:
-        # 优先匹配实验室内项目，仅按配套日志识别实验室外的旧项目。
+        # Prefer the project container. Recognize legacy roots by their log child.
         legacy_parent = next((sp.get("parent_space_id") for sp in spaces if sp.get("slug") == log_slug), None)
         for sp in spaces:
             if lab_id and sp.get("parent_space_id") != lab_id:
@@ -310,16 +329,16 @@ def ensure_project_knowledge(
         if not lab_id:
             lab_created = call_fn(url, pat, "space_create", {
                 "name": LAB_NAME, "slug": LAB_SLUG,
-                "description": "按项目整理正式文档与作战记录。每个项目下的自动记录独立归档。",
+                "description": "Project documents and their separate automated logs.",
             })
             lab_id = str(lab_created.get("id") or lab_created.get("space_id") or "")
             if not lab_id:
-                return {"ok": False, "error": "创建作战实验室失败，未创建项目空间"}
+                return {"ok": False, "error": "Could not create the War Room. No project was created."}
         sp_created = call_fn(url, pat, "space_create", {
             "name": room.strip(),
             "slug": root_slug,
             "parent_space_id": lab_id,
-            "description": f"项目 `{room}` 主知识空间（放置正式架构与核心文档；AI 自动记录隔离在子空间）",
+            "description": f"Curated architecture and documents for {room}. Automated notes live in a separate child space.",
         })
         resolved_root_id = str(sp_created.get("id") or sp_created.get("space_id") or "")
         created_root = True
@@ -331,7 +350,7 @@ def ensure_project_knowledge(
             sp_slug = str(sp.get("slug") or "").strip().lower()
             sp_parent = str(sp.get("parent_space_id") or "").strip()
             sp_name = str(sp.get("name") or "").strip()
-            if sp_parent == resolved_root_id and (sp_slug == log_slug or sp_name == LOG_SUBSPACE_NAME):
+            if sp_parent == resolved_root_id and (sp_slug == log_slug or sp_name in (LOG_SUBSPACE_NAME, "\u4f5c\u6218\u5b9e\u9a8c\u5ba4 · \u81ea\u52a8\u8bb0\u5f55")):
                 resolved_log_id = str(sp.get("id") or "")
                 break
 
@@ -340,7 +359,7 @@ def ensure_project_knowledge(
             "name": LOG_SUBSPACE_NAME,
             "slug": log_slug,
             "parent_space_id": resolved_root_id,
-            "description": f"项目 `{room}` 的自动记录空间：按人分写 raw 草稿，整理员按日/周/月归档提炼。",
+            "description": f"Raw notes and daily, weekly and monthly summaries for {room}.",
         })
         resolved_log_id = str(sub_created.get("id") or sub_created.get("space_id") or "")
         created_log = True
@@ -386,7 +405,7 @@ def ensure_raw_note_doc(
 
     dc = call_fn(url, pat, "document_create", {
         "space_id": log_space_id,
-        "title": f"{day_str} · 原始作战笔记（{room} / @{ag}）",
+        "title": f"{day_str} · Raw notes ({room} / @{ag})",
         "slug": raw_slug,
         "ownership_type": "personal",
         "idempotency_key": f"xy-raw:{slugify_room(room)}:{day_str}:{ag}",
@@ -472,10 +491,10 @@ def record_raw_note(
     patch_res = call_fn(url, pat, "document_patch", {
         "document_id": doc_id,
         "base_version": base_version,
-        "change_summary": f"个人原始笔记 [@{raw_doc['agent']} / {heading}] {sanitize_single_line(entry_title, 60)}",
+        "change_summary": f"Raw notes [@{raw_doc['agent']} / {heading}] {sanitize_single_line(entry_title, 60)}",
         "ops": [{
             "op": "insert_after_heading",
-            "heading": heading,
+            "heading": _stored_heading(existing_body, heading),
             "new_text": f"\n{block}\n",
         }],
     })
@@ -515,7 +534,7 @@ def ensure_daily_log_doc(
 
     dc = call_fn(url, pat, "document_create", {
         "space_id": log_space_id,
-        "title": f"{day_str} · 作战日志（{room}）",
+        "title": f"{day_str} · Daily log ({room})",
         "slug": daily_slug,
         "ownership_type": "personal",
         "idempotency_key": f"xy-daily:{slugify_room(room)}:{day_str}",
@@ -586,7 +605,7 @@ def record_daily_entry(
             if cg.get("consistent") is False:
                 contradictions = cg.get("contradictions") or []
                 if contradictions:
-                    conflict_note = str(contradictions[0].get("conflict_reason") or "与第一层既有规范冲突")
+                    conflict_note = str(contradictions[0].get("conflict_reason") or "Conflict with Tier 1 policy")
         except Exception:
             pass
 
@@ -607,10 +626,10 @@ def record_daily_entry(
     patch_res = call_fn(url, pat, "document_patch", {
         "document_id": doc_id,
         "base_version": base_version,
-        "change_summary": f"每日作战日志 [{daily['day']} / {heading}] {sanitize_single_line(entry_title, 60)}",
+        "change_summary": f"Daily log [{daily['day']} / {heading}] {sanitize_single_line(entry_title, 60)}",
         "ops": [{
             "op": "insert_after_heading",
-            "heading": heading,
+            "heading": _stored_heading(existing_body, heading),
             "new_text": f"\n{block}\n",
         }],
     })
@@ -677,6 +696,7 @@ def _extract_section_entries(markdown: str) -> dict[str, list[str]]:
         if st.startswith("## "):
             flush_block()
             h = st[3:].strip()
+            h = _SECTION_ALIASES.get(h, h)
             current_sec = h if h in buckets else ""
             continue
         if not current_sec:
@@ -690,8 +710,8 @@ def _extract_section_entries(markdown: str) -> dict[str, list[str]]:
             else:
                 current_block.append(st)
         elif st.startswith("- "):
-            # 跳过模板空占位行，避免汇总到周报/月报里出现“（当日无…）”噪音
-            if re.match(r"^-\s*（(当日无|本周无|本月无|待补充|重大技术选型|通过 `xingyu)", st):
+            # Exclude empty template bullets from rollups.
+            if st.startswith("- (No ") or re.match(r"^-\s*\uff08(\u5f53\u65e5\u65e0|\u672c\u5468\u65e0|\u672c\u6708\u65e0|\u5f85\u8865\u5145|\u91cd\u5927\u6280\u672f\u9009\u578b|\u901a\u8fc7 `xingyu)", st):
                 continue
             buckets[current_sec].append(st)
     flush_block()
@@ -786,21 +806,21 @@ def consolidate_daily_from_raw(
     lines: list[str] = [
         fm,
         "",
-        f"# {day_str} · 作战日志（{room}）",
+        f"# {day_str} · Daily log ({room})",
         "",
-        f"> 由整理员汇总自当日各 Agent 原始笔记（{raw_refs}），保留全部精确锚点与溯源指针。",
+        f"> Consolidated from agent notes ({raw_refs}). Includes anchors and source references.",
         "",
         f"## {SECTION_ADR}",
         "",
-        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- （当日无新增 ADR 决策）"]),
+        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- (No new decisions today)"]),
         "",
         f"## {SECTION_MILESTONES}",
         "",
-        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- （当日无合流里程碑）"]),
+        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- (No integration milestones today)"]),
         "",
         f"## {SECTION_RULES}",
         "",
-        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- （当日无新增红线与踩坑）"]),
+        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- (No new lessons today)"]),
         "",
     ]
     daily_md = "\n".join(lines)
@@ -809,16 +829,16 @@ def consolidate_daily_from_raw(
         upd = call_fn(url, pat, "document_update", {
             "document_id": existing_daily_id,
             "base_version": base_version,
-            "title": f"{day_str} · 作战日志（{room}）",
+            "title": f"{day_str} · Daily log ({room})",
             "content_markdown": daily_md,
-            "change_summary": f"整理员汇总 {day_str} 原始笔记（{', '.join(agents_found)}）",
+            "change_summary": f"Consolidate {day_str} notes ({', '.join(agents_found)})",
         })
         daily_doc_id = existing_daily_id
         head_ver = upd.get("head_version")
     else:
         created = call_fn(url, pat, "document_create", {
             "space_id": log_space_id,
-            "title": f"{day_str} · 作战日志（{room}）",
+            "title": f"{day_str} · Daily log ({room})",
             "slug": daily_slug,
             "ownership_type": "personal",
             "idempotency_key": f"xy-daily:{slugify_room(room)}:{day_str}",
@@ -962,21 +982,21 @@ def sync_weekly_summary(
     lines: list[str] = [
         fm,
         "",
-        f"# {target_week} · 周度总结提炼（{room}）",
+        f"# {target_week} · Weekly summary ({room})",
         "",
-        f"> 汇总自 `{room} / {LOG_SUBSPACE_NAME}` 本周每日作战日志（覆盖日期：{days_list}；零 LLM 确定性归档，保留全部精确锚点与 `raw:` 溯源指针）。",
+        f"> Daily logs from {room} / {LOG_SUBSPACE_NAME} for {days_list}. Includes original anchors and raw: references.",
         "",
-        "## 1. 本周核心决策 (ADR)",
+        "## 1. Weekly decisions (ADR)",
         "",
-        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- （本周无新增 ADR 决策）"]),
+        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- (No new decisions this week)"]),
         "",
-        "## 2. 本周合流里程碑",
+        "## 2. Weekly milestones",
         "",
-        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- （本周无合流里程碑）"]),
+        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- (No integration milestones this week)"]),
         "",
-        "## 3. 本周红线与避坑提炼",
+        "## 3. Weekly lessons",
         "",
-        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- （本周无新增红线记录）"]),
+        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- (No new lessons this week)"]),
         "",
     ]
     weekly_md = "\n".join(lines)
@@ -989,9 +1009,9 @@ def sync_weekly_summary(
         upd = call_fn(url, pat, "document_update", {
             "document_id": existing_weekly_id,
             "base_version": base_ver,
-            "title": f"{target_week} · 周度总结提炼（{room}）",
+            "title": f"{target_week} · Weekly summary ({room})",
             "content_markdown": weekly_md,
-            "change_summary": f"刷新周度总结提炼 {target_week}（汇总 {len(daily_matches)} 天日志）",
+            "change_summary": f"Refresh weekly summary {target_week} from {len(daily_matches)} daily logs",
         })
         # MCP update may return a proposal or conflict without changing the head.
         if upd.get("ok") is False or upd.get("status") != "updated" or not upd.get("head_version"):
@@ -1009,7 +1029,7 @@ def sync_weekly_summary(
 
     created = call_fn(url, pat, "document_create", {
         "space_id": log_space_id,
-        "title": f"{target_week} · 周度总结提炼（{room}）",
+        "title": f"{target_week} · Weekly summary ({room})",
         "slug": weekly_slug,
         "ownership_type": "personal",
         "idempotency_key": f"xy-weekly:{slugify_room(room)}:{target_week}",
@@ -1084,21 +1104,21 @@ def sync_monthly_summary(
     lines: list[str] = [
         fm,
         "",
-        f"# {target_month} · 月度总结提炼（{room}）",
+        f"# {target_month} · Monthly summary ({room})",
         "",
-        f"> 汇总自 `{room} / {LOG_SUBSPACE_NAME}` {target_month} 完整月份的 {len(daily_matches)} 天作战日志（零 LLM 确定性归档，保留全部精确锚点与 `raw:` 溯源指针）。",
+        f"> Monthly archive for {target_month} from {len(daily_matches)} logs in {room} / {LOG_SUBSPACE_NAME}. Includes original anchors and raw: references.",
         "",
-        "## 1. 本月核心决策 (ADR)",
+        "## 1. Monthly decisions (ADR)",
         "",
-        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- （本月无新增 ADR 决策）"]),
+        *([ "\n\n".join(merged[SECTION_ADR]) ] if merged[SECTION_ADR] else ["- (No new decisions this month)"]),
         "",
-        "## 2. 本月合流里程碑",
+        "## 2. Monthly milestones",
         "",
-        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- （本月无合流里程碑）"]),
+        *([ "\n\n".join(merged[SECTION_MILESTONES]) ] if merged[SECTION_MILESTONES] else ["- (No integration milestones this month)"]),
         "",
-        "## 3. 本月红线与避坑提炼",
+        "## 3. Monthly lessons",
         "",
-        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- （本月无新增红线记录）"]),
+        *([ "\n\n".join(merged[SECTION_RULES]) ] if merged[SECTION_RULES] else ["- (No new lessons this month)"]),
         "",
     ]
     monthly_md = "\n".join(lines)
@@ -1109,9 +1129,9 @@ def sync_monthly_summary(
         upd = call_fn(url, pat, "document_update", {
             "document_id": existing_monthly_id,
             "base_version": base_ver,
-            "title": f"{target_month} · 月度总结提炼（{room}）",
+            "title": f"{target_month} · Monthly summary ({room})",
             "content_markdown": monthly_md,
-            "change_summary": f"刷新月度总结提炼 {target_month}（汇总 {len(daily_matches)} 天日志）",
+            "change_summary": f"Refresh monthly summary {target_month} from {len(daily_matches)} daily logs",
         })
         return {
             "ok": True,
@@ -1126,7 +1146,7 @@ def sync_monthly_summary(
 
     created = call_fn(url, pat, "document_create", {
         "space_id": log_space_id,
-        "title": f"{target_month} · 月度总结提炼（{room}）",
+        "title": f"{target_month} · Monthly summary ({room})",
         "slug": monthly_slug,
         "ownership_type": "personal",
         "idempotency_key": f"xy-monthly:{slugify_room(room)}:{target_month}",
@@ -1166,7 +1186,7 @@ def build_curator_dispatch_prompt(
         f"   - Or post a targeted `kind=\"question\"` in War Room `{room}` to the authoring agent if critical context is missing.\n"
         f"3. Run deterministic rollup & relation linking first:\n"
         f"   `Remove-Item Env:SSLKEYLOGFILE -ErrorAction SilentlyContinue; uv run --no-project python E:\\ProjectMyNew\\xingyu\\engine\\scripts\\xingyu.py daily --dir \"{repo_dir}\" --date {day_str}`\n"
-        f"4. Polish `daily-{day_str}` (ONLY in Tier-2 space `{log_space_id}`, NEVER touch Tier-1) by adding a crisp `## 0. 今日核心摘要` (3-5 lines synthesizing how today's findings connect into one coherent story) via `document_patch`, while keeping YAML frontmatter and all `### [ADR/MS/RULE-...]` anchored blocks intact.\n"
+        f"4. Polish `daily-{day_str}` (ONLY in Tier-2 space `{log_space_id}`, NEVER touch Tier-1) by adding a crisp `## 0. Daily highlights` (3-5 lines synthesizing how today's findings connect into one coherent story) via `document_patch`, while keeping YAML frontmatter and all `### [ADR/MS/RULE-...]` anchored blocks intact.\n"
         f"5. Refresh the weekly rollup:\n"
         f"   `Remove-Item Env:SSLKEYLOGFILE -ErrorAction SilentlyContinue; uv run --no-project python E:\\ProjectMyNew\\xingyu\\engine\\scripts\\xingyu.py weekly --dir \"{repo_dir}\"`\n"
         f"6. Reply concisely with: daily doc_id, weekly doc_id, linked_raws count, and any code verifications or follow-up questions raised."
@@ -1174,7 +1194,7 @@ def build_curator_dispatch_prompt(
 
 
 CANONICAL_ADR_SLUG = "canonical-architecture-adr"
-CANONICAL_SECTION = "已晋升正式规范与决策 (Canonical ADR)"
+CANONICAL_SECTION = "Canonical ADR"
 
 
 def promote_entry_to_tier1(
@@ -1246,7 +1266,7 @@ def promote_entry_to_tier1(
                     "blocked_by_contradiction": True,
                     "entry_id": eid,
                     "contradictions": contradictions,
-                    "hint": "与第一层既有正式规范存在冲突；请核实后或显式传入 --force 强制晋升。",
+                    "hint": "Review the conflict with existing Tier 1 policy before overriding with --force.",
                 }
     except Exception:
         pass
@@ -1263,13 +1283,13 @@ def promote_entry_to_tier1(
         fm = build_frontmatter(project=room, tier="canonical", vectorize=True)
         init_md = (
             f"{fm}\n\n"
-            f"# {room} · 正式架构与决策规范\n\n"
-            f"> 本文件位于第一层主空间 `{room}`，仅收录经人工审阅从第二层晋升的成熟架构规范与 ADR 决策。\n\n"
+            f"# {room} · Architecture and decisions\n\n"
+            f"> Tier 1 decisions for {room}. Promote only reviewed items from Tier 2.\n\n"
             f"## {CANONICAL_SECTION}\n"
         )
         dc = call_fn(url, pat, "document_create", {
             "space_id": project_space_id,
-            "title": f"{room} · 正式架构与决策规范",
+            "title": f"{room} · Architecture and decisions",
             "slug": CANONICAL_ADR_SLUG,
             "ownership_type": "personal",
             "idempotency_key": f"xy-canonical:{slugify_room(room)}",
@@ -1283,14 +1303,14 @@ def promote_entry_to_tier1(
     if marker in cur_body:
         return {"ok": True, "skipped": True, "entry_id": eid, "canonical_doc_id": canonical_doc_id, "reason": "already promoted"}
 
-    promoted_block = f"{found_block}\n- **晋升来源**: `{source_slug}` (`{_dt.date.today().isoformat()}`)"
+    promoted_block = f"{found_block}\n- **Promoted from**: `{source_slug}` (`{_dt.date.today().isoformat()}`)"
     patch_res = call_fn(url, pat, "document_patch", {
         "document_id": canonical_doc_id,
         "base_version": base_ver,
-        "change_summary": f"从第二层晋升 [{eid}] 至第一层正式规范",
+        "change_summary": f"Promote [{eid}] to Tier 1",
         "ops": [{
             "op": "insert_after_heading",
-            "heading": CANONICAL_SECTION,
+            "heading": _stored_heading(cur_body, CANONICAL_SECTION),
             "new_text": f"\n{promoted_block}\n",
         }],
     })

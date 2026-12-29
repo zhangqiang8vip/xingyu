@@ -47,7 +47,7 @@ func TestRoomRewindRejectsMalformedArgsBeforeDB(t *testing.T) {
 		{"session overlong", `{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","session":"` + strings.Repeat("s", 129) + `"}`, sessionMsg},
 		{"reason newline", `{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","reason":"line1\nline2"}`, reasonMsg},
 		{"reason tab", `{"room":"r1","action":"retract_one","retract_id":"` + anchor + `","reason":"a\tb"}`, reasonMsg},
-		{"reason overlong", `{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","reason":"` + strings.Repeat("字", 501) + `"}`, reasonMsg},
+		{"reason overlong", `{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","reason":"` + strings.Repeat("\u5b57", 501) + `"}`, reasonMsg},
 		{"restore batch whitespace", `{"room":"r1","action":"restore","batch_id":"rw 1234"}`, batchMsg},
 		{"restore batch overlong", `{"room":"r1","action":"rewind_to","batch_id":"` + strings.Repeat("b", 65) + `"}`, batchMsg},
 		{"restore batch missing", `{"room":"r1","action":"restore"}`, "batch_id is required for action=restore"},
@@ -66,7 +66,7 @@ func TestRoomRewindRejectsMalformedArgsBeforeDB(t *testing.T) {
 	// Boundary values pass validation and reach the nil-pool "db unavailable" guard.
 	ok := []string{
 		`{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","session":"` + strings.Repeat("s", 128) + `"}`,
-		`{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","reason":"` + strings.Repeat("字", 500) + `"}`,
+		`{"room":"r1","action":"rewind_to","to_message_id":"` + anchor + `","reason":"` + strings.Repeat("\u5b57", 500) + `"}`,
 		`{"room":"r1","action":"restore","batch_id":"` + strings.Repeat("b", 64) + `"}`,
 		`{"room":"r1","action":"restore","batch_id":"rw-1a2b3c4d"}`,
 	}

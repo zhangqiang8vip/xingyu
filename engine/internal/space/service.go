@@ -194,7 +194,7 @@ func (s *Service) CreateSpace(ctx context.Context, pc *domain.PrincipalContext, 
 	return sp, nil
 }
 
-// ListReadableSpaces 同时返回直属计数和整棵可见子树的累计值，累计空间数排除自身。
+// ListReadableSpaces returns direct counts and authorized subtree totals, excluding the root from descendant counts.
 func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalContext, workspaceID *uuid.UUID, limit int) ([]Space, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 50
@@ -232,7 +232,7 @@ func (s *Service) listReadable(ctx context.Context, pc *domain.PrincipalContext,
 				SELECT * FROM visible ORDER BY depth, sort_key, created_at LIMIT $3
 			), tree(root, id, workspace_id) AS (
 				SELECT id, id, workspace_id FROM page
-				-- UNION 按根和节点去重，防止异常父子环导致无限递归。
+				-- UNION deduplicates root-node pairs even when parent links form a cycle.
 				UNION
 				SELECT t.root, c.id, c.workspace_id FROM tree t
 				JOIN visible c ON c.parent_space_id = t.id AND c.workspace_id = t.workspace_id

@@ -16,7 +16,7 @@ const (
 	synthV1Pass20    = "SynthV1!Pass2026"
 
 	synthV1Encoded16UTF8 = "scrypt-v1-eyJuIjoxNjM4NCwiciI6OCwicCI6MSwic2FsdCI6IkVSZ2ZKaTAwTzBKSlVGZGVaV3h6ZWciLCJoYXNoIjoiT0JoaTdjR0JYOFRqYTM0T1hrSGF0b1lYcnh6TDZPbWtjUzhVSm1TQTJBSSJ9"
-	synthV1Pass16UTF8    = "星屿测试密码-v1-2026"
+	synthV1Pass16UTF8    = "\u661f\u5c7f\u6d4b\u8bd5\u5bc6\u7801-v1-2026"
 
 	synthV1Encoded64 = "scrypt-v1-eyJuIjoxNjM4NCwiciI6OCwicCI6MSwic2FsdCI6IklTZ3ZOajFFUzFKWllHZHVkWHlEaXBHWW42YXR0THZDeWREWDN1WHM4X29CQ0E4V0hTUXJNamxBUjA1VlhHTnFjWGhfaG8yVW02S3BzTGUteGN6VDJnIiwiaGFzaCI6IjJVYUFXRmVLOEI3WmtpczRQcEtpVnltVGlqRTMtV09rTkZMMnI2NjZ3S28ifQ"
 	synthV1Pass64    = "SynthV1MaxSalt!2026"
@@ -39,7 +39,7 @@ const (
 	synthV2PassASCII = "SynthV2!Pass2026"
 
 	synthV2EncodedUTF8 = "scrypt-v2$32768$8$3$YWhvdn2Ei5KZoKeutbzDyg$_Xgv1FzrwbWgxeRtAIFYnFav0nFNUy5ESy4L_1osMJE"
-	synthV2PassUTF8    = "星屿测试密码-v2-2026"
+	synthV2PassUTF8    = "\u661f\u5c7f\u6d4b\u8bd5\u5bc6\u7801-v2-2026"
 
 	synthV2EncodedShort = "scrypt-v2$32768$8$3$cXh_ho2Um6KpsLe-xczT2g$jXV_9-z_0Of2E0EgINASV6rzqB0CbGYpiHg3VHlMo8k"
 	synthV2PassShort    = "short-pw"

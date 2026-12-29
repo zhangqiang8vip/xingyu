@@ -19,6 +19,7 @@ type MCPUnlockSession struct {
 	TenantID      uuid.UUID
 	PrincipalID   uuid.UUID
 	KID           string
+	Suite         string
 	Fingerprint   string
 	PrivateHex    string
 	SearchSeedHex string
@@ -29,6 +30,7 @@ type MCPUnlockSession struct {
 type MCPUnlockStatus struct {
 	Unlocked    bool       `json:"unlocked"`
 	KID         string     `json:"kid,omitempty"`
+	Algorithm   string     `json:"algorithm,omitempty"`
 	Fingerprint string     `json:"fingerprint,omitempty"`
 	UnlockedAt  *time.Time `json:"unlocked_at,omitempty"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
@@ -39,18 +41,15 @@ func unlockMapKey(tenantID, principalID uuid.UUID) string {
 	return tenantID.String() + ":" + principalID.String()
 }
 
-// UnlockMCP stores an ephemeral SM2 private key in RAM ONLY (never disk/DB) for ttl duration
+// UnlockMCP stores an ephemeral SM2 or RSA private key in RAM ONLY (never disk/DB) for ttl duration
 // so Cloud MCP tools (knowledge_search, context_pack, document_get) can temporarily search & read E2EE docs.
-func (s *Service) UnlockMCP(tenantID, principalID uuid.UUID, privateHex, kid string, ttl time.Duration) (MCPUnlockStatus, error) {
-	pubHex, err := guomi.SM2PublicFromPrivate(privateHex)
+func (s *Service) UnlockMCP(tenantID, principalID uuid.UUID, privateKey, kid string, ttl time.Duration) (MCPUnlockStatus, error) {
+	info, err := guomi.ResolvePrivateKeyInfo(privateKey)
 	if err != nil {
-		return MCPUnlockStatus{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SM2 private key", nil)
+		return MCPUnlockStatus{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid E2EE private key: "+err.Error(), nil)
 	}
-	fp, err := guomi.SM2Fingerprint(pubHex)
-	if err != nil {
-		return MCPUnlockStatus{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil)
-	}
-	seedHex, err := guomi.DeriveSearchSeedHex(privateHex)
+	fp := info.Fingerprint
+	_, seedHex, err := guomi.DeriveSearchSeedForKey(info.PrivateKey)
 	if err != nil {
 		return MCPUnlockStatus{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil)
 	}
@@ -62,7 +61,7 @@ func (s *Service) UnlockMCP(tenantID, principalID uuid.UUID, privateHex, kid str
 	}
 	cleanKID := strings.TrimSpace(kid)
 	if cleanKID == "" {
-		cleanKID = "sm2-" + fp[:8]
+		cleanKID = info.KIDPrefix + fp[:8]
 	}
 	now := time.Now().UTC()
 	exp := now.Add(ttl)
@@ -75,8 +74,9 @@ func (s *Service) UnlockMCP(tenantID, principalID uuid.UUID, privateHex, kid str
 		TenantID:      tenantID,
 		PrincipalID:   principalID,
 		KID:           cleanKID,
+		Suite:         info.Suite,
 		Fingerprint:   fp,
-		PrivateHex:    strings.TrimPrefix(strings.ToLower(strings.TrimSpace(privateHex)), "0x"),
+		PrivateHex:    info.PrivateKey,
 		SearchSeedHex: seedHex,
 		UnlockedAt:    now,
 		ExpiresAt:     exp,
@@ -86,6 +86,7 @@ func (s *Service) UnlockMCP(tenantID, principalID uuid.UUID, privateHex, kid str
 	return MCPUnlockStatus{
 		Unlocked:    true,
 		KID:         cleanKID,
+		Algorithm:   info.Suite,
 		Fingerprint: fp,
 		UnlockedAt:  &now,
 		ExpiresAt:   &exp,
@@ -133,6 +134,7 @@ func (s *Service) StatusMCP(tenantID, principalID uuid.UUID) MCPUnlockStatus {
 	return MCPUnlockStatus{
 		Unlocked:    true,
 		KID:         sess.KID,
+		Algorithm:   sess.Suite,
 		Fingerprint: sess.Fingerprint,
 		UnlockedAt:  &sess.UnlockedAt,
 		ExpiresAt:   &sess.ExpiresAt,
@@ -201,10 +203,13 @@ func (s *Service) UpsertBlindedChunks(ctx context.Context, pc *domain.PrincipalC
 	if strings.TrimSpace(e2eeKID) == "" {
 		e2eeKID = dbKID
 	}
-	for _, ch := range chunks {
-		if _, err := guomi.ParseChunkEnvelope(ch.EncryptedRaw); err != nil {
+	chunkSuites := make([]string, len(chunks))
+	for i, ch := range chunks {
+		parsed, err := guomi.ParseChunkEnvelope(ch.EncryptedRaw)
+		if err != nil {
 			return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "plaintext_chunk_rejected: "+err.Error(), nil)
 		}
+		chunkSuites[i] = guomi.DictionaryVersionForSuite(parsed.Suite)
 	}
 
 	embSpace, modelID, defaultDim := s.e2eeEmbedSpace()
@@ -213,7 +218,7 @@ func (s *Service) UpsertBlindedChunks(ctx context.Context, pc *domain.PrincipalC
 		if _, err := tx.Exec(ctx, `DELETE FROM document_chunks WHERE document_id = $1 AND is_public_snapshot = FALSE`, docID); err != nil {
 			return err
 		}
-		for _, ch := range chunks {
+		for i, ch := range chunks {
 			chunkID := domain.NewID()
 			sum := sha256.Sum256([]byte(ch.EncryptedRaw))
 			sha := hex.EncodeToString(sum[:])
@@ -226,11 +231,11 @@ func (s *Service) UpsertBlindedChunks(ctx context.Context, pc *domain.PrincipalC
 				) VALUES (
 					$1, $2, $3, $4, $5, $6, $7,
 					$8, '', '', $9, $10, $11, '',
-					$12, '[E2EE]', $13, 'e2ee-v1', 'hmac-sm3',
+					$12, '[E2EE]', $13, 'e2ee-v1', $15,
 					FALSE, TRUE, $14
 				)
 			`, chunkID, pc.TenantID, workspaceID, spaceID, docID, headVer, headVerID,
-				ch.ChunkIndex, ch.StartLine, ch.EndLine, ch.EncryptedRaw, ch.BlindTokens, sha, e2eeKID); err != nil {
+				ch.ChunkIndex, ch.StartLine, ch.EndLine, ch.EncryptedRaw, ch.BlindTokens, sha, e2eeKID, chunkSuites[i]); err != nil {
 				return err
 			}
 			if len(ch.BlindVector) > 0 {
@@ -396,13 +401,13 @@ func (s *Service) SearchE2EEEncrypted(ctx context.Context, pc *domain.PrincipalC
 }
 
 func (s *Service) searchE2EEUnlocked(ctx context.Context, pc *domain.PrincipalContext, q string, queryVec []float32, readableSpaces []uuid.UUID, topK int, sess *MCPUnlockSession) []SearchHit {
-	bt, err := guomi.BuildBlindSearchTokens(sess.SearchSeedHex, q, 64)
+	bt, err := guomi.BuildBlindSearchTokensForSuite(sess.Suite, sess.SearchSeedHex, q, 64)
 	if err != nil {
 		bt = ""
 	}
 	var blindVec []float32
 	if len(queryVec) > 0 {
-		if bv, err := guomi.TransformOrthogonalVector(sess.SearchSeedHex, queryVec); err == nil {
+		if bv, err := guomi.TransformOrthogonalVectorForSuite(sess.Suite, sess.SearchSeedHex, queryVec); err == nil {
 			blindVec = bv
 		}
 	}

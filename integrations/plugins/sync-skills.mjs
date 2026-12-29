@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const source = resolve(here, "xingyu-knowledge/skills/xingyu-knowledge/SKILL.md");
 const targets = [
+  resolve(here, "../../engine/internal/mcp/knowledge-skill.md"),
   resolve(here, "adapters/claude/skills/xingyu-knowledge/SKILL.md"),
   resolve(here, "adapters/codex/skills/xingyu-knowledge/SKILL.md"),
   resolve(here, "adapters/doubao/skills/xingyu-knowledge/SKILL.md"),

@@ -56,33 +56,33 @@ func TestConversationMentionSnippet(t *testing.T) {
 	if got := conversationMentionSnippet("  hello\n\tworld  "); got != "hello world" {
 		t.Fatalf("whitespace not collapsed: %q", got)
 	}
-	long := strings.Repeat("星", 130)
+	long := strings.Repeat("\u661f", 130)
 	got := conversationMentionSnippet(long)
 	runes := []rune(got)
 	if len(runes) != 121 || runes[120] != '…' {
 		t.Fatalf("expected 120 runes + ellipsis, got %d runes", len(runes))
 	}
-	if !strings.HasPrefix(got, strings.Repeat("星", 120)) {
+	if !strings.HasPrefix(got, strings.Repeat("\u661f", 120)) {
 		t.Fatalf("unexpected truncated prefix: %q", got[:20])
 	}
 }
 
 func TestConversationMentionNotification(t *testing.T) {
-	title, body := conversationMentionNotification("张鑫淼", "研发群", "group", false, "  请看下\n这个 PR  ")
-	if title != "张鑫淼 在「研发群」@ 了你" {
+	title, body := conversationMentionNotification("\u5f20\u946b\u6dfc", "\u7814\u53d1\u7fa4", "group", false, "  \u8bf7\u770b\u4e0b\n\u8fd9\u4e2a PR  ")
+	if title != "\u5f20\u946b\u6dfc in \u7814\u53d1\u7fa4: mentioned you" {
 		t.Fatalf("title = %q", title)
 	}
-	if body != "请看下 这个 PR" {
+	if body != "\u8bf7\u770b\u4e0b \u8fd9\u4e2a PR" {
 		t.Fatalf("body = %q", body)
 	}
-	title, _ = conversationMentionNotification("张鑫淼", "研发群", "group", true, "通知全员")
-	if title != "张鑫淼 在「研发群」@ 了所有人" {
+	title, _ = conversationMentionNotification("\u5f20\u946b\u6dfc", "\u7814\u53d1\u7fa4", "group", true, "\u901a\u77e5\u5168\u5458")
+	if title != "\u5f20\u946b\u6dfc in \u7814\u53d1\u7fa4: mentioned everyone" {
 		t.Fatalf("mention-all title = %q", title)
 	}
-	if title, _ := conversationMentionNotification("", "", "dm", false, "hi"); title != "成员 在「单聊」@ 了你" {
+	if title, _ := conversationMentionNotification("", "", "dm", false, "hi"); title != "Member in Direct message: mentioned you" {
 		t.Fatalf("dm fallback title = %q", title)
 	}
-	if title, _ := conversationMentionNotification("Alice", "  ", "group", false, "hi"); title != "Alice 在「群聊」@ 了你" {
+	if title, _ := conversationMentionNotification("Alice", "  ", "group", false, "hi"); title != "Alice in Group chat: mentioned you" {
 		t.Fatalf("group fallback title = %q", title)
 	}
 }

@@ -98,7 +98,7 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, handle, displayName
 	return s.createPersonal(ctx, email, handle, displayName, password, true)
 }
 
-// RegisterPersonal 在一个事务内创建个人租户、空间和博客，不签发初始化管理令牌。
+// RegisterPersonal creates the tenant, space and blog in one transaction.
 func (s *Service) RegisterPersonal(ctx context.Context, email, name, password string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	name = strings.TrimSpace(name)
@@ -114,7 +114,7 @@ func (s *Service) RegisterPersonal(ctx context.Context, email, name, password st
 	_, err := s.createPersonal(ctx, email, "island-"+domain.RandomHex(6), name, password, false)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return domain.NewError(http.StatusConflict, domain.ErrConflict, "邮箱已注册", nil)
+		return domain.NewError(http.StatusConflict, domain.ErrConflict, "Email already registered", nil)
 	}
 	return err
 }

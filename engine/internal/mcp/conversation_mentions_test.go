@@ -29,10 +29,10 @@ func TestMCPExtractHandleMentions(t *testing.T) {
 
 func TestMCPExtractDisplayNameMentions(t *testing.T) {
 	nameToIDs := map[string][]string{
-		"张鑫淼":   {"uid-1"},
+		"\u5f20\u946b\u6dfc":   {"uid-1"},
 		"alice": {"uid-2"},
 	}
-	body := "@张鑫淼 看一下 @alicex 不应匹配 @alice, 还有 x@张鑫淼 也不匹配"
+	body := "@\u5f20\u946b\u6dfc \u770b\u4e00\u4e0b @alicex \u4e0d\u5e94\u5339\u914d @alice, \u8fd8\u6709 x@\u5f20\u946b\u6dfc \u4e5f\u4e0d\u5339\u914d"
 	got := mcpExtractDisplayNameMentions(body, nameToIDs)
 	found := map[string]int{}
 	for _, id := range got {
@@ -50,7 +50,7 @@ func TestConversationMentionSnippet(t *testing.T) {
 	if got := conversationMentionSnippet("  hello\n\tworld  "); got != "hello world" {
 		t.Fatalf("got %q", got)
 	}
-	long := strings.Repeat("星", 150)
+	long := strings.Repeat("\u661f", 150)
 	got := conversationMentionSnippet(long)
 	if r := []rune(got); len(r) != conversationMentionSnippetMax+1 || r[len(r)-1] != '…' {
 		t.Fatalf("unexpected truncation length=%d suffix=%q", len(r), r[len(r)-1])
@@ -58,20 +58,20 @@ func TestConversationMentionSnippet(t *testing.T) {
 }
 
 func TestConversationMentionNotification(t *testing.T) {
-	title, body := conversationMentionNotification("claude", "研发群", "group", "@张鑫淼 看这个 PR\n第二行", false)
-	if title != "claude 在「研发群」@ 了你" || body != "@张鑫淼 看这个 PR 第二行" {
+	title, body := conversationMentionNotification("claude", "\u7814\u53d1\u7fa4", "group", "@\u5f20\u946b\u6dfc \u770b\u8fd9\u4e2a PR\n\u7b2c\u4e8c\u884c", false)
+	if title != "claude in \u7814\u53d1\u7fa4: mentioned you" || body != "@\u5f20\u946b\u6dfc \u770b\u8fd9\u4e2a PR \u7b2c\u4e8c\u884c" {
 		t.Fatalf("title=%q body=%q", title, body)
 	}
 	title, _ = conversationMentionNotification("", "", "dm", "hi", false)
-	if title != "成员 在「单聊」@ 了你" {
+	if title != "Member in Direct message: mentioned you" {
 		t.Fatalf("dm fallback title=%q", title)
 	}
 	title, _ = conversationMentionNotification("agy-app", " ", "group", "hi", false)
-	if title != "agy-app 在「群聊」@ 了你" {
+	if title != "agy-app in Group chat: mentioned you" {
 		t.Fatalf("group fallback title=%q", title)
 	}
-	title, body = conversationMentionNotification("claude", "研发群", "group", "全员注意", true)
-	if title != "claude 在「研发群」@ 了所有人" || body != "全员注意" {
+	title, body = conversationMentionNotification("claude", "\u7814\u53d1\u7fa4", "group", "\u5168\u5458\u6ce8\u610f", true)
+	if title != "claude in \u7814\u53d1\u7fa4: mentioned everyone" || body != "\u5168\u5458\u6ce8\u610f" {
 		t.Fatalf("mentionAll title=%q body=%q", title, body)
 	}
 }

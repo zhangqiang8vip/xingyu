@@ -163,7 +163,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		{`{"action":"edit_message","conversation_id":"` + conv + `","message_id":"` + msg + `","body":"x"}`, "from_agent is required for edit_message"},
 		{`{"action":"retract_message","conversation_id":"` + conv + `"}`, "message_id must be a uuid"},
 		{`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"bad"}`, "message_id must be a uuid"},
-		{`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"` + msg + `","reason":"` + strings.Repeat("长", 201) + `"}`, "reason too long"},
+		{`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"` + msg + `","reason":"` + strings.Repeat("\u957f", 201) + `"}`, "reason too long"},
 	}
 	for _, tc := range editCases {
 		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
@@ -234,7 +234,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		want string
 	}{
 		{`{"action":"update_settings","conversation_id":"` + conv + `"}`, "announcement, description, avatar_url, model, auto_digest, muted_all, muted_all_until, slow_mode_seconds, or archived is required"},
-		{`{"action":"update_settings","conversation_id":"` + conv + `","announcement":"` + strings.Repeat("公", 1001) + `"}`, "announcement too long"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","announcement":"` + strings.Repeat("\u516c", 1001) + `"}`, "announcement too long"},
 		{`{"action":"update_settings","conversation_id":"` + conv + `","description":"` + strings.Repeat("d", 501) + `"}`, "description too long"},
 		{`{"action":"update_settings","conversation_id":"` + conv + `","avatar_url":"ftp://x/y"}`, "avatar_url must be an http(s) URL"},
 		{`{"action":"update_settings","conversation_id":"` + conv + `","avatar_url":"` + strings.Repeat("u", 501) + `"}`, "avatar_url too long"},
@@ -250,7 +250,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
 		}
 	}
-	if r := call(`{"action":"update_settings","conversation_id":"` + conv + `","announcement":" 公告 ","slow_mode_seconds":30,"archived":true,"auto_digest":true}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+	if r := call(`{"action":"update_settings","conversation_id":"` + conv + `","announcement":" Announcement ","slow_mode_seconds":30,"archived":true,"auto_digest":true}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable for update_settings, got %+v", r.Error)
 	}
 	// Group invites and join requests: pre-DB validation then db unavailable dispatch.
@@ -484,10 +484,10 @@ func TestMCPConversationMessageHelpers(t *testing.T) {
 	if _, err := normalizeMCPMessageEditBody(strings.Repeat("a", 64001)); err == nil {
 		t.Fatal("64001-byte body must fail")
 	}
-	if reason, err := normalizeMCPRetractReason("  " + strings.Repeat("长", 200) + " "); err != nil || utf8.RuneCountInString(reason) != 200 {
+	if reason, err := normalizeMCPRetractReason("  " + strings.Repeat("\u957f", 200) + " "); err != nil || utf8.RuneCountInString(reason) != 200 {
 		t.Fatalf("200-rune reason should pass: runes=%d err=%v", utf8.RuneCountInString(reason), err)
 	}
-	if _, err := normalizeMCPRetractReason(strings.Repeat("长", 201)); err == nil {
+	if _, err := normalizeMCPRetractReason(strings.Repeat("\u957f", 201)); err == nil {
 		t.Fatal("201-rune reason must fail")
 	}
 }
@@ -606,13 +606,13 @@ func TestConversationDMKeyAndDefaultTitle(t *testing.T) {
 		t.Fatalf("unexpected dm key %q", k1)
 	}
 
-	if got := defaultConversationTitle("dm", []conversationMemberSpec{human, agent}); got != "单聊 · agy-app" {
+	if got := defaultConversationTitle("dm", []conversationMemberSpec{human, agent}); got != "Direct message · agy-app" {
 		t.Fatalf("dm title = %q", got)
 	}
-	if got := defaultConversationTitle("group", []conversationMemberSpec{human, agent, {Type: "agent", ID: "claude"}}); got != "群聊 · agy-app, claude" {
+	if got := defaultConversationTitle("group", []conversationMemberSpec{human, agent, {Type: "agent", ID: "claude"}}); got != "Group chat · agy-app, claude" {
 		t.Fatalf("group title = %q", got)
 	}
-	if got := defaultConversationTitle("group", []conversationMemberSpec{human}); got != "群聊" {
+	if got := defaultConversationTitle("group", []conversationMemberSpec{human}); got != "Group chat" {
 		t.Fatalf("solo group title = %q", got)
 	}
 }
@@ -651,11 +651,11 @@ func TestMCPConversationSettingsHelpers(t *testing.T) {
 		t.Fatalf("empty settings must be rejected, got %v", err)
 	}
 	// Announcement/description trimming, boundary lengths and rune (not byte) counting.
-	u, err := parseConversationSettingsInput(str("  "+strings.Repeat("公", 1000)+"  "), str("  desc "), str(" https://img.example.com/a.png "), str(" deepseek-v3.2 "), bl(true), nil, nil, in(300), bl(true))
+	u, err := parseConversationSettingsInput(str("  "+strings.Repeat("\u516c", 1000)+"  "), str("  desc "), str(" https://img.example.com/a.png "), str(" deepseek-v3.2 "), bl(true), nil, nil, in(300), bl(true))
 	if err != nil {
 		t.Fatalf("valid settings rejected: %v", err)
 	}
-	if u.Announcement != strings.Repeat("公", 1000) || u.Description != "desc" || u.AvatarURL != "https://img.example.com/a.png" || u.Model != "deepseek-v3.2" || !u.HasAutoDigest || !u.AutoDigest || !u.HasSlowMode || u.SlowModeSeconds != 300 || !u.HasArchived || !u.Archived {
+	if u.Announcement != strings.Repeat("\u516c", 1000) || u.Description != "desc" || u.AvatarURL != "https://img.example.com/a.png" || u.Model != "deepseek-v3.2" || !u.HasAutoDigest || !u.AutoDigest || !u.HasSlowMode || u.SlowModeSeconds != 300 || !u.HasArchived || !u.Archived {
 		t.Fatalf("unexpected normalized settings: %+v", u)
 	}
 	// Empty model is preserved (clears the metadata key) and still counts as a supplied setting.
@@ -689,7 +689,7 @@ func TestMCPConversationSettingsHelpers(t *testing.T) {
 		t.Fatalf("http avatar_url rejected: %v", err)
 	}
 	// Model rejects control chars/tab, slow mode bounds inclusive.
-	for _, bad := range []string{"a\tb", "模型", "a b"} {
+	for _, bad := range []string{"a\tb", "\u6a21\u578b", "a b"} {
 		if _, err := parseConversationSettingsInput(nil, nil, nil, str(bad), nil, nil, nil, nil, nil); err == nil {
 			t.Fatalf("model %q must be rejected", bad)
 		}

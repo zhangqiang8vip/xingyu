@@ -83,7 +83,7 @@ func (r *Router) createConversationInvite(w http.ResponseWriter, req *http.Reque
 			Token:            token,
 			RequiresApproval: in.RequiresApproval,
 			MaxUses:          in.MaxUses,
-			JoinPath:         "/studio?view=chat&invite=" + token,
+			JoinPath:         "/api/v1/conversation-invites/" + token,
 		}
 		var expires any
 		if in.ExpiresInSeconds > 0 {
@@ -189,7 +189,7 @@ func (r *Router) listConversationInvites(w http.ResponseWriter, req *http.Reques
 			if err := rows.Scan(&it.ID, &it.ConversationID, &it.Token, &it.RequiresApproval, &it.ExpiresAt, &it.MaxUses, &it.Uses, &it.RevokedAt, &it.CreatedAt); err != nil {
 				return err
 			}
-			it.JoinPath = "/studio?view=chat&invite=" + it.Token
+			it.JoinPath = "/api/v1/conversation-invites/" + it.Token
 			list = append(list, it)
 		}
 		return rows.Err()

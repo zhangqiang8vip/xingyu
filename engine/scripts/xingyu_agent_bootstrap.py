@@ -44,11 +44,11 @@ PERSONAL_BUNDLE_SLUG = "xingyu-bootstrap-personal"
 AGENT_PERSONAL_BUNDLE_PREFIX = "xingyu-bootstrap-agent-"
 PROJECT_BUNDLE_SLUG = "xingyu-bootstrap-project"
 CONFIG_SPACE_SLUG = "xingyu-config"
-CONFIG_SPACE_NAME = "星屿配置"
+CONFIG_SPACE_NAME = "XINGYU configuration"
 ORG_SPACE_SLUG = "xingyu-config-org"
-ORG_SPACE_NAME = "组织配置"
+ORG_SPACE_NAME = "Organization settings"
 PERSONAL_SPACE_SLUG = "xingyu-config-personal"
-PERSONAL_SPACE_NAME = "个人配置"
+PERSONAL_SPACE_NAME = "Personal settings"
 KINDS = ("mcp", "rules", "skills")
 AGENT_DIR_NAMES = {
     "claude": ".claude",
@@ -63,25 +63,25 @@ MANIFEST_DIR = Path(".xingyu") / "bootstrap"
 AI_DIR = Path(".ai")
 AI_README = AI_DIR / "README.md"
 
-AI_README_CONTENT = """# 项目留痕（.ai/）
+AI_README_CONTENT = """# Project records (.ai/)
 
-本项目已启用 XINGYU 自动留痕：
+XINGYU maintains these files:
 
-- `daily/`：各 Agent 完成工作后写入自己的记录文件（不复用/覆盖其他 Agent 的文件），Curator 的每日总结另存为 `*-curator-summary.md`。
-- `weekly/`：Curator 只读取每日总结生成周度总结。
-- `monthly/`：Curator 只读取周度总结生成月度总结。
-- `notes.md`：项目级持续笔记（按日期追加/更新）。
-- `decisions.md`：从总结中自动提炼的决策清单（去重追加）。
+- daily/ contains one record per agent and a separate *-curator-summary.md. Never overwrite another agent record.
+- weekly/ aggregates daily summaries.
+- monthly/ aggregates weekly summaries.
+- notes.md holds dated findings.
+- decisions.md collects unique decisions.
 
-规则：只写对后续有用的信息；只追加或明确标记旧结论失效；严禁写入密钥、Token、密码或隐私数据；未获得明确授权不要提交 `.ai/` 留痕文件。
+Record durable findings. Append corrections or mark obsolete entries. Never record credentials or private data. Do not commit these files without explicit authorization.
 """
 
 # Identity is deliberately NOT templated or prescribed here. Each agent decides
 # whether it needs an identity for the current task and defines it itself.
 FIRST_TURN_IDENTITY_NOTICE = (
-    "[FIRST TURN · 身份由你自行决定]\n"
-    "这是你首次接入当前项目/会话。请先自行判断是否需要为自己设定一个适合当前任务的身份、"
-    "职责边界与协作方式；身份由你自己设置，若当前任务不需要特别身份可以跳过。"
+    "[FIRST TURN · Choose your role]\n"
+    "Decide whether the task needs an explicit role, "
+    "responsibility boundary or collaboration plan. Skip this when unnecessary. "
 )
 
 FIRST_TURN_IDENTITY_NOTICE_EN = (
@@ -93,12 +93,12 @@ FIRST_TURN_IDENTITY_NOTICE_EN = (
 
 BOOTSTRAP_NOTICE = (
     "[PROJECT BOOTSTRAP REQUIRED]\n"
-    "当前项目尚未完成 XINGYU 自举（本地缺少 manifest，或已登记文件不完整）。"
-    "请由你统一调度：从云端读取当前组织与项目生效的规则、技能和 MCP 配置"
-    "（项目级覆盖组织级，相同内容只安装一次），安装到当前项目下你对应的 agent 目录并写入 manifest，"
-    "再继续执行当前任务。\n"
-    "可用本地入口：`xingyu bootstrap --dir <项目根目录> --agent {agent} --room {room} --apply`"
-    "（项目根目录优先取环境变量 `XINGYU_REPO_ROOT`，未设置时为当前目录）。"
+    "The project bootstrap manifest is missing or incomplete. "
+    "Load effective rules, skills and MCP settings for this organization and project. "
+    "Project overrides take precedence. Install each item once in the project agent directory and record it in the manifest "
+    "before continuing.\n"
+    "Local entry: `xingyu bootstrap --dir <project-root> --agent {agent} --room {room} --apply`"
+    " (use XINGYU_REPO_ROOT or the current directory)."
 )
 
 
@@ -511,16 +511,16 @@ def publish_bundle(
 
     if scope_norm == "xingyu":
         slug = XINGYU_GLOBAL_BUNDLE_SLUG
-        title = "XINGYU 全局 Agent 配置（平台基线）"
+        title = "XINGYU global agent defaults"
     elif scope_norm == "org":
         slug = ORG_BUNDLE_SLUG
-        title = "XINGYU Agent 组织内部配置"
+        title = "XINGYU organization settings"
     elif scope_norm == "personal":
         slug = f"{AGENT_PERSONAL_BUNDLE_PREFIX}{agent_slug(agent)}" if agent.strip() else PERSONAL_BUNDLE_SLUG
-        title = f"XINGYU Agent 个人配置（{agent.strip()}）" if agent.strip() else "XINGYU Agent 个人配置"
+        title = f"XINGYU personal settings ({agent.strip()})" if agent.strip() else "XINGYU personal settings"
     else:
         slug = PROJECT_BUNDLE_SLUG
-        title = f"XINGYU Agent 项目配置（{room.strip() or 'project'}）"
+        title = f"XINGYU project settings ({room.strip() or 'project'})"
 
     # Resolve target space.
     spaces = (call_fn(url, pat, "space_list", {"limit": 50}) or {}).get("spaces") or []
@@ -530,7 +530,7 @@ def publish_bundle(
         if scope_norm in ("xingyu", "org", "personal"):
             root_id, _ = _ensure_config_space(
                 url, pat, slug=CONFIG_SPACE_SLUG, name=CONFIG_SPACE_NAME,
-                description="XINGYU 平台/组织/个人 Agent 规则、技能与 MCP 配置中心",
+                description="Agent rules, skills and MCP configuration",
                 call_fn=call_fn,
             )
             if scope_norm == "xingyu":
@@ -538,13 +538,13 @@ def publish_bundle(
             elif scope_norm == "org":
                 target_space_id, target_space_slug = _ensure_config_space(
                     url, pat, slug=ORG_SPACE_SLUG, name=ORG_SPACE_NAME,
-                    description="XINGYU 组织内部 Agent 配置（覆盖平台全局）",
+                    description="Organization overrides for global settings",
                     parent_space_id=root_id, call_fn=call_fn,
                 )
             else:
                 target_space_id, target_space_slug = _ensure_config_space(
                     url, pat, slug=PERSONAL_SPACE_SLUG, name=PERSONAL_SPACE_NAME,
-                    description="XINGYU 个人 Agent 配置（跨项目，最高优先级）",
+                    description="Personal overrides across projects",
                     parent_space_id=root_id, call_fn=call_fn,
                 )
         else:
@@ -577,7 +577,7 @@ def publish_bundle(
             "base_version": int(cur.get("head_version") or 1),
             "title": title,
             "content_markdown": content,
-            "change_summary": f"更新 XINGYU Agent {scope_norm} 配置",
+            "change_summary": f"Update XINGYU agent settings for {scope_norm}",
         }) or {}
         return {
             "ok": True, "scope": scope_norm, "slug": slug, "space_id": target_space_id,

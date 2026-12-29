@@ -10,7 +10,7 @@ import (
 )
 
 // openDocForRead applies the MCP E2EE read contract to a document before returning content:
-//   - E2EE doc + matching private key -> opens the SM2/SM4 envelope in memory
+//   - E2EE doc + matching private key -> opens the SM2/SM4 or RSA/AES-256-GCM envelope in memory
 //   - E2EE doc + wrong key -> [E2EE_KEY_MISMATCH] placeholder
 //   - E2EE doc + no key -> [E2EE_LOCKED] placeholder
 //   - plaintext doc with vault blocks + key -> decrypts vault blocks when revealVaults is enabled
@@ -35,13 +35,13 @@ func (s *Server) openDocForReadWithKey(d *doc.Document, privHex string, revealVa
 				d = &copyDoc
 			} else {
 				copyDoc := *d
-				copyDoc.ContentMarkdown = "[E2EE_KEY_MISMATCH: 当前提供的私钥与该私密文档的密钥不匹配。]"
+				copyDoc.ContentMarkdown = "[E2EE_KEY_MISMATCH: The supplied private key does not match this document.]"
 				d = &copyDoc
 			}
 		} else {
 			copyDoc := *d
 			copyDoc.Summary = ""
-			copyDoc.ContentMarkdown = "[E2EE_LOCKED: 该文档为端到端加密私密文档。可选择：(1) 调用时传入 private_key 参数，(2) 在本地环境变量 XINGYU_E2EE_PRIVATE_KEY / 请求头 X-Xingyu-E2EE-Key 配置私钥，或 (3) 在工作台「设置 → 安全密钥」开启云端 MCP 临时只读解锁。]"
+			copyDoc.ContentMarkdown = "[E2EE_LOCKED: Use a trusted local key or a temporary read-only MCP unlock to open this encrypted document.]"
 			d = &copyDoc
 		}
 	}

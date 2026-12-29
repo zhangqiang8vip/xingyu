@@ -134,7 +134,7 @@ func TestAgentBootstrapToolAndResourcesAreAdvertised(t *testing.T) {
 	if boot.Name == "" || boot.Toolset != "core" || boot.Meta["anthropic/alwaysLoad"] != true {
 		t.Fatalf("agent_bootstrap_get must be an always-loaded core tool: %+v", boot)
 	}
-	for _, kw := range []string{"XINGYU", "全局", "组织", "项目", "个人", "规则", "技能", "MCP", "优先级"} {
+	for _, kw := range []string{"XINGYU", "global", "organization", "project", "personal", "rules", "skills", "MCP", "precedence"} {
 		if !containsFold(boot.Description, kw) && !containsFold(boot.Title, kw) {
 			t.Fatalf("agent_bootstrap_get discovery metadata missing %q", kw)
 		}
@@ -168,7 +168,7 @@ func TestAgentBootstrapToolAndResourcesAreAdvertised(t *testing.T) {
 		t.Fatalf("built-in skill resource failed: %+v", skill.Error)
 	}
 	text := skill.Result.(map[string]any)["contents"].([]map[string]any)[0]["text"].(string)
-	if !containsFold(text, "agent_bootstrap_get") || !containsFold(text, "个人 > 项目 > 组织内部 > XINGYU 全局") {
+	if !containsFold(text, "agent_bootstrap_get") || !containsFold(text, "personal > project > organization > global") {
 		t.Fatalf("built-in skill should document bootstrap path: %s", text)
 	}
 

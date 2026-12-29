@@ -437,8 +437,8 @@ func (r *Router) applyCORS(w http.ResponseWriter, req *http.Request) bool {
 	} else if (req.URL.Path == "/api/v1/events/stream" || req.URL.Path == "/api/v1/war-room/rooms") &&
 		(req.Method == http.MethodGet || req.Method == http.MethodOptions) &&
 		strings.EqualFold(strings.TrimSpace(origin), "null") {
-		// 沙箱 MCP App iframe（如豆包工作台）发送 Origin: null 并以 Bearer PAT 鉴权；
-		// 仅对只读 SSE 流与房间自动发现接口放行，绝不设置 Access-Control-Allow-Credentials，避免携带 Cookie。
+		// Sandboxed clients may send a null origin and a bearer token.
+		// Allow only read-only discovery and SSE without credentialed CORS.
 		w.Header().Set("Access-Control-Allow-Origin", "null")
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")

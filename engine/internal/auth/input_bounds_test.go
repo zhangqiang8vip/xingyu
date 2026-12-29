@@ -97,11 +97,11 @@ func TestRegisterPersonalInputBounds(t *testing.T) {
 	err = svc.RegisterPersonal(ctx, "  USER@Example.com  ", "Name", strings.Repeat("p", authPasswordMaxBytes+1))
 	expectAppError(t, err, http.StatusBadRequest, "password must be at most 1024 bytes")
 
-	err = svc.RegisterPersonal(ctx, "user@example.com", strings.Repeat("名", 86), "password123")
+	err = svc.RegisterPersonal(ctx, "user@example.com", strings.Repeat("\u540d", 86), "password123")
 	expectAppError(t, err, http.StatusBadRequest, "display_name must be at most 256 bytes")
 
 	if !panics(func() {
-		_ = svc.RegisterPersonal(ctx, "user@example.com", strings.Repeat("名", 85), strings.Repeat("p", authPasswordMaxBytes))
+		_ = svc.RegisterPersonal(ctx, "user@example.com", strings.Repeat("\u540d", 85), strings.Repeat("p", authPasswordMaxBytes))
 	}) {
 		t.Fatal("expected register inputs at cap to pass validation and reach the database")
 	}
@@ -112,7 +112,7 @@ func TestResetPasswordInputBounds(t *testing.T) {
 	ctx := context.Background()
 
 	err := svc.ResetPassword(ctx, strings.Repeat("t", 513), "password123")
-	expectAppError(t, err, http.StatusBadRequest, "重置码无效或已过期")
+	expectAppError(t, err, http.StatusBadRequest, "Invalid or expired reset code")
 
 	err = svc.ResetPassword(ctx, strings.Repeat("t", 16), strings.Repeat("p", authPasswordMaxBytes+1))
 	expectAppError(t, err, http.StatusBadRequest, "password must be at most 1024 bytes")

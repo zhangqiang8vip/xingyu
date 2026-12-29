@@ -20,8 +20,8 @@ func TestNormalizeClientMsgID(t *testing.T) {
 	if got, err := normalizeClientMsgID("  req-123  "); err != nil || got != "req-123" {
 		t.Fatalf("trimmed key: got %q, err %v", got, err)
 	}
-	// 128 runes is the inclusive limit. "消" is 3 UTF-8 bytes: the limit counts characters, not bytes.
-	exact := strings.Repeat("消", 128)
+	// The inclusive limit is 128 three-byte runes.
+	exact := strings.Repeat("\u6d88", 128)
 	if got, err := normalizeClientMsgID(exact); err != nil || got != exact {
 		t.Fatalf("128-rune key should be accepted, got len=%d err=%v", len([]rune(got)), err)
 	}

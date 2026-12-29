@@ -37,12 +37,12 @@ func TestValidateOrgCreate(t *testing.T) {
 	}{
 		{"", "", "", "name required"},
 		{"   ", "", "", "name required"},
-		{strings.Repeat("名", orgNameMaxRunes+1), "", "", "name must be at most 120 characters"},
+		{strings.Repeat("\u540d", orgNameMaxRunes+1), "", "", "name must be at most 120 characters"},
 		{"HQ", "", strings.Repeat("d", orgDescriptionMaxRunes+1), "description must be at most 1000 characters"},
 		{"HQ", strings.Repeat("s", orgSlugMaxRunes+1), "", "slug must be at most 64 characters"},
 		{"HQ", "has space", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
 		{"HQ", "has/slash", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
-		{"HQ", "组织", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
+		{"HQ", "\u7ec4\u7ec7", "", "slug must contain only ASCII letters, digits, hyphens, or underscores"},
 	}
 	for _, tc := range bad {
 		_, _, _, err := validateOrgCreate(tc.name, tc.slug, tc.desc)
@@ -50,7 +50,7 @@ func TestValidateOrgCreate(t *testing.T) {
 	}
 
 	// Exactly at the limits must pass (multi-byte rune counting).
-	if _, _, _, err := validateOrgCreate(strings.Repeat("名", orgNameMaxRunes), strings.Repeat("s", orgSlugMaxRunes), strings.Repeat("d", orgDescriptionMaxRunes)); err != nil {
+	if _, _, _, err := validateOrgCreate(strings.Repeat("\u540d", orgNameMaxRunes), strings.Repeat("s", orgSlugMaxRunes), strings.Repeat("d", orgDescriptionMaxRunes)); err != nil {
 		t.Fatalf("boundary input rejected: %v", err)
 	}
 }
@@ -66,7 +66,7 @@ func TestValidateOrgTreeText(t *testing.T) {
 	assertOrgBadRequest(t, err, "name must be at most 120 characters")
 	_, _, err = validateOrgTreeText("Platform", strings.Repeat("y", orgDescriptionMaxRunes+1))
 	assertOrgBadRequest(t, err, "description must be at most 1000 characters")
-	if _, _, err := validateOrgTreeText(strings.Repeat("队", orgUnitNameMaxRunes), ""); err != nil {
+	if _, _, err := validateOrgTreeText(strings.Repeat("\u961f", orgUnitNameMaxRunes), ""); err != nil {
 		t.Fatalf("boundary name rejected: %v", err)
 	}
 }
@@ -123,7 +123,7 @@ func TestValidateOrgMemberInput(t *testing.T) {
 		{"bob@example.com.", "Bob", "", "email is not a valid address"},
 		{"bob@example..com", "Bob", "", "email is not a valid address"},
 		{"bo b@example.com", "Bob", "", "email is not a valid address"},
-		{"bob@example.com", strings.Repeat("名", orgMemberDisplayNameMaxRunes+1), "", "display_name must be at most 120 characters"},
+		{"bob@example.com", strings.Repeat("\u540d", orgMemberDisplayNameMaxRunes+1), "", "display_name must be at most 120 characters"},
 		{"bob@example.com", "Bob", "superuser", "role must be one of owner, admin, member, viewer, readonly"},
 	}
 	for _, tc := range bad {
@@ -131,7 +131,7 @@ func TestValidateOrgMemberInput(t *testing.T) {
 		assertOrgBadRequest(t, err, tc.want)
 	}
 
-	if _, display, _, err := validateOrgMemberInput("a@x.com", strings.Repeat("名", orgMemberDisplayNameMaxRunes), ""); err != nil || display == "" {
+	if _, display, _, err := validateOrgMemberInput("a@x.com", strings.Repeat("\u540d", orgMemberDisplayNameMaxRunes), ""); err != nil || display == "" {
 		t.Fatalf("boundary display name rejected: %v", err)
 	}
 	// 254-byte email at the limit: 60*4 + "a@b.cn" = 246 -> pad local part to make exactly 254.
@@ -143,7 +143,7 @@ func TestValidateOrgMemberInput(t *testing.T) {
 }
 
 func TestLooksLikeEmail(t *testing.T) {
-	good := []string{"a@b.co", "first.last+tag@sub.example.com", "用户@例子.公司"}
+	good := []string{"a@b.co", "first.last+tag@sub.example.com", "\u7528\u6237@\u4f8b\u5b50.\u516c\u53f8"}
 	for _, s := range good {
 		if !looksLikeEmail(s) {
 			t.Fatalf("looksLikeEmail(%q) = false, want true", s)

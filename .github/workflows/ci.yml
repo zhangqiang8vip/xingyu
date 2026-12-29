@@ -23,6 +23,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check backend language and packaging
+        shell: bash
+        run: |
+          if git grep -IlP '(*UTF)[\x{3400}-\x{4dbf}\x{4e00}-\x{9fff}\x{f900}-\x{faff}\x{20000}-\x{2fa1f}\x{30000}-\x{323af}]' -- ':!*.md' ':!*.markdown'; then
+            echo "::error::Use English in source and configuration. Localized prose belongs in Markdown."
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then exit "$status"; fi
+          fi
+          test -z "$(git ls-files 'site/*' 'desktop/*' '*.html' '*.tsx' '*.jsx' '*.vue' '*.svelte')"
+          cmp integrations/plugins/xingyu-knowledge/skills/xingyu-knowledge/SKILL.md engine/internal/mcp/knowledge-skill.md
       - uses: actions/setup-go@v5
         with:
           go-version-file: engine/go.mod

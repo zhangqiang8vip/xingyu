@@ -1,50 +1,54 @@
-# XINGYU 5-Minute Self-Host Guide
+# Self-host XINGYU
 
-Run your own sovereign **Go v2 + PostgreSQL 18 ParadeDB (BM25 + pgvector) + 40-tool MCP** server on any Linux/ARM64/x86_64 VPS with Docker.
+This Compose project runs the Go engine, a one-shot SQL migrator and PostgreSQL 18 with ParadeDB. You need Docker Compose v2 and a host with free port 8080. Use a fresh database for a first installation. The Compose file assigns fixed container names, so check for existing XINGYU containers first.
 
-## 1. Clone & Configure
+## 1. Configure a new instance
 
-```bash
-git clone https://github.com/zhangqiang8vipp/xingyu.git
-cd xingyu/deploy/self-host
+From the repository root:
+
+```sh
+cd deploy/self-host
 cp .env.example .env
-# Edit .env: set strong POSTGRES_PASSWORD / APP_DB_PASSWORD / WORKER_DB_PASSWORD
-# and your PUBLIC_BASE_URL (plus optional EMBEDDING_* / LLM_* keys)
 ```
 
-## 2. Boot the Stack
+Set `PUBLIC_BASE_URL` to the origin clients will use. Keep `ENGINE_BIND` on loopback behind an HTTPS proxy. Set distinct random, URL-safe values for `POSTGRES_PASSWORD`, `APP_DB_PASSWORD` and `WORKER_DB_PASSWORD`. Keep the file private and out of version control. Embedding and chat providers are optional.
 
-```bash
+Validate and start the database before starting the engine.
+
+```sh
+docker compose config --quiet
+docker compose up -d --wait paradedb
+docker compose run --rm --build migrator
+```
+
+## 2. Match the database roles to the configuration
+
+On a new cluster, migration 0002 creates the runtime roles. Editing the Compose environment alone does not change role passwords in PostgreSQL. Open the database console with the configured migration account:
+
+```sh
+docker compose exec paradedb sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+At the psql prompt use `\password xingyu_app` and `\password xingyu_worker` to enter their matching secrets, then `\q`. These roles are cluster-wide. Do not reset credentials for an existing installation without coordinating dependent services.
+
+## 3. Start and verify
+
+```sh
 docker compose up -d --build
-docker compose ps
+docker compose ps -a
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+docker compose exec engine xingyu-engine doctor
 ```
 
-`paradedb` (PostgreSQL 18), `migrator` (auto-applies all SQL migrations & RLS policies), and `engine` (Go v2 HTTP + MCP + OAuth 2.1) will start automatically.
+The migrator should exit successfully. The engine and database should remain running. If readiness fails, inspect the migration exit status, database roles and extensions before changing credentials.
 
-Verify health:
+For the first administrator, run `docker compose exec engine xingyu-engine bootstrap-admin --help`. Supply the email, handle, name and password from a trusted administrative session. Treat its output as sensitive. Keep credentials out of shell history and CI logs.
 
-```bash
-curl -s http://127.0.0.1:8080/healthz
-```
+## 4. Connect
 
-Put your favorite HTTPS reverse proxy (Caddy, Nginx, or Cloudflare Tunnel) in front of `127.0.0.1:8080`:
-- Authenticated MCP (OAuth 2.1 / PAT): `https://your-domain.example.com/mcp`
-- Unauthenticated Read-Only Public MCP: `https://your-domain.example.com/mcp/public`
+Use `/mcp` for authenticated access and `/mcp/public` for public read-only queries. A local relay is optional. See [client configuration](../../integrations/plugins/README.md).
 
-## 3. Install the Local `xingyu` CLI (1 Command)
+## Upgrades
 
-On your desktop / laptop (Windows, macOS, or Linux, Python >= 3.10, zero third-party deps):
-
-```bash
-uv tool install "git+https://github.com/zhangqiang8vipp/xingyu.git#subdirectory=engine/scripts"
-# or from a local clone:
-uv tool install ./engine/scripts
-```
-
-Then initialize and start your local War Room relay from any project directory:
-
-```bash
-xingyu init
-xingyu doctor --fix
-xingyu up
-```
+Back up the database and blob volume together. Validate a restore on a separate instance before production changes. Review the [SQL ledger](../../engine/migrations/README.md), run the migration service and check readiness. Never delete the migration ledger or rename applied SQL files to force a rerun.

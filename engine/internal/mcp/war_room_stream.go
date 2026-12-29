@@ -37,7 +37,7 @@ const (
 	warRoomStreamNodeIDMaxBytes  = 128
 )
 
-// LiveAgentStream 保存多端协作中正在执行任务的内存流式快照，不落库、超时自动过期。
+// LiveAgentStream holds ephemeral task progress.
 type LiveAgentStream struct {
 	TaskID        string   `json:"task_id,omitempty"`
 	ReplyToID     string   `json:"reply_to_id,omitempty"`
@@ -89,7 +89,7 @@ func liveStreamKey(room, session, agent string) string {
 	return strings.ToLower(room) + ":" + strings.ToLower(session) + ":" + strings.ToLower(agent)
 }
 
-// HandleWarRoomStreamPost 接收本地 CLI 的实时进度并更新租户内存流表，同时通过 SSEHub 毫秒级广播（零落库）。
+// HandleWarRoomStreamPost accepts progress from a local CLI.
 // §152: nil principal 401 -> writer profile 403 -> stream JSON and field bounds 400 -> bound-room
 // workspace ACL -> capped per-tenant in-memory update.
 func (s *Server) HandleWarRoomStreamPost(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (map[string]any, error) {
@@ -225,7 +225,7 @@ func (s *Server) HandleWarRoomStreamPost(ctx context.Context, pc *domain.Princip
 	}, nil
 }
 
-// ActiveWarRoomStreams 返回当前租户内未过期的全部实时执行流快照。
+// ActiveWarRoomStreams lists unexpired streams in this tenant.
 func (s *Server) ActiveWarRoomStreams(pc *domain.PrincipalContext, room string) []LiveAgentStream {
 	out := make([]LiveAgentStream, 0)
 	if pc == nil {

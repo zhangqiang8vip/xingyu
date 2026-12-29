@@ -272,13 +272,13 @@ func extractSemanticText(env *XCDPBlock) string {
 			parts = append(parts, env.Semantic.Purpose)
 		}
 		if len(env.Semantic.Concepts) > 0 {
-			parts = append(parts, "概念: "+strings.Join(env.Semantic.Concepts, ", "))
+			parts = append(parts, "Concepts: "+strings.Join(env.Semantic.Concepts, ", "))
 		}
 		if len(env.Semantic.Inputs) > 0 {
-			parts = append(parts, "输入: "+strings.Join(env.Semantic.Inputs, ", "))
+			parts = append(parts, "Inputs: "+strings.Join(env.Semantic.Inputs, ", "))
 		}
 		if len(env.Semantic.Outputs) > 0 {
-			parts = append(parts, "输出: "+strings.Join(env.Semantic.Outputs, ", "))
+			parts = append(parts, "Outputs: "+strings.Join(env.Semantic.Outputs, ", "))
 		}
 	}
 	// For L1/L2, extract human-readable string values from payload (never execute code)

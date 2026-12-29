@@ -54,7 +54,7 @@ func TestRoomPostToHumanAndTargetNodeValidation(t *testing.T) {
 		{"to_human email", `{"room":"r1","body":"hi","to_human":"zhangqiang8vip@gmail.com"}`},
 		{"to_human max bytes", `{"room":"r1","body":"hi","to_human":"` + strings.Repeat("a", mcpToHumanMaxBytes) + `"}`},
 		{"target_node ascii", `{"room":"r1","body":"hi","target_node":"pc-office"}`},
-		{"target_node cjk", `{"room":"r1","body":"hi","target_node":"家里台式机"}`},
+		{"target_node cjk", `{"room":"r1","body":"hi","target_node":"\u5bb6\u91cc\u53f0\u5f0f\u673a"}`},
 		{"target_node max bytes", `{"room":"r1","body":"hi","target_node":"` + strings.Repeat("x", mcpTargetNodeMaxBytes) + `"}`},
 		{"blank values mean omitted", `{"room":"r1","body":"hi","to_human":"  ","target_node":"  "}`},
 	}

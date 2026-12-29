@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS user_e2ee_keys (
     tenant_id         UUID NOT NULL REFERENCES tenants(id),
     principal_id      UUID NOT NULL REFERENCES principals(id),
     kid               TEXT NOT NULL,
-    label             TEXT NOT NULL DEFAULT '主私钥',
+    label             TEXT NOT NULL DEFAULT 'Primary private key',
     algorithm         TEXT NOT NULL DEFAULT 'SM2-SM4-CTR-SM3',
     public_key        TEXT NOT NULL,
     fingerprint       TEXT NOT NULL,

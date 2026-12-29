@@ -67,27 +67,27 @@ type textImportItem struct {
 func parseImportItem(raw json.RawMessage) (textImportItem, string, string) {
 	var item textImportItem
 	if json.Unmarshal(raw, &item) != nil {
-		return item, "", "不是可导入的文本文件"
+		return item, "", "Not an importable text file"
 	}
 	name := strings.TrimSpace(item.Name)
 	if name == "" || strings.ContainsAny(name, "/\\\x00\n\r") {
-		return item, "", "文件名无效"
+		return item, "", "Invalid filename"
 	}
 	ext := path.Ext(name)
 	switch strings.ToLower(ext) {
 	case ".md", ".markdown", ".txt":
 	default:
-		return item, "", "只支持 .md、.markdown 或 .txt 文件"
+		return item, "", "Only .md, .markdown and .txt files are supported"
 	}
 	title := strings.TrimSpace(strings.TrimSuffix(name, ext))
 	if title == "" || len(utf16.Encode([]rune(title))) > 200 {
-		return item, "", "标题须为 1 到 200 个字符"
+		return item, "", "Title must contain 1 to 200 characters"
 	}
 	if strings.TrimSpace(item.Content) == "" {
-		return item, "", "空文件"
+		return item, "", "Empty file"
 	}
 	if strings.ContainsRune(item.Content, 0) {
-		return item, "", "文本内容无效"
+		return item, "", "Invalid text content"
 	}
 	return item, title, ""
 }
@@ -138,12 +138,12 @@ func (r *Router) importText(w http.ResponseWriter, req *http.Request, pc *domain
 			switch {
 			case errors.As(err, &app) && app.HTTPStatus == 409:
 				code = "duplicate"
-				message = "同名文档已存在"
+				message = "A document with this name already exists"
 			case app != nil && app.HTTPStatus == 400:
 				message = app.Message
 			default:
 				code = "unavailable"
-				message = "导入失败，请检查空间权限和服务状态"
+				message = "Import failed. Check space permissions and service availability."
 			}
 		}
 		result["status"] = "failed"

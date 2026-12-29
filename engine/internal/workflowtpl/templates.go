@@ -128,7 +128,7 @@ func NormalizeDefinition(raw json.RawMessage) (Definition, []byte, error) {
 	for i, s := range def.Steps {
 		title := strings.TrimSpace(s.Title)
 		if title == "" {
-			title = fmt.Sprintf("步骤 %d", i+1)
+			title = fmt.Sprintf("Step %d", i+1)
 		}
 		if utf8.RuneCountInString(title) > 80 {
 			return def, nil, ValidationErr("step title is too long (max 80 chars)")
@@ -587,75 +587,75 @@ const SelectColumns = `
 func BuiltinTemplates() []View {
 	return []View{
 		{
-			ID: "builtin:code-review", Kind: KindBuiltin, Name: "代码评审", Category: "engineering",
-			Icon: "🔍", Tags: []string{"研发", "评审"}, Visibility: "official", Status: "active",
-			Description: "按正确性、安全、测试三个维度评审代码改动，输出可执行的修改项。",
+			ID: "builtin:code-review", Kind: KindBuiltin, Name: "Code review", Category: "engineering",
+			Icon: "🔍", Tags: []string{"Engineering", "Review"}, Visibility: "official", Status: "active",
+			Description: "Review correctness, security and test coverage. Recommend actionable fixes.",
 			Definition: Definition{
-				SystemPrompt: "你是一名严谨的高级工程师，负责评审 {{repo}} 的代码改动。只报告有证据的问题，按严重级别排序。",
+				SystemPrompt: "Review changes in {{repo}} as a senior engineer. Report only evidenced findings, ordered by severity.",
 				Steps: []Step{
-					{Title: "正确性与边界", Prompt: "通读改动范围（{{scope}}），列出逻辑错误、并发问题、边界条件与回归风险。"},
-					{Title: "安全与合规", Prompt: "检查是否存在注入、鉴权缺失、敏感信息泄露与不安全的默认值。"},
-					{Title: "测试与验收", Prompt: "指出缺失的测试用例，并给出最小可执行的验证命令。"},
+					{Title: "Correctness and edge cases", Prompt: "Review {{scope}} for logic bugs, races, boundary conditions and regressions."},
+					{Title: "Security and compliance", Prompt: "Check for injection, missing authorization, sensitive data exposure and unsafe defaults."},
+					{Title: "Verification", Prompt: "Identify missing tests and provide minimal commands to reproduce each issue."},
 				},
-				StarterMessages: []string{"请评审 {{repo}} 中 {{scope}} 的改动"},
+				StarterMessages: []string{"Review {{scope}} in {{repo}}"},
 				Variables:       []string{"repo", "scope"},
 			},
 		},
 		{
-			ID: "builtin:release-checklist", Kind: KindBuiltin, Name: "发布核对清单", Category: "engineering",
-			Icon: "🚀", Tags: []string{"发布", "运维"}, Visibility: "official", Status: "active",
-			Description: "上线前逐项核对变更、回滚、监控与通知，生成发布检查表。",
+			ID: "builtin:release-checklist", Kind: KindBuiltin, Name: "Release checklist", Category: "engineering",
+			Icon: "🚀", Tags: []string{"Release", "Operations"}, Visibility: "official", Status: "active",
+			Description: "Prepare a checklist covering changes, rollback, monitoring and notifications.",
 			Definition: Definition{
-				SystemPrompt: "你是发布负责人，为 {{service}} 的 {{version}} 发布生成可勾选的核对清单。",
+				SystemPrompt: "Prepare a release checklist for {{service}} version {{version}}.",
 				Steps: []Step{
-					{Title: "变更范围", Prompt: "汇总本次发布包含的变更与影响面，标注需要通知的相关方。"},
-					{Title: "回滚预案", Prompt: "给出回滚触发条件、回滚步骤与预计耗时。"},
-					{Title: "上线验证", Prompt: "列出上线后 15 分钟内必须验证的健康检查与关键指标。"},
+					{Title: "Scope", Prompt: "Summarize changes, affected systems and stakeholders to notify."},
+					{Title: "Rollback", Prompt: "Specify rollback criteria, steps and estimated duration."},
+					{Title: "Post-release checks", Prompt: "List health checks and key metrics to verify in the first 15 minutes."},
 				},
-				StarterMessages: []string{"为 {{service}} {{version}} 生成发布核对清单"},
+				StarterMessages: []string{"Prepare the release checklist for {{service}} {{version}}"},
 				Variables:       []string{"service", "version"},
 			},
 		},
 		{
-			ID: "builtin:incident-review", Kind: KindBuiltin, Name: "故障复盘", Category: "ops",
-			Icon: "🛠", Tags: []string{"运维", "复盘"}, Visibility: "official", Status: "active",
-			Description: "基于故障现象梳理时间线、根因与改进项，输出无指责复盘报告。",
+			ID: "builtin:incident-review", Kind: KindBuiltin, Name: "Incident review", Category: "ops",
+			Icon: "🛠", Tags: []string{"Operations", "Retrospective"}, Visibility: "official", Status: "active",
+			Description: "Turn incident evidence into a blameless timeline, causal analysis and action plan.",
 			Definition: Definition{
-				SystemPrompt: "你是 SRE，复盘 {{service}} 发生的「{{incident}}」故障，表述客观、避免指责个人。",
+				SystemPrompt: "As an SRE, review {{incident}} in {{service}}. Use factual, blameless language.",
 				Steps: []Step{
-					{Title: "时间线", Prompt: "按时间顺序整理发现、定位、恢复与复盘节点。"},
-					{Title: "根因分析", Prompt: "区分直接原因与系统性原因，列出支撑证据。"},
-					{Title: "改进项", Prompt: "给出带负责人与截止时间的改进项，并说明如何验证有效。"},
+					{Title: "Timeline", Prompt: "Order the detection, diagnosis, recovery and review milestones."},
+					{Title: "Root causes", Prompt: "Distinguish immediate causes from systemic factors and cite evidence."},
+					{Title: "Follow-up", Prompt: "Assign owners and deadlines and explain how to verify each change."},
 				},
-				StarterMessages: []string{"复盘 {{service}} 的「{{incident}}」故障"},
+				StarterMessages: []string{"Review {{incident}} in {{service}}"},
 				Variables:       []string{"service", "incident"},
 			},
 		},
 		{
-			ID: "builtin:meeting-notes", Kind: KindBuiltin, Name: "会议纪要", Category: "productivity",
-			Icon: "📝", Tags: []string{"协作", "纪要"}, Visibility: "official", Status: "active",
-			Description: "把会议记录整理成结论、待办与责任人三部分，便于后续跟进。",
+			ID: "builtin:meeting-notes", Kind: KindBuiltin, Name: "Meeting notes", Category: "productivity",
+			Icon: "📝", Tags: []string{"Collaboration", "Notes"}, Visibility: "official", Status: "active",
+			Description: "Summarize decisions, action items and owners.",
 			Definition: Definition{
-				SystemPrompt: "你是会议记录员，把关于「{{topic}}」的讨论整理为结构化纪要。",
+				SystemPrompt: "Organize the discussion of {{topic}} into structured notes.",
 				Steps: []Step{
-					{Title: "结论", Prompt: "提炼已达成共识的结论与关键数据。"},
-					{Title: "待办", Prompt: "列出待办事项、责任人与截止时间，缺失信息要标注待确认。"},
+					{Title: "Conclusion", Prompt: "Summarize agreements and supporting data."},
+					{Title: "Actions", Prompt: "List tasks, owners and deadlines. Flag missing details for confirmation."},
 				},
-				StarterMessages: []string{"整理「{{topic}}」的会议纪要"},
+				StarterMessages: []string{"Summarize the meeting on {{topic}}"},
 				Variables:       []string{"topic"},
 			},
 		},
 		{
-			ID: "builtin:content-outline", Kind: KindBuiltin, Name: "内容大纲", Category: "writing",
-			Icon: "✍️", Tags: []string{"写作", "内容"}, Visibility: "official", Status: "active",
-			Description: "围绕主题与目标读者生成文章大纲、要点与开头示例。",
+			ID: "builtin:content-outline", Kind: KindBuiltin, Name: "Article outline", Category: "writing",
+			Icon: "✍️", Tags: []string{"Writing", "Content"}, Visibility: "official", Status: "active",
+			Description: "Plan an article with key points and a sample introduction for a specific audience.",
 			Definition: Definition{
-				SystemPrompt: "你是内容策划，面向「{{audience}}」写一篇关于「{{topic}}」的文章。",
+				SystemPrompt: "Plan an article about {{topic}} for {{audience}}.",
 				Steps: []Step{
-					{Title: "大纲", Prompt: "给出三级大纲，每节用一句话说明核心观点。"},
-					{Title: "开头", Prompt: "写一个 100 字以内的开头，直接点出读者痛点。"},
+					{Title: "Outline", Prompt: "Write a three-level outline with a one-sentence argument per section."},
+					{Title: "Introduction", Prompt: "Write up to 100 words addressing the main reader concern."},
 				},
-				StarterMessages: []string{"为「{{audience}}」生成「{{topic}}」的文章大纲"},
+				StarterMessages: []string{"Outline an article on {{topic}} for {{audience}}"},
 				Variables:       []string{"topic", "audience"},
 			},
 		},

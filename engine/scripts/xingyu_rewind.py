@@ -2,14 +2,14 @@
 """
 XINGYU Checkpoint Rewind Local Engine (xingyu_rewind.py)
 
-打通多端协作的本地物理状态回退与防丢保障：
-  1. 无损 Git Worktree 快照：基于独立临时 GIT_INDEX_FILE + git write-tree 生成 40 位树对象，
-     不改动当前工作区暂存状态与 HEAD；回退前自动备份当前脏现场至 refs/xingyu/rewind-backups/*。
-  2. 运行中子进程强杀与废单拦截：维护 ACTIVE_PROCS 注册表与 ABORTED_TASK_IDS，收到撤回信号立即杀进程树并丢弃过期回执。
-  3. 4 端 CLI 本地会话回退/分叉：
-     - Claude Code / Codex / Grok（具备本地 JSONL 轨迹时）：先备份完整轨迹到 ~/.xingyu/session-backups/，再按水位行截断；
-     - AGY / 无本地轨迹或归零分叉时：归档旧 session_id、标记 fork_from_sid 或清空开启干净新对话，并写入检查点上下文摘要。
-  4. 本地 CLI 撤回水位自动感知：心跳扫描活跃会话 JSONL 行数，一旦发现用户在本机执行 `/rewind` 等撤回操作，自动同步云端 `room_rewind`。
+Recover local work and agent sessions at a checkpoint.
+  1. Snapshot the worktree with a separate Git index and preserve HEAD.
+     Back up dirty state under refs/xingyu/rewind-backups/ before restoring.
+  2. Stop active subprocesses and ignore responses from canceled tasks.
+  3. Restore or fork local CLI sessions.
+     Back up JSONL transcripts before truncating to a known watermark.
+     When a transcript is unavailable, archive the session and pass recovery context.
+  4. Detect local rewinds during heartbeats and synchronize room_rewind.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ _ABORTED_TASK_IDS: set[str] = set()
 
 
 # ---------------------------------------------------------------------------
-# 1. 运行中子进程注册、进程树强杀与废单拦截
+# Process registration and cancellation.
 # ---------------------------------------------------------------------------
 
 def register_active_proc(
@@ -78,7 +78,7 @@ def is_task_aborted(task_id: str) -> bool:
 
 
 def list_active_procs() -> list[dict[str, str]]:
-    """返回当前本机仍在运行中的子进程快照（自动忽略已退出的进程）。"""
+    """List active subprocesses, excluding those that have exited."""
     items: list[dict[str, str]] = []
     with _PROC_LOCK:
         for tid, info in list(_ACTIVE_PROCS.items()):
@@ -130,7 +130,7 @@ def abort_tasks(
     room: str = "",
     session: str = "",
 ) -> list[str]:
-    """中止指定消息对应的在跑子进程树；若未传 task_ids，则按 room (+ session) 匹配在跑进程。"""
+    """Stop task process trees by ID or by room and session."""
     id_set = {str(x).strip() for x in (task_ids or []) if str(x).strip()}
     targets: list[tuple[str, subprocess.Popen]] = []
     with _PROC_LOCK:
@@ -156,7 +156,7 @@ def abort_tasks(
 
 
 # ---------------------------------------------------------------------------
-# 2. 无损 Git Worktree 快照与回滚
+# Worktree snapshots and rollback.
 # ---------------------------------------------------------------------------
 
 def _git(work_dir: Path, *args: str, env: dict[str, str] | None = None, timeout: int = 20) -> subprocess.CompletedProcess:
@@ -191,8 +191,8 @@ def capture_worktree_snapshot(
     ref_prefix: str = "refs/xingyu/snapshots",
 ) -> str:
     """
-    在不改变当前工作区暂存区与 HEAD 的前提下，捕获全量工作区（已追踪修改+未追踪新增）为 40 位 Git tree SHA，
-    并用 commit-tree 锚定到隐藏 ref 下防止被 git gc 清理。
+    Capture tracked and untracked files without changing the real index or HEAD.
+    Anchor the tree with a private commit ref so Git retains it.
     """
     if not work_dir or not work_dir.is_dir():
         return ""
@@ -225,7 +225,7 @@ def capture_worktree_snapshot(
         if not tree_sha:
             return ""
 
-        # 创建悬空提交对象并挂载 refs/xingyu/... 以避免 GC 回收（即使尚未有 HEAD 也能创建根提交）
+        # Pin the commit under a private ref so Git will retain it.
         head_chk = _git(work_dir, "rev-parse", "--verify", "HEAD")
         ct_args = ["commit-tree", tree_sha, "-m", f"xingyu {label}"]
         if head_chk.returncode == 0 and head_chk.stdout.strip():
@@ -241,9 +241,9 @@ def capture_worktree_snapshot(
 
 def restore_worktree_snapshot(work_dir: Path, target_tree_sha: str) -> dict[str, Any]:
     """
-    先备份当前脏工作区到 refs/xingyu/rewind-backups/*，再精确恢复 work_dir 到 target_tree_sha 对应文件状态。
-    只清理快照之后多出的非忽略文件，绝不动 .git / .xingyu-worktrees / .xingyu-relay-logs / .ai 与 .gitignore 忽略文件。
-    `.ai/` 是跨 Agent 的项目留痕（日/周/月总结与决策记录），不属于代码快照范围，回退代码不得连带删除。
+    Back up current changes before restoring the target tree.
+    Preserve ignored files, Git state, worktrees and relay logs.
+    Project records under .ai/ survive code rewinds.
     """
     target_sha = (target_tree_sha or "").strip()
     if not target_sha:
@@ -313,7 +313,7 @@ def restore_worktree_snapshot(work_dir: Path, target_tree_sha: str) -> dict[str,
 
 
 # ---------------------------------------------------------------------------
-# 3. 4 端 CLI 会话轮次水位统计、备份截断与分叉管理
+# Transcript backups, watermarks and forks.
 # ---------------------------------------------------------------------------
 
 def locate_session_jsonl(
@@ -322,7 +322,7 @@ def locate_session_jsonl(
     *,
     home_dir: Path | None = None,
 ) -> Path | None:
-    """定位 Claude Code / Codex / Grok 在本机的原始 JSONL 会话文件。"""
+    """Locate a native JSONL transcript for a supported CLI."""
     sid = (native_session_id or "").strip()
     if not sid:
         return None
@@ -341,11 +341,11 @@ def locate_session_jsonl(
     elif a == "codex":
         sdir = home / ".codex" / "sessions"
         if sdir.is_dir():
-            # Codex 文件名常包含 rollout-...-<uuid>.jsonl
+            # Codex filenames often include the session UUID.
             for hit in sorted(sdir.rglob(f"*{sid}*.jsonl"), reverse=True):
                 if hit.is_file():
                     return hit
-            # 兜底读取前几行匹配 session_meta.id
+            # Fall back to session_meta.id near the beginning of the file.
             for hit in sorted(sdir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]:
                 try:
                     with hit.open("r", encoding="utf-8", errors="ignore") as fp:
@@ -375,7 +375,7 @@ def get_session_turn_watermark(
     *,
     home_dir: Path | None = None,
 ) -> int:
-    """统计本地 CLI JSONL 会话的当前非空行数作为单调轮次水位。"""
+    """Count nonempty transcript lines for the current watermark."""
     p = locate_session_jsonl(agent, native_session_id, home_dir=home_dir)
     if not p:
         return 0
@@ -408,7 +408,7 @@ def record_step_checkpoint_in_registry(
     turn_watermark: int,
     snapshot_sha: str,
 ) -> None:
-    """把每一步在云端的 message_id 与本机 (turn_watermark, snapshot_sha) 锚点写入本地会话注册表。"""
+    """Associate a cloud message ID with the local watermark and snapshot."""
     if not native_session_id or not message_id:
         return
     skey = f"{room}:{session_name}:{agent}"
@@ -444,11 +444,11 @@ def rewind_local_cli_session(
     home_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
-    将本地 4 端 CLI 会话记忆回退到 target_watermark：
-      - 若定位到本地 JSONL 且 target_watermark > 0：完整备份到 ~/.xingyu/session-backups/ 后精确截断，
-        同时清掉已被裁掉的尾部 checkpoints 记录；
-      - 若无本地 JSONL（如 AGY）或 target_watermark <= 0：归档旧 session_id、重置会话槽位并写入
-        `rewind_context_note`（对 Grok/Claude 如传入 base sid 可启用 `--fork-session`）。
+    Restore the local session at target_watermark.
+      For a positive watermark, back up the transcript before truncation
+        and remove checkpoints beyond the restored position.
+      Otherwise archive the session, reset its slot and store a recovery note.
+        Clients with native forks may use --fork-session.
     """
     skey = f"{room}:{session_name}:{agent}"
     entry = xy_sess.get_session_entry(skey) or {}
@@ -492,7 +492,7 @@ def rewind_local_cli_session(
             "after_lines": len(lines),
         }
 
-    # 无本地 JSONL（例如 AGY / claude-us）或回退到会话首轮前：开启干净分支并保留检查点交接备注
+    # Without a transcript, reset the slot and retain recovery context.
     x99_reset: bool | None = None
     if agent.strip().lower() == "claude-us":
         x99_reset = _reset_claude_us_x99_if_active(sid)
@@ -521,7 +521,7 @@ def rewind_local_cli_session(
 
 
 def _reset_claude_us_x99_if_active(rewound_sid: str) -> bool:
-    """若被撤回的会话正处于 :99 当前活跃对话上下文，则静默通知 Claude ZH 重置新对话，失败不阻塞回退流程。"""
+    """Reset an active Claude ZH session on a best-effort basis."""
     target_sid = (rewound_sid or "").strip()
     if not target_sid:
         return False
@@ -543,7 +543,7 @@ def _reset_claude_us_x99_if_active(rewound_sid: str) -> bool:
 
 
 def consume_rewind_context_note(room: str, session_name: str, agent: str) -> str:
-    """若该会话槽位带有刚回退后的上下文备注，取出供下一轮注入（保持幂等，成功完成后再清除）。"""
+    """Return pending recovery context until the next turn succeeds."""
     skey = f"{room}:{session_name}:{agent}"
     entry = xy_sess.get_session_entry(skey) or {}
     return str(entry.get("rewind_context_note") or "").strip()
@@ -560,7 +560,7 @@ def clear_rewind_context_note(room: str, session_name: str, agent: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. 本地 CLI 撤回水位线自动检测与云端同步
+# Detect local rewinds and update the cloud watermark.
 # ---------------------------------------------------------------------------
 
 def detect_and_sync_local_cli_rewinds(
@@ -572,9 +572,9 @@ def detect_and_sync_local_cli_rewinds(
     home_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """
-    心跳巡检 ~/.xingyu/relay-sessions.json 中的本地会话：
-    若发现某会话 JSONL 实际行数明显少于记录的 `last_watermark`（说明用户在本机 CLI 里点了 `/rewind`），
-    自动定位回退后的检查点 message_id 并触发云端 `room_rewind(mode="messages_and_docs")`。
+    Inspect local transcripts during each heartbeat.
+    If a transcript shrank after a local rewind, locate the corresponding message
+    and synchronize the cloud checkpoint via room_rewind.
     """
     with xy_sess._REGISTRY_LOCK:
         reg = xy_sess._load_registry_unlocked()
@@ -658,7 +658,7 @@ def apply_pending_rewind_locally(
     mcp_call_fn: Callable[[str, str, str, dict[str, Any]], dict[str, Any]],
     resolve_work_dir_fn: Callable[[Path, str, str, str], Path],
 ) -> dict[str, Any]:
-    """执行云端下发的检查点回退控制单（中止进程 -> 还原 Git 快照 -> 回退 CLI 会话 -> 回传 ACK）。"""
+    """Stop the task, restore the worktree and session, then acknowledge the rewind."""
     cp_id = str(rewind_item.get("checkpoint_id") or "").strip()
     batch_id = str(rewind_item.get("batch_id") or "").strip()
     sess = str(rewind_item.get("session") or "default").strip() or "default"
@@ -688,8 +688,8 @@ def apply_pending_rewind_locally(
             native_session_id=native_sid,
             target_watermark=turn_watermark,
             checkpoint_summary=(
-                f"[已回退至检查点 batch={batch_id}] 此前的偏离尝试已撤销。"
-                + (f" 工作区快照已恢复至 {snapshot_sha[:8]}。" if snapshot_sha else "")
+                f"[Restored checkpoint batch={batch_id}] Later attempts were reverted."
+                + (f" Restored worktree {snapshot_sha[:8]}." if snapshot_sha else "")
             ),
         )
 

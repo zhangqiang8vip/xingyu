@@ -56,8 +56,8 @@ func TestProjectSearchHit(t *testing.T) {
 		DocumentID:      uuid.New(),
 		SpaceID:         uuid.New(),
 		BlockID:         "blk",
-		Title:           "手册",
-		ASTPath:         "手册 > 六 > 5",
+		Title:           "manuals",
+		ASTPath:         "manuals > \u516d > 5",
 		StartLine:       200,
 		EndLine:         210,
 		Snippet:         "curl ...",
@@ -75,7 +75,7 @@ func TestProjectSearchHit(t *testing.T) {
 	if compact["lines"] != "200-210" || compact["snippet_complete"] != true || compact["chunk_id"] != h.ChunkID.String() {
 		t.Fatalf("unexpected compact hit: %+v", compact)
 	}
-	if compact["ast_path"] != "六 > 5" || compact["snippet"] != "curl ..." {
+	if compact["ast_path"] != "\u516d > 5" || compact["snippet"] != "curl ..." {
 		t.Fatalf("compact hit must expose chapter path, snippet and line range: %+v", compact)
 	}
 	full := projectSearchHit(h, false)
@@ -85,8 +85,8 @@ func TestProjectSearchHit(t *testing.T) {
 }
 
 func TestLimitRunesAndCompactDocSection(t *testing.T) {
-	s, trunc := limitRunes("一二三四五六七八九十", 4, 0)
-	if s != "一二三四…" || !trunc {
+	s, trunc := limitRunes("\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341", 4, 0)
+	if s != "\u4e00\u4e8c\u4e09\u56db…" || !trunc {
 		t.Fatalf("unexpected limitRunes: %q %v", s, trunc)
 	}
 	s, trunc = limitRunes("short", 10, 0)
@@ -117,16 +117,16 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 		ChunkID:    uuid.New(),
 		DocumentID: uuid.New(),
 		SpaceID:    uuid.New(),
-		Title:      "手册",
-		ASTPath:    "手册 > 六 > 5",
+		Title:      "manuals",
+		ASTPath:    "manuals > \u516d > 5",
 		StartLine:  200,
 		EndLine:    210,
-		Snippet:    "### 5. 边缘模拟告警接口\n\n在边缘 16084 调，无需登录态，curl 命令如下……",
+		Snippet:    "### 5. \u8fb9\u7f18\u6a21\u62df\u544a\u8b66APIs\n\n\u5728\u8fb9\u7f18 16084 \u8c03，\u65e0\u9700\u767b\u5f55\u6001，curl \u547d\u4ee4\u5982\u4e0b……",
 		Score:      0.5,
 		Source:     "hybrid",
 	}
 	brief := projectSearchHitBrief(h, 12)
-	if brief["preview"] != "在边缘 16084 调，…" {
+	if brief["preview"] != "\u5728\u8fb9\u7f18 16084 \u8c03，…" {
 		t.Fatalf("unexpected brief preview: %+v", brief)
 	}
 	if brief["space_id"] != h.SpaceID.String() {
@@ -138,7 +138,7 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 	if _, ok := brief["start_line"]; ok {
 		t.Fatal("brief projection should only carry lines anchor")
 	}
-	if brief["lines"] != "200-210" || brief["chunk_id"] != h.ChunkID.String() || brief["ast_path"] != "六 > 5" {
+	if brief["lines"] != "200-210" || brief["chunk_id"] != h.ChunkID.String() || brief["ast_path"] != "\u516d > 5" {
 		t.Fatalf("brief projection missing directory fields: %+v", brief)
 	}
 
@@ -166,11 +166,11 @@ func TestStripDocTitleFromASTPath(t *testing.T) {
 	cases := []struct {
 		title, path, want string
 	}{
-		{"手册", "手册 > 六 > 5", "六 > 5"},
-		{"卫健委平台交接原稿汇编（2026-12-21）：测试环境·演示材料·各班次详细记录", "卫健委平台交接原稿汇编（2026-12-21）：测试环境 · 演示材料 · 各班次详细记录 > 23. 做了什么 > 23.3 13 张截图", "23. 做了什么 > 23.3 13 张截图"},
-		{"丰台卫健委视频安防平台运维与交接手册（综合版）", "丰台卫健委视频安防综合治理平台运维与交接手册（综合版） > 六、通用原理与排障 > 5. 边缘模拟告警接口", "六、通用原理与排障 > 5. 边缘模拟告警接口"},
-		{"无关标题", "另一个文档 > 章节", "另一个文档 > 章节"},
-		{"单段", "单段", "单段"},
+		{"manuals", "manuals > \u516d > 5", "\u516d > 5"},
+		{"\u536b\u5065\u59d4\u5e73\u53f0\u4ea4\u63a5\u539f\u7a3f\u6c47\u7f16（2026-12-21）：\u6d4b\u8bd5\u73af\u5883·\u6f14\u793a\u6750\u6599·\u5404\u73ed\u6b21\u8be6\u7ec6\u8bb0\u5f55", "\u536b\u5065\u59d4\u5e73\u53f0\u4ea4\u63a5\u539f\u7a3f\u6c47\u7f16（2026-12-21）：\u6d4b\u8bd5\u73af\u5883 · \u6f14\u793a\u6750\u6599 · \u5404\u73ed\u6b21\u8be6\u7ec6\u8bb0\u5f55 > 23. \u505a\u4e86\u4ec0\u4e48 > 23.3 13 \u5f20\u622a\u56fe", "23. \u505a\u4e86\u4ec0\u4e48 > 23.3 13 \u5f20\u622a\u56fe"},
+		{"\u4e30\u53f0\u536b\u5065\u59d4\u89c6\u9891\u5b89\u9632\u5e73\u53f0\u8fd0\u7ef4\u4e0e\u4ea4\u63a5manuals（\u7efc\u5408\u7248）", "\u4e30\u53f0\u536b\u5065\u59d4\u89c6\u9891\u5b89\u9632\u7efc\u5408\u6cbb\u7406\u5e73\u53f0\u8fd0\u7ef4\u4e0e\u4ea4\u63a5manuals（\u7efc\u5408\u7248） > \u516d、General\u539f\u7406\u4e0e\u6392\u969c > 5. \u8fb9\u7f18\u6a21\u62df\u544a\u8b66APIs", "\u516d、General\u539f\u7406\u4e0e\u6392\u969c > 5. \u8fb9\u7f18\u6a21\u62df\u544a\u8b66APIs"},
+		{"\u65e0\u5173\u6807\u9898", "\u53e6\u4e00\u4e2adocuments > sections", "\u53e6\u4e00\u4e2adocuments > sections"},
+		{"\u5355\u6bb5", "\u5355\u6bb5", "\u5355\u6bb5"},
 	}
 	for _, c := range cases {
 		if got := stripDocTitleFromASTPath(c.title, c.path); got != c.want {
@@ -202,17 +202,17 @@ func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
 	if dg.Meta["anthropic/alwaysLoad"] != true {
 		t.Fatalf("document_get must set _meta.anthropic/alwaysLoad=true for Claude Code: %+v", dg.Meta)
 	}
-	if !strings.Contains(ks.Title, "通用") {
+	if !strings.Contains(ks.Title, "General") {
 		t.Fatalf("knowledge_search should be described as a general-purpose foundation, got title %q", ks.Title)
 	}
-	for _, kw := range []string{"通用", "全空间", "知识库", "文档", "章节", "台账", "接口", "手册", "检索片段", "行号", "先检索", "local files"} {
+	for _, kw := range []string{"General", "all spaces", "knowledge base", "documents", "sections", "registers", "APIs", "manuals", "snippets", "lines", "Search first", "local files"} {
 		if !strings.Contains(ks.Description, kw) {
 			t.Fatalf("knowledge_search description missing discovery keyword %q: %s", kw, ks.Description)
 		}
 	}
 	init := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "initialize", Params: []byte(`{"protocolVersion":"2025-03-26"}`)})
 	instr, _ := init.Result.(map[string]any)["instructions"].(string)
-	for _, phrase := range []string{"先检索，未命中再读大纲/全文", "knowledge_search FIRST", "do not start with document_list", "never pull outlines"} {
+	for _, phrase := range []string{"Search across domains and languages", "knowledge_search FIRST", "do not start with document_list", "never pull outlines"} {
 		if !strings.Contains(instr, phrase) {
 			t.Fatalf("initialize instructions missing %q: %s", phrase, instr)
 		}
@@ -238,7 +238,7 @@ func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
 	}
 	skill := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("5"), Method: "resources/read", Params: []byte(`{"uri":"xingyu://skill/xingyu-knowledge/SKILL.md"}`)})
 	skillText := skill.Result.(map[string]any)["contents"].([]map[string]any)[0]["text"].(string)
-	for _, phrase := range []string{"触发边界", "mcp__XINGYU__knowledge_search", "snippet_complete=true", "不要使用", "不要先拉 3 篇大纲"} {
+	for _, phrase := range []string{"Scope", "mcp__XINGYU__knowledge_search", "snippet_complete=true", "Skip local code edits", "Reserve document_list and section reads"} {
 		if !strings.Contains(skillText, phrase) {
 			t.Fatalf("skill resource missing %q", phrase)
 		}
@@ -299,10 +299,10 @@ func TestProjectSearchHitCappedTruncatesAndMarksIncomplete(t *testing.T) {
 	h := rag.SearchHit{
 		ChunkID:         uuid.New(),
 		DocumentID:      uuid.New(),
-		Title:           "长文档",
+		Title:           "\u957fdocuments",
 		StartLine:       1,
 		EndLine:         50,
-		Snippet:         strings.Repeat("超长内容", 10),
+		Snippet:         strings.Repeat("\u8d85\u957f\u5185\u5bb9", 10),
 		SnippetComplete: true,
 	}
 	item := projectSearchHitCapped(h, true, 10)
@@ -321,10 +321,10 @@ func TestProjectSearchHitCappedTruncatesAndMarksIncomplete(t *testing.T) {
 
 func TestSpaceRefAcceptsStringOrArray(t *testing.T) {
 	var one knowledgeSearchInput
-	if err := json.Unmarshal([]byte(`{"query":"x","space_id":"卫健 委"}`), &one); err != nil {
+	if err := json.Unmarshal([]byte(`{"query":"x","space_id":"\u536b\u5065 \u59d4"}`), &one); err != nil {
 		t.Fatal(err)
 	}
-	if len(one.SpaceID.Refs) != 1 || one.SpaceID.Refs[0] != "卫健 委" {
+	if len(one.SpaceID.Refs) != 1 || one.SpaceID.Refs[0] != "\u536b\u5065 \u59d4" {
 		t.Fatalf("unexpected single space ref: %+v", one.SpaceID.Refs)
 	}
 	var many knowledgeSearchInput

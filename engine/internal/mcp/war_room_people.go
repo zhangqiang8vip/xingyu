@@ -355,7 +355,7 @@ func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalConte
 				LIMIT 1
 			`, pc.EffectiveUserID(), room).Scan(&wsID)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return domain.NewError(http.StatusConflict, domain.ErrConflict, "这个房间还没有绑定项目，且当前账号名下没有可绑定的工作区", nil)
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "No project is linked to this room and no workspace is available", nil)
 			}
 			if err != nil {
 				return err
@@ -373,7 +373,7 @@ func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalConte
 			return err
 		}
 		if !roleAllowsAdmin(callerRole) {
-			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "只有项目负责人或管理员可以邀请成员", nil)
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "Only project owners and administrators can invite members", nil)
 		}
 
 		var targetID uuid.UUID
@@ -385,7 +385,7 @@ func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalConte
 			LIMIT 1
 		`, email).Scan(&targetID, &displayName, &handle)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "这个邮箱还没有星屿账号，请对方先注册", nil)
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "This email has no XINGYU account. Ask the recipient to register first.", nil)
 		}
 		if err != nil {
 			return err

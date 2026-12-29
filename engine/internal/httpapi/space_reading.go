@@ -81,7 +81,7 @@ func (r *Router) spaceReading(w http.ResponseWriter, req *http.Request, pc *doma
 		for id != uuid.Nil {
 			n, ok := nodes[id]
 			if !ok || n.InvalidParent || visited[id] {
-				return "层级异常"
+				return "Invalid hierarchy"
 			}
 			visited[id] = true
 			names = append([]string{n.Name}, names...)

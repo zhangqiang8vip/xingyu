@@ -30,7 +30,7 @@ func TestSM2AndSM4EnvelopeRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := DocPayload{Title: "私密标题", Summary: "摘要", Tags: []string{"vault"}, ContentMarkdown: "Secret Markdown"}
+	payload := DocPayload{Title: "Private title", Summary: "Summary", Tags: []string{"vault"}, ContentMarkdown: "Secret Markdown"}
 	plain, _ := json.Marshal(payload)
 	kid := "sm2-test"
 	iv, ct, tag, err := SM4EncryptAuth(dek, plain, envelopeAAD("xingyu-doc-e2ee/v1", kid))
@@ -48,7 +48,7 @@ func TestSM2AndSM4EnvelopeRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opened.Title != "私密标题" || opened.ContentMarkdown != "Secret Markdown" {
+	if opened.Title != "Private title" || opened.ContentMarkdown != "Secret Markdown" {
 		t.Fatalf("unexpected opened payload: %+v", opened)
 	}
 
@@ -78,9 +78,9 @@ func TestSM2AndSM4EnvelopeRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inlineMD := "密钥：`xyv1:" + base64.RawURLEncoding.EncodeToString([]byte(inlineJSON)) + "`，不要泄露"
+	inlineMD := "\u5bc6\u94a5：`xyv1:" + base64.RawURLEncoding.EncodeToString([]byte(inlineJSON)) + "`，\u4e0d\u8981\u6cc4\u9732"
 	unwrappedInline, cntInline := DecryptMarkdownVaults(inlineMD, priv)
-	if cntInline != 1 || unwrappedInline != "密钥：sk-inline-test-999，不要泄露" {
+	if cntInline != 1 || unwrappedInline != "\u5bc6\u94a5：sk-inline-test-999，\u4e0d\u8981\u6cc4\u9732" {
 		t.Fatalf("inline DecryptMarkdownVaults failed (cnt=%d): %s", cntInline, unwrappedInline)
 	}
 }
@@ -105,7 +105,7 @@ func TestBlindTokensAndOrthogonalVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	toks, err := BuildBlindSearchTokens(seed, "数据库连接密码 XingyuSecret", 256)
+	toks, err := BuildBlindSearchTokens(seed, "Database password XingyuSecret", 256)
 	if err != nil {
 		t.Fatal(err)
 	}

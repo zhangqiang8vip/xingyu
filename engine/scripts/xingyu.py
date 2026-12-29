@@ -133,11 +133,11 @@ def cmd_init(args: argparse.Namespace) -> int:
         if not pat:
             pat = input("XINGYU PAT (xy_pat_...): ").strip()
         if not node_id:
-            node_id = input("给这台电脑起个名字 (例如 家里台式机 / 公司笔记本): ").strip()
+            node_id = input("Name this computer (e.g. home-pc or work-laptop): ").strip()
         if not args.map and not projects:
             cwd = Path.cwd().resolve()
             default_room = cwd.name.lower()
-            entered = input(f"绑定当前目录 {cwd} 为项目房间名 [默认 {default_room}]: ").strip() or default_room
+            entered = input(f"Room for {cwd} [{default_room}]: ").strip() or default_room
             projects[entered] = str(cwd)
 
     for item in args.map or []:
@@ -259,7 +259,7 @@ def _add_unique_model(out: list[str], seen: set[str], value: object) -> None:
 
 
 def detect_local_models(cfg: dict | None = None) -> dict[str, list[str]]:
-    """探测本机各 CLI 实际配置的模型 ID 列表（严禁读取或返回任何 API Key/Token/auth.json）。"""
+    """Discover configured model IDs without reading or returning credentials."""
     cfg = cfg if isinstance(cfg, dict) else {}
     defaults = cfg.get("default_models") if isinstance(cfg.get("default_models"), dict) else {}
     home = Path.home()
@@ -678,10 +678,10 @@ def cmd_merge(args: argparse.Namespace) -> int:
         log_sp = str(space_info.get("log_space_id") or "")
         if url and pat and proj_sp and log_sp:
             try:
-                summary = res.get("commit_msg") or f"合流分支 {args.branch}"
+                summary = res.get("commit_msg") or f"Merge branch {args.branch}"
                 if res.get("diff_stat"):
                     first_stat = res["diff_stat"].splitlines()[-1].strip()
-                    summary = f"{summary}（{first_stat}）"
+                    summary = f"{summary} ({first_stat})"
                 kb_res = xy_kb.record_daily_entry(
                     url,
                     pat,
@@ -689,7 +689,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
                     project_space_id=proj_sp,
                     log_space_id=log_sp,
                     section_key="milestones",
-                    entry_title=f"合流 {args.branch} -> {args.target}",
+                    entry_title=f"Merge {args.branch} -> {args.target}",
                     summary=summary,
                     ref=str(res.get("commit_sha") or args.branch),
                     check_contradictions=True,
@@ -883,7 +883,7 @@ def cmd_curate(args: argparse.Namespace) -> int:
         "to_agent": curator_agent,
         "kind": "dispatch",
         "session": "curator",
-        "session_title": f"{room} 知识整理员",
+        "session_title": f"{room} Knowledge curator",
         "body": prompt,
     }
     if curator_model:
@@ -1723,7 +1723,7 @@ def cmd_open(args: argparse.Namespace) -> int:
                     break
 
     if not entry:
-        print("未匹配到会话。当前已记录的会话：")
+        print("No matching session. Recorded sessions:")
         for k, v in reg.items():
             wd = resolve_effective_session_cwd(v, cfg)
             print(f"  - {k:34s} | id={v.get('native_session_id')} | dir={wd}")
@@ -1747,22 +1747,22 @@ def cmd_open(args: argparse.Namespace) -> int:
     one_liner = f'Set-Location "{work_dir}"; {" ".join(cmd)}'
     if args.print_only or agent in ("agy", "claude-us"):
         print(f"[{matched_key}]")
-        print(f"  工作目录 : {work_dir}")
-        print(f"  会话 ID  : {sid}")
+        print(f"  Working directory: {work_dir}")
+        print(f"  Session ID: {sid}")
         if agent == "agy":
             brain_dir = Path.home() / ".gemini" / "antigravity" / "brain" / sid
-            print(f"  AGY 记录 : {brain_dir}")
-            print(f'  一键进入 : Set-Location "{work_dir}"; agy .')
+            print(f"  AGY records: {brain_dir}")
+            print(f'  Open directory : Set-Location "{work_dir}"; agy .')
         elif agent == "claude-us":
             mirror_url = (os.environ.get("CLAUDE_US_URL") or xy_relay.CLAUDE_US_DEFAULT_URL).strip()
             cli_path = os.environ.get("CLAUDE_US_CLI", "").strip() or xy_relay.CLAUDE_US_DEFAULT_CLI
-            print(f"  镜像面板 : {mirror_url}")
-            print(f'  CLI 调用 : node "{cli_path}" "你的问题"')
+            print(f"  Mirror: {mirror_url}")
+            print(f'  CLI command : node "{cli_path}" "Your question"')
         else:
-            print(f"  一键打开 : {one_liner}")
+            print(f"  Open: {one_liner}")
         return 0
 
-    print(f"→ 进入目录 {work_dir} 并恢复 @{agent} 会话 ({sid})…")
+    print(f"Opening {work_dir} and resuming @{agent} ({sid})...")
     return subprocess.call(cmd, cwd=str(work_dir))
 
 

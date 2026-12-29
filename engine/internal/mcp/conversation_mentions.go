@@ -55,7 +55,7 @@ func mcpNormalizeMentions(in []string) []string {
 func mcpIsMentionAllToken(raw string) bool {
 	v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
 	switch v {
-	case "all", "全体", "全体成员", "所有人":
+	case "all", "\u5168\u4f53", "\u5168\u4f53\u6210\u5458", "\u6240\u6709\u4eba":
 		return true
 	}
 	return false
@@ -109,7 +109,7 @@ func mcpIsMentionWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// mcpExtractDisplayNameMentions matches literal @显示名 tokens for human members,
+// mcpExtractDisplayNameMentions matches human display names.
 // including non-ASCII names that the handle-only scanner cannot read.
 func mcpExtractDisplayNameMentions(body string, nameToIDs map[string][]string) []string {
 	if body == "" || len(nameToIDs) == 0 {
@@ -156,21 +156,21 @@ func conversationMentionSnippet(body string) string {
 func conversationMentionNotification(senderName, convTitle, convKind, body string, mentionAll bool) (string, string) {
 	senderName = strings.TrimSpace(senderName)
 	if senderName == "" {
-		senderName = "成员"
+		senderName = "Member"
 	}
 	convTitle = strings.TrimSpace(convTitle)
 	if convTitle == "" {
 		if strings.EqualFold(strings.TrimSpace(convKind), "dm") {
-			convTitle = "单聊"
+			convTitle = "Direct message"
 		} else {
-			convTitle = "群聊"
+			convTitle = "Group chat"
 		}
 	}
-	action := "@ 了你"
+	action := "mentioned you"
 	if mentionAll {
-		action = "@ 了所有人"
+		action = "mentioned everyone"
 	}
-	return fmt.Sprintf("%s 在「%s」%s", senderName, convTitle, action), conversationMentionSnippet(body)
+	return fmt.Sprintf("%s in %s: %s", senderName, convTitle, action), conversationMentionSnippet(body)
 }
 
 // conversationMentionTargets turns resolved human mention ids into notification
@@ -213,7 +213,7 @@ func conversationBroadcastTargets(sender uuid.UUID, humanIDs []uuid.UUID) []uuid
 	return out
 }
 
-// excludeMutedNotifyTargets drops humans whose membership has notify_muted set (免打扰): they
+// excludeMutedNotifyTargets excludes recipients who muted notifications.
 // stay mentionable but no conversation.mention notification row is created for them.
 func excludeMutedNotifyTargets(targets []uuid.UUID, muted map[uuid.UUID]bool) []uuid.UUID {
 	if len(targets) == 0 || len(muted) == 0 {
@@ -230,7 +230,7 @@ func excludeMutedNotifyTargets(targets []uuid.UUID, muted map[uuid.UUID]bool) []
 }
 
 // resolveConversationMentions reads the conversation's active members inside tx and
-// resolves mentions from the explicit mentions[] argument and @handle/@显示名 tokens in
+// Resolve mentions using explicit recipients and message text.
 // body. Agent mentions are restricted to active agent members; human mentions are
 // restricted to active human members (principal_type=user, status=active).
 func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, tenantID, convID, sender uuid.UUID, body string, explicit []string) (conversationMentionResolution, error) {
@@ -315,7 +315,7 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 		addAgent(h)
 	}
 
-	// Humans: addressable by @handle, @显示名 or principal uuid; active members only.
+	// Humans can be addressed by handle or display name.
 	if len(humanIDs) > 0 {
 		humanHandleToID := map[string]string{}
 		humanNameToIDs := map[string][]string{}
@@ -392,7 +392,7 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 }
 
 // notifyConversationMentions writes one conversation.mention row per recipient after
-// the message transaction commits. mentionAll switches the wording to "@ 了所有人" (used
+// Deliver notifications only after the message transaction commits.
 // for broadcast=true messages). Best effort: failures are logged, never surfaced to
 // the caller, matching REST behaviour.
 func (s *Server) notifyConversationMentions(ctx context.Context, tenantID, convID uuid.UUID, targets []uuid.UUID, mentionAll bool, senderName, convTitle, convKind, body string) {

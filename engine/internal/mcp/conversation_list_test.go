@@ -15,11 +15,11 @@ import (
 
 func TestParseConversationListArgs(t *testing.T) {
 	const projID = "11111111-1111-4111-8111-111111111111"
-	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" ` + projID + ` ","q":" 周报 ","pinned":true,"limit":100}`))
+	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" ` + projID + ` ","q":" Weekly report ","pinned":true,"limit":100}`))
 	if err != nil {
 		t.Fatalf("valid args: %v", err)
 	}
-	if in.ForAgent != "claude" || in.Kind != "group" || in.ProjectID != projID || in.Query != "周报" {
+	if in.ForAgent != "claude" || in.Kind != "group" || in.ProjectID != projID || in.Query != "Weekly report" {
 		t.Fatalf("normalization unexpected: %+v", in)
 	}
 	if in.Pinned != "true" || in.Limit != 100 {

@@ -10,12 +10,12 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// DeleteRoom 删除工作室项目（房间）：清空消息、文件锁、成员绑定与在线状态。
-// 当 deleteKnowledge 为 true 时，同时删除该项目在「工作室」空间树（兼容历史「作战实验室」）下的知识空间子树
-// （Tier 1 项目空间 + Tier 2 自动记录子空间及其嵌套空间、全部文档与检索分块）。
-// 注意：知识空间按项目空间树归属，不会删除或归档整个工作区（一个工作区承载多个项目）。
-// 该破坏性分支需要调用者输入完整房间名作为 confirmName，并对目标工作区具备管理员权限。
-// 入参（房间键、调用者、房间名）校验先于连接池判空，nil 调用者返回 401 (§151)。
+// DeleteRoom removes room messages, locks, membership and related state.
+// With deleteKnowledge, it also removes the project subtree including
+// curated content, logs and nested spaces.
+// Never archive an entire shared workspace for one project.
+// Require the exact room name and check administrative access first.
+// Validate room, caller and confirmation before accessing the pool.
 func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, room string, deleteKnowledge bool, confirmName string) (map[string]any, error) {
 	if err := validateRoomKeyLength(room); err != nil {
 		return nil, err
@@ -60,7 +60,7 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 				return err
 			}
 			if !roleAllowsAdmin(role) {
-				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "只有项目负责人或管理员可以删除项目", nil)
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "Only project owners and administrators can delete projects", nil)
 			}
 			recipients, rerr := roomWorkspaceRecipientsTx(ctx, tx, wsID)
 			if rerr != nil {
@@ -68,21 +68,21 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 			}
 			aud = roomAudience{bound: true, recipients: recipients}
 		} else if !pc.HasScope("admin:manage") {
-			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "没有删除项目的权限", nil)
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "Not authorized to delete this project", nil)
 		}
 
 		if deleteKnowledge {
 			if strings.TrimSpace(confirmName) != room {
-				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "确认名称不匹配，请输入完整项目名后再删除", nil)
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "Confirmation does not match the full project name", nil)
 			}
 			pk, err := s.findProjectKnowledgeTx(ctx, tx, room)
 			if err != nil {
 				return err
 			}
 			if pk == nil || len(pk.AllIDs) == 0 {
-				return domain.NewError(http.StatusConflict, domain.ErrConflict, "未找到该项目对应的知识空间（工作室项目空间），请确认项目名后再试", nil)
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "No knowledge space found for this project. Check the project name.", nil)
 			}
-			// 逐个工作区校验管理员权限，避免跨工作区误删
+			// Check each affected workspace independently.
 			checked := map[uuid.UUID]bool{}
 			for _, nid := range pk.AllIDs {
 				var targetWS uuid.UUID
@@ -98,13 +98,13 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 					return err
 				}
 				if !roleAllowsAdmin(role) {
-					return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "只有项目负责人或管理员可以删除知识空间", nil)
+					return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "Only project owners and administrators can delete spaces", nil)
 				}
 			}
 			out["workspace_id"] = pk.WorkspaceID.String()
 			out["workspace_name"] = pk.WorkspaceName
 
-			// 清理检索分块（chunk_embeddings 级联删除），使 MCP 检索立即看不到这些知识。
+			// Remove search chunks and their dependent embeddings.
 			if _, err := tx.Exec(ctx, `DELETE FROM document_chunks WHERE space_id = ANY($1::uuid[])`, pk.AllIDs); err != nil {
 				return err
 			}
@@ -161,7 +161,7 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 		return nil, err
 	}
 
-	// 清掉该房间的实时执行流缓存，避免删除后还显示在指挥台。
+	// Evict live stream state after deletion.
 	s.streamMu.Lock()
 	if bucket := s.liveStreams[pc.TenantID]; bucket != nil {
 		for k, v := range bucket {

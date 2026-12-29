@@ -17,8 +17,8 @@ const (
 	warRoomStatusWebhookEvent  = "war_room.status"
 )
 
-// warRoomMessageEventPayload 构造独立作战室消息的统一出站载荷，同时用于 SSE 与 Webhook。
-// 附带 to_agents / broadcast / room_status / body_preview / artifacts，便于下游按 @ 过滤或直接推送。
+// warRoomMessageEventPayload builds a standalone room event.
+// Include recipients, broadcast state and room status.
 func warRoomMessageEventPayload(room string, msgID uuid.UUID, kind, status, roomStatus, fromAgent, toAgent string, toAgents []string, body string, replyToID, session, model, clientMsgID string, resolvesID uuid.UUID, artifacts []roomArtifact, createdAt time.Time) map[string]any {
 	if toAgents == nil {
 		toAgents = []string{}
@@ -57,8 +57,8 @@ func warRoomMessageEventPayload(room string, msgID uuid.UUID, kind, status, room
 	return payload
 }
 
-// emitWarRoomEventWebhook 将独立作战室事件写入 Webhook outbox（复用 events.EmitWebhookOnlyTx）。
-// 租户无匹配的启用 Webhook 时不会产生 outbox 写入，失败仅记日志不阻断主流程。
+// emitWarRoomEventWebhook writes room events to the outbox.
+// Skip the outbox when no enabled webhook matches.
 func (s *Server) emitWarRoomEventWebhook(ctx context.Context, tenantID uuid.UUID, eventType string, aggregateID uuid.UUID, payload map[string]any, occurredAt time.Time) {
 	if s == nil || s.appPool == nil || eventType == "" {
 		return

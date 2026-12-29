@@ -35,6 +35,7 @@ type E2EEKeyRecord struct {
 type RegisterE2EEKeyInput struct {
 	KID             string `json:"kid"`
 	Label           string `json:"label"`
+	Algorithm       string `json:"algorithm,omitempty"`
 	PublicKey       string `json:"public_key"`
 	EncryptedBackup string `json:"encrypted_backup,omitempty"`
 }
@@ -166,19 +167,22 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 	if utf8.RuneCountInString(label) > 120 {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "label must be at most 120 characters", nil)
 	}
-	_, normPub, err := guomi.ParseSM2Public(in.PublicKey)
+	info, err := guomi.ResolvePublicKeyInfo(in.PublicKey)
 	if err != nil {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SM2 public key: "+err.Error(), nil)
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid E2EE public key: "+err.Error(), nil)
 	}
-	fp, err := guomi.SM2Fingerprint(normPub)
-	if err != nil {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil)
+	if wantedAlg, ok := guomi.NormalizeSuiteName(in.Algorithm); !ok {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported E2EE algorithm; use SM2-SM4-CTR-SM3 or RSA-OAEP-SHA256-AES-256-GCM", nil)
+	} else if wantedAlg != "" && wantedAlg != info.Suite {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "algorithm does not match supplied public key", nil)
 	}
+	normPub := info.PublicKey
+	fp := info.Fingerprint
 	if kid == "" {
-		kid = "sm2-" + fp[:8]
+		kid = info.KIDPrefix + fp[:8]
 	}
 	if label == "" {
-		label = "主私钥"
+		label = "Primary private key"
 	}
 	backup := strings.TrimSpace(in.EncryptedBackup)
 	if backup != "" {
@@ -214,6 +218,7 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')
 			ON CONFLICT (tenant_id, principal_id, kid) DO UPDATE
 			SET label = EXCLUDED.label,
+			    algorithm = EXCLUDED.algorithm,
 			    public_key = EXCLUDED.public_key,
 			    fingerprint = EXCLUDED.fingerprint,
 			    encrypted_backup = CASE WHEN EXCLUDED.encrypted_backup <> '' THEN EXCLUDED.encrypted_backup ELSE user_e2ee_keys.encrypted_backup END,
@@ -221,7 +226,7 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 			    rotated_at = NULL,
 			    revoked_at = NULL
 			RETURNING id, principal_id, kid, label, algorithm, public_key, fingerprint, encrypted_backup, status, created_at, rotated_at, revoked_at
-		`, domain.NewID(), pc.TenantID, pc.EffectiveUserID(), kid, label, guomi.SuiteID, normPub, fp, backup).Scan(
+		`, domain.NewID(), pc.TenantID, pc.EffectiveUserID(), kid, label, info.Suite, normPub, fp, backup).Scan(
 			&rec.ID, &rec.PrincipalID, &rec.KID, &rec.Label, &rec.Algorithm, &rec.PublicKey, &rec.Fingerprint,
 			&rec.EncryptedBackup, &rec.Status, &rec.CreatedAt, &rec.RotatedAt, &rec.RevokedAt,
 		)

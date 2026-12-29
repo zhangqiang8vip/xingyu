@@ -31,21 +31,21 @@ func TestRegisterE2EEKeyRejectsOversizedKidAndLabelBeforeDB(t *testing.T) {
 		t.Errorf("oversized kid = %v, want 400 kid must be at most 128 bytes", err)
 	}
 
-	_, err = s.RegisterE2EEKey(ctx, pc, RegisterE2EEKeyInput{KID: "ok", Label: strings.Repeat("标", 121), PublicKey: "bad"})
+	_, err = s.RegisterE2EEKey(ctx, pc, RegisterE2EEKeyInput{KID: "ok", Label: strings.Repeat("\u6807", 121), PublicKey: "bad"})
 	ae = nil
 	if !errors.As(err, &ae) || ae.HTTPStatus != http.StatusBadRequest || ae.Message != "label must be at most 120 characters" {
 		t.Errorf("oversized label = %v, want 400 label must be at most 120 characters", err)
 	}
 
-	// Boundary values pass validation and reach the SM2 parser.
+	// Boundary values pass validation and reach the E2EE key parser (SM2 or RSA).
 	for _, in := range []RegisterE2EEKeyInput{
 		{KID: strings.Repeat("k", 128), PublicKey: "bad"},
-		{KID: "ok", Label: strings.Repeat("标", 120), PublicKey: "bad"},
+		{KID: "ok", Label: strings.Repeat("\u6807", 120), PublicKey: "bad"},
 	} {
 		_, err := s.RegisterE2EEKey(ctx, pc, in)
 		ae = nil
-		if !errors.As(err, &ae) || ae.HTTPStatus != http.StatusBadRequest || !strings.HasPrefix(ae.Message, "invalid SM2 public key") {
-			t.Errorf("boundary input = %v, want invalid SM2 public key", err)
+		if !errors.As(err, &ae) || ae.HTTPStatus != http.StatusBadRequest || !strings.HasPrefix(ae.Message, "invalid E2EE public key") {
+			t.Errorf("boundary input = %v, want invalid E2EE public key", err)
 		}
 	}
 }

@@ -23,7 +23,7 @@ import (
 func conversationSearchTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_search",
-		Title:   "搜索会话消息（单会话或全部所属会话）",
+		Title:   "Search messages in one or all accessible conversations",
 		Profile: "reader",
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +

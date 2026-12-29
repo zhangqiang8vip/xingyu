@@ -99,10 +99,10 @@ def evaluate_loop_guards(
     """
     elapsed = now_ts - state.started_at
     if elapsed >= guards.max_duration_sec:
-        return True, f"总耗时达到预算上限 ({int(elapsed)}s >= {guards.max_duration_sec}s)"
+        return True, f"Time budget exhausted ({int(elapsed)}s >= {guards.max_duration_sec}s)"
 
     if state.round_num >= guards.max_rounds:
-        return True, f"已达到最大自动协商轮次上限 (round {state.round_num}/{guards.max_rounds})"
+        return True, f"Maximum rounds reached (round {state.round_num}/{guards.max_rounds})"
 
     if current_diff_sha and current_diff_sha == state.last_diff_sha:
         state.same_diff_streak += 1
@@ -111,7 +111,7 @@ def evaluate_loop_guards(
     state.last_diff_sha = current_diff_sha
 
     if state.same_diff_streak >= max(1, guards.stagnation_limit - 1):
-        return True, f"连续两轮代码 Diff 未发生实质变化 (diff_sha={current_diff_sha})，疑似原地打转"
+        return True, f"No meaningful diff change in two rounds (diff_sha={current_diff_sha})"
 
     if current_error_sig and current_error_sig == state.last_error_sig:
         state.same_error_streak += 1
@@ -120,7 +120,7 @@ def evaluate_loop_guards(
     state.last_error_sig = current_error_sig
 
     if state.same_error_streak >= max(1, guards.stagnation_limit - 1):
-        return True, f"相同测试/审查失败签名连续复现 (err_sig={current_error_sig})，需人工定位"
+        return True, f"Repeated test or review failure (err_sig={current_error_sig}). Manual review required."
 
     return False, ""
 
@@ -344,11 +344,11 @@ def run_bounded_pipeline(
                     "to_agent": "human",
                     "kind": "question",
                     "body": (
-                        f"[NEED_DECISION] 多轮调度触发防死循环熔断 ({chain.chain_id})\n"
-                        f"原因：{reason}\n"
-                        f"分支：`{branch}` | 作者：`@{author_agent}` | 评审：`@{chosen_reviewer}`\n"
-                        f"最近评审意见：\n{str(rev.get('review') or '')[:800]}\n"
-                        f"Options:\n1. 人工介入修改或直接合流\n2. 放宽要求并人工确认通过"
+                        f"[NEED_DECISION] Loop guard triggered ({chain.chain_id})\n"
+                        f"Reason: {reason}\n"
+                        f"Branch: `{branch}` | Author: `@{author_agent}` | Reviewer: `@{chosen_reviewer}`\n"
+                        f"Latest review:\n{str(rev.get('review') or '')[:800]}\n"
+                        f"Options:\n1. Intervene or merge manually\n2. Revise requirements and approve manually"
                     ),
                 })
             break
@@ -378,7 +378,7 @@ def run_bounded_pipeline(
                     "to_agent": curator_agent,
                     "kind": "dispatch",
                     "session": "curator",
-                    "session_title": f"{room} 知识整理员",
+                    "session_title": f"{room} Knowledge curator",
                     "target_node": node_id,
                     "body": f"[Auto-Curate Triggered by {chain.chain_id}] Branch `{branch}` merged into `{base_ref}`. Please run `xingyu.py daily` and `xingyu.py weekly` for `{room}`.",
                 })
@@ -488,7 +488,7 @@ def run_parallel_workstreams(
                         "kind": "handoff",
                         "model": model,
                         "target_node": node_id,
-                        "body": f"[Parallel Stream | {run_id}] @{agent} 正在隔离工作区实施：{', '.join(files) or session}",
+                        "body": f"[Parallel Stream | {run_id}] @{agent} working in an isolated worktree: {', '.join(files) or session}",
                     })
                     handoff_id = str((hres or {}).get("message_id") or "")
                 except Exception:
@@ -553,7 +553,7 @@ def run_parallel_workstreams(
                 "to_agent": curator_agent,
                 "kind": "dispatch",
                 "session": "curator",
-                "session_title": f"{room} 知识整理员",
+                "session_title": f"{room} Knowledge curator",
                 "target_node": node_id,
                 "body": f"[Auto-Curate Triggered by {run_id}] Parallel streams ({agents_str}) merged & tested. Run `xingyu.py daily` and `xingyu.py weekly` for `{room}`.",
             })
@@ -577,11 +577,11 @@ def parse_participant_spec(
     default_models: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """
-    解析圆桌讨论参与者规格，支持字典或紧凑字符串语法：
+    Parse participant dictionaries or compact specifications:
       - `codex`
       - `codex:gpt-6.3-astra@high`
       - `agy:gemini-4-carbon-high`
-      - `agy-pro=agy:gemini-pro-orchestrator@high`（显式指定房间内发送者别名）
+      - `agy-pro=agy:gemini-pro-orchestrator@high` sets a sender alias.
     """
     models_map = default_models or {}
     if isinstance(raw, dict):
@@ -630,8 +630,8 @@ def normalize_roundtable_participants(
     default_models: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    规范化参与者清单；当同一本地 CLI 承载多个不同模型（如两个 `agy` 模型同台讨论）时，
-    自动拆分独立本地会话槽位与房间发送者标识，防止会话互相覆盖或串线。
+    Normalize the participant list and assign independent identities and slots
+    when several models share one CLI, preventing session collisions.
     """
     parsed = [parse_participant_spec(item, default_models=default_models) for item in participants]
     agent_counts: dict[str, int] = {}
@@ -681,13 +681,13 @@ def build_roundtable_prompt(
     roster_summary: str,
     prior_context: str = "",
 ) -> str:
-    """构造只读圆桌讨论提示词；对 claude-us 仅返回真人自然提问原文，不注入任何系统前缀或契约。"""
+    """Build a read-only prompt. For claude-us, forward the original question only."""
     clean_topic = topic.strip()
     clean_prior = prior_context.strip()
     agent_name = str(participant.get("agent") or "")
     if xy_relay.is_human_only_agent(agent_name):
         return f"{clean_prior}\n\n{clean_topic}" if clean_prior else clean_topic
-    summary_heading = "# Summary" if xy_relay.is_english_only_agent(agent_name) else "# 结论摘要"
+    summary_heading = "# Summary"
     ctx_block = (
         f"\n[PRIOR ROUND / SHARED CONTEXT]\n{clean_prior}\n"
         if clean_prior
@@ -741,11 +741,11 @@ def run_roundtable_discussion(
     kb_raw_fn: Callable[..., dict[str, Any]] = xy_kb.record_raw_note,
 ) -> dict[str, Any]:
     """
-    无仓库前置依赖的多模型圆桌讨论编排器（`xingyu.py discuss`）：
-      1. 开局零延迟建档与上报：自动确保作战实验室下的项目空间及其自动记录子空间，
-         并在启动任何本地 CLI 前立刻向 War Room 写入开题公告与各席位 `handoff` 进行中状态。
-      2. 并行执行 + 逐个流式上报：通过 `concurrent.futures.as_completed` 监听，任一模型一完成立即单独
-         `room_post` 上报结果（绝不因慢模型拖住快模型），同时按需在自动记录空间沉淀个人 `raw` 原始笔记。
+    Run a roundtable without requiring a repository.
+      1. Prepare project spaces and post a kickoff and a handoff per participant
+         before starting local CLIs.
+      2. Post each result as soon as it completes. When enabled,
+         write per-agent notes in the project log space.
     """
     import concurrent.futures
     import tempfile
@@ -769,7 +769,7 @@ def run_roundtable_discussion(
         return {"ok": False, "error": str(exc)}
 
     clean_session = (session_name or "discuss").strip() or "discuss"
-    resolved_title = (session_title or "").strip() or f"{clean_room} · 多模型圆桌讨论"
+    resolved_title = (session_title or "").strip() or f"{clean_room} · Roundtable"
     run_id = f"disc-{uuid.uuid4().hex[:8]}"
     roster_summary = ", ".join(f"@{p['sender']} ({p['display_model']})" for p in roster)
 
@@ -797,7 +797,7 @@ def run_roundtable_discussion(
         topic_preview = clean_topic if len(clean_topic) <= 1200 else clean_topic[:1180] + "\n...(truncated)"
         kickoff_body = (
             f"### [ROUND_START | {run_id} | {round_label}] {resolved_title}\n"
-            f"- **参与席位**: {roster_summary}\n\n"
+            f"- **Participants**: {roster_summary}\n\n"
             f"{topic_preview}"
         )
         try:
@@ -821,7 +821,7 @@ def run_roundtable_discussion(
                 "from_agent": "orchestrator",
                 "to_agent": p["sender"],
                 "kind": "handoff",
-                "body": f"[{round_label} 圆桌席位思考中 | model={p['display_model']}]\n议题：{clean_topic[:280]}",
+                "body": f"[{round_label} Working | model={p['display_model']}]\nTopic: {clean_topic[:280]}",
             }
             if p["model_field"]:
                 handoff_payload["model"] = p["model_field"]
@@ -964,7 +964,7 @@ def run_roundtable_discussion(
                         (
                             ln.lstrip("#*- ").strip()
                             for ln in raw_text.splitlines()
-                            if ln.strip() and not ln.strip().startswith("# 结论摘要")
+                            if ln.strip() and not ln.strip().startswith("# Summary")
                         ),
                         raw_text[:120],
                     )
@@ -977,7 +977,7 @@ def run_roundtable_discussion(
                             log_space_id=resolved_log_space,
                             agent=p["sender"],
                             section_key="adr",
-                            entry_title=f"{round_label} 圆桌观点 · {resolved_title[:40]} ({p['display_model']})",
+                            entry_title=f"{round_label} Roundtable report · {resolved_title[:40]} ({p['display_model']})",
                             summary=first_line[:220],
                             module="roundtable",
                             tags=["discuss", p["agent"]],
