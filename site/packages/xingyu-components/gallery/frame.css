@@ -1,0 +1,76 @@
+/* Real iframe viewport; each fixture uses the shipped component stylesheet. */
+:root {
+  color-scheme: light;
+  --ink: #1e2a3c;
+  --muted: #66748a;
+  --line: #e2e8f0;
+  --blue: #3073cf;
+  --surface: #fff;
+  --soft: #f3f7fc;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #e8effb;
+  --muted: #a8b6c9;
+  --line: #354158;
+  --blue: #86baff;
+  --surface: #1b2533;
+  --soft: #253248;
+}
+* { box-sizing: border-box; }
+html { height: 100%; background: var(--surface); }
+body {
+  margin: 0;
+  min-width: 0;
+  min-height: 100%;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.frame-content { min-width: 0; padding: 22px 20px 30px; }
+.frame-content > section { max-width: 100%; }
+.xyc-document { font-size: 13px; line-height: 1.7; }
+.xyc-document .xyc-heading:first-child { margin-top: 0; }
+.xyc-document .xyc-text { margin: 0; }
+.xyc-document .xyc-callout p { font-size: 12px; }
+.xyc-document .xyc-metric-value { font-size: clamp(1.4rem, 3vw, 2rem); }
+.xyc-document .xyc-grid { gap: 10px; }
+.xyc-document .xyc-table { font-size: 12px; }
+.xyc-document .xyc-timeline > ol,
+.xyc-document .xyc-steps > ol { margin-top: 4px; }
+.xyc-document .xyc-chart-note { font-size: 11px; }
+.xyc-document .xyc-chart-scroller > svg { min-width: 500px; }
+.xyc-document :is(.xyc-disclosure summary,.xyc-chart-data summary):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+@media (max-width: 520px) {
+  .frame-content { padding: 17px 13px 25px; }
+  .xyc-document .xyc-callout { padding: 13px 14px; }
+  .xyc-document .xyc-table { min-width: 390px; }
+  .xyc-document .xyc-metric { padding: 12px; }
+  .xyc-document .xyc-quote { padding: 10px 14px; }
+}
+
+/* Gallery-only matrix: every item inside is still the shipped React tip renderer. */
+.tip-showcase { min-width: 0; }
+.tip-showcase-lead { margin: 0 0 14px; font-size: 11px; line-height: 1.7; color: var(--muted); }
+.tip-showcase-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 13px; align-items: start; }
+.tip-group { min-width: 0; padding: 12px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); }
+.tip-group-heading { display: flex; flex-direction: column; gap: 1px; margin-bottom: 12px; }
+.tip-group-heading strong { font-size: 12px; letter-spacing: .01em; }
+.tip-group-heading small { font-size: 10px; color: var(--muted); line-height: 1.5; }
+.tip-group-cases { display: grid; gap: 9px; }
+.tip-case { display: grid; gap: 4px; min-width: 0; padding: 8px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line); }
+.tip-case-tone { font: 600 9px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing: .04em; color: var(--muted); }
+.tip-case .xyc-document { min-width: 0; line-height: 1.45; }
+.tip-case .xyc-document .xyc-micro-tip { margin: 0; }
+.tip-case .xyc-document .xyc-micro-tip-note { padding: 7px 8px; }
+.tip-case .xyc-document .xyc-micro-tip-content { gap: 1px 7px; }
+@media (max-width: 700px) {
+  .tip-showcase-grid { grid-template-columns: minmax(0,1fr); }
+  .tip-group { padding: 10px; }
+}

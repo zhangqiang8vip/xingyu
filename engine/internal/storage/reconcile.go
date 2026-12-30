@@ -41,6 +41,26 @@ func parseKey(tenant uuid.UUID, key string) (uuid.UUID, bool) {
 	return id, true
 }
 
+// blobReferencedSQL returns a boolean SQL predicate reporting whether the blob
+// identified by blobIDExpr (for tenant tenantExpr) is still referenced by
+// document bindings, widget artifacts, or exact canonical avatar/cover paths.
+func blobReferencedSQL(tenantExpr, blobIDExpr string) string {
+	paths := "ARRAY[" +
+		"'/api/engine/public/v1/blobs/' || " + blobIDExpr + "::text, " +
+		"'/public/v1/blobs/' || " + blobIDExpr + "::text, " +
+		"'/api/engine/api/v1/blobs/' || " + blobIDExpr + "::text, " +
+		"'/api/v1/blobs/' || " + blobIDExpr + "::text" +
+		"]"
+	return "(" +
+		"EXISTS(SELECT 1 FROM blob_refs WHERE blob_id = " + blobIDExpr + ") " +
+		"OR EXISTS(SELECT 1 FROM widget_artifact_versions WHERE source_blob_id = " + blobIDExpr + " OR bundle_blob_id = " + blobIDExpr + ") " +
+		"OR EXISTS(SELECT 1 FROM principals WHERE status <> 'deleted' AND avatar_url = ANY(" + paths + ")) " +
+		"OR EXISTS(SELECT 1 FROM publication_sites WHERE tenant_id = " + tenantExpr + " AND (theme_config->>'avatar_url' = ANY(" + paths + ") OR theme_config->>'cover_url' = ANY(" + paths + "))) " +
+		"OR EXISTS(SELECT 1 FROM agent_profiles WHERE tenant_id = " + tenantExpr + " AND avatar_url = ANY(" + paths + ")) " +
+		"OR EXISTS(SELECT 1 FROM agent_conversations WHERE tenant_id = " + tenantExpr + " AND deleted_at IS NULL AND metadata->>'avatar_url' = ANY(" + paths + "))" +
+		")"
+}
+
 // reconcile locks the intent before touching storage. A committed finalization
 // removes that intent, so a lost commit acknowledgement cannot destroy live data.
 func (s *Service) reconcile(ctx context.Context, tenant uuid.UUID, key string, remove, allowWriting bool) (string, error) {
@@ -72,7 +92,8 @@ func (s *Service) reconcile(ctx context.Context, tenant uuid.UUID, key string, r
 		}
 		if state != "" {
 			var used bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM blob_refs WHERE blob_id=$1) OR EXISTS(SELECT FROM widget_artifact_versions WHERE source_blob_id=$1 OR bundle_blob_id=$1)`, id).Scan(&used); err != nil {
+			query := "SELECT " + blobReferencedSQL("b.tenant_id", "b.id") + " FROM (SELECT $1::uuid AS tenant_id, $2::uuid AS id) b"
+			if err := tx.QueryRow(ctx, query, tenant, id).Scan(&used); err != nil {
 				return err
 			}
 			if used {
@@ -154,8 +175,7 @@ func (s *Service) Scan(ctx context.Context, tenant uuid.UUID, days int) (int64, 
 		tag, err := tx.Exec(ctx, `INSERT INTO blob_cleanup(tenant_id,blob_id,object_key,operation,status,attempts)
  SELECT tenant_id,id,object_key,'expired_unbound','pending',1 FROM blobs b WHERE tenant_id=$1 AND lifecycle_state='finalized' AND deleted_at IS NULL
  AND unbound_at<now()-make_interval(days=>$2)
- AND NOT EXISTS(SELECT FROM blob_refs WHERE blob_id=b.id)
- AND NOT EXISTS(SELECT FROM widget_artifact_versions WHERE source_blob_id=b.id OR bundle_blob_id=b.id)
+ AND NOT `+blobReferencedSQL("b.tenant_id", "b.id")+`
  ON CONFLICT(tenant_id,object_key) DO UPDATE SET attempts=blob_cleanup.attempts+1,updated_at=now() WHERE blob_cleanup.status='pending' AND blob_cleanup.operation='expired_unbound'`, tenant, days)
 		n = tag.RowsAffected()
 		return err

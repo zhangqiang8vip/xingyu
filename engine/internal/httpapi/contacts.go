@@ -56,6 +56,8 @@ type directoryHumanOverview struct {
 	DisplayName   string                `json:"display_name"`
 	Handle        string                `json:"handle"`
 	Email         string                `json:"email"`
+	AvatarURL     string                `json:"avatar_url,omitempty"`
+	AvatarSeed    string                `json:"avatar_seed,omitempty"`
 	OrgIDs        []string              `json:"org_ids"`
 	UnitNames     []string              `json:"unit_names"`
 	TeamNames     []string              `json:"team_names"`
@@ -1027,6 +1029,8 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 				DisplayName: dh.DisplayName,
 				Handle:      dh.Handle,
 				Email:       dh.Email,
+				AvatarURL:   dh.AvatarURL,
+				AvatarSeed:  dh.AvatarSeed,
 				OrgIDs:      []string{},
 				UnitNames:   []string{},
 				TeamNames:   []string{},

@@ -1,0 +1,188 @@
+/* Review Desk Tabs, Status Badges, Version/Review Cards & Source Drawers */
+.wr-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid color-mix(in srgb, var(--rule) 90%, transparent);
+  color: var(--faint);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--faint) 22%, transparent) transparent;
+}
+.wr-tabs button {
+  flex: none;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 13.5px;
+  font-weight: 540;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease, border-color .14s ease;
+}
+.wr-tabs button:hover:not([aria-pressed="true"]) {
+  color: var(--tone);
+  background: color-mix(in srgb, var(--wash) 75%, var(--paper));
+}
+.wr-tabs button[aria-pressed="true"] {
+  font-weight: 640;
+  color: var(--sea);
+  border-bottom-color: var(--sea);
+  background: color-mix(in srgb, var(--hint) 45%, transparent);
+}
+
+.wr-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  border-radius: 999px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--sea) 18%, transparent);
+  background: var(--hint);
+  color: var(--sea);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Scoped editorial cards for review desk records */
+.wr-tabs ~ .wr-post {
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--rule) 88%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--wash) 36%, var(--paper));
+  gap: 12px 16px;
+  align-items: flex-start;
+  transition: border-color .14s ease, background-color .14s ease;
+}
+.wr-tabs ~ .wr-post:hover {
+  background: var(--paper);
+  border-color: color-mix(in srgb, var(--sea) 28%, var(--rule));
+}
+html[data-theme="dark"] .wr-tabs ~ .wr-post {
+  background: color-mix(in srgb, var(--wash) 52%, var(--paper));
+}
+html[data-theme="dark"] .wr-tabs ~ .wr-post:hover {
+  background: color-mix(in srgb, var(--wash) 72%, var(--paper));
+}
+.wr-tabs ~ .wr-post h3 {
+  font-size: 15px;
+  font-weight: 630;
+  line-height: 1.48;
+  color: var(--tone);
+  margin: 0;
+}
+.wr-tabs ~ .wr-post p {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--body);
+  max-width: 70ch;
+}
+.wr-tabs ~ .wr-post small {
+  font-size: 12.5px;
+  color: var(--faint);
+  line-height: 1.55;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Calm empty state inside review desk */
+.wr-tabs ~ .st-muted {
+  padding: 28px 20px;
+  border-radius: 14px;
+  border: 1px dashed color-mix(in srgb, var(--rule) 92%, transparent);
+  background: color-mix(in srgb, var(--wash) 44%, var(--paper));
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+/* Version history & review link rows inside modal dialogs */
+.wr-dialog .wr-post {
+  padding: 13px 0;
+  border-top: 1px solid color-mix(in srgb, var(--rule) 82%, transparent);
+  gap: 12px;
+}
+.wr-dialog .wr-post h3 {
+  font-size: 14.5px;
+  font-weight: 610;
+  color: var(--tone);
+}
+.wr-dialog .wr-post small {
+  font-size: 12.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.wr-raw { min-width: 0; }
+.wr-raw[open] { width: 100%; }
+.wr-raw summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  margin-left: -10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 560;
+  color: var(--sea);
+  transition: background-color .14s ease, color .14s ease;
+}
+.wr-raw summary:hover {
+  background: color-mix(in srgb, var(--hint) 82%, var(--paper));
+}
+.wr-raw pre {
+  overflow: auto;
+  max-height: 260px;
+  margin-top: 10px;
+  background: color-mix(in srgb, var(--wash) 86%, var(--paper));
+  border: 1px solid var(--rule);
+  padding: 14px 16px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  line-height: 1.72;
+  font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font-size: 13px;
+  color: var(--body);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--faint) 24%, transparent) transparent;
+}
+html[data-theme="dark"] .wr-raw pre {
+  background: #0b182c;
+  color: var(--body);
+}
+
+.wr-dialog .wr-agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--body);
+}
+.wr-agree input {
+  margin-top: 4px;
+  flex: none;
+  accent-color: var(--sea);
+}
+.wr-root .wr-post > div { min-width: 0; max-width: 100%; }
+
+.wr-tabs button:focus-visible,
+.wr-raw summary:focus-visible,
+.wr-agree input:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wr-tabs button,
+  .wr-tabs ~ .wr-post,
+  .wr-raw summary {
+    transition: none !important;
+  }
+}

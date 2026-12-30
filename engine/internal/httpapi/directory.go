@@ -18,6 +18,8 @@ type directoryHuman struct {
 	DisplayName string    `json:"display_name"`
 	Handle      string    `json:"handle"`
 	Email       string    `json:"email"`
+	AvatarURL   string    `json:"avatar_url,omitempty"`
+	AvatarSeed  string    `json:"avatar_seed,omitempty"`
 }
 
 const (
@@ -213,7 +215,7 @@ func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalCo
 		curIsMe, curPrio, curName, curID = cursor.isMe, cursor.prio, cursor.name, cursor.id
 	}
 	rows, err := r.svc.AdminPool.Query(ctx, tenantHumansCTE+`
-		SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), d.prio, (p.id = $3)
+		SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), COALESCE(p.avatar_url, ''), COALESCE(p.metadata->>'avatar_seed', ''), d.prio, (p.id = $3)
 		FROM dedup d
 		JOIN principals p ON p.id = d.principal_id
 		WHERE p.principal_type = 'user' AND p.status = 'active'
@@ -243,7 +245,7 @@ func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalCo
 		var h directoryHuman
 		var prio int
 		var isMe bool
-		if err := rows.Scan(&h.ID, &h.DisplayName, &h.Handle, &h.Email, &prio, &isMe); err != nil {
+		if err := rows.Scan(&h.ID, &h.DisplayName, &h.Handle, &h.Email, &h.AvatarURL, &h.AvatarSeed, &prio, &isMe); err != nil {
 			return humanDirectoryPage{}, err
 		}
 		if len(out) == limit {

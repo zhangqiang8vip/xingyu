@@ -395,10 +395,12 @@ func (r *Router) registerRoutes() {
 		}
 		var profile struct {
 			*domain.PrincipalContext
-			Name   string `json:"display_name"`
-			Email  string `json:"email"`
-			Handle string `json:"handle"`
-			Role   string `json:"role"`
+			Name       string `json:"display_name"`
+			Email      string `json:"email"`
+			Handle     string `json:"handle"`
+			AvatarURL  string `json:"avatar_url"`
+			AvatarSeed string `json:"avatar_seed"`
+			Role       string `json:"role"`
 		}
 		profile.PrincipalContext = pc
 		profile.Role = "member"
@@ -407,12 +409,13 @@ func (r *Router) registerRoutes() {
 		} else if pc.HasScope("admin:manage") {
 			profile.Role = "admin"
 		}
-		if err := r.svc.AdminPool.QueryRow(req.Context(), "SELECT display_name,COALESCE(email,''),COALESCE(handle,'') FROM principals WHERE id=$1", pc.ActorID).Scan(&profile.Name, &profile.Email, &profile.Handle); err != nil {
+		if err := r.svc.AdminPool.QueryRow(req.Context(), "SELECT display_name,COALESCE(email,''),COALESCE(handle,''),COALESCE(avatar_url,''),COALESCE(metadata->>'avatar_seed','') FROM principals WHERE id=$1", pc.ActorID).Scan(&profile.Name, &profile.Email, &profile.Handle, &profile.AvatarURL, &profile.AvatarSeed); err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, profile)
 	}))
+	r.mux.HandleFunc("PATCH /api/v1/me", r.withAuth(r.patchMe))
 	r.mux.HandleFunc("POST /api/v1/rooms/heartbeat", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in struct {
 			NodeID       string         `json:"node_id"`
@@ -488,6 +491,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}", r.withAuth(r.getConversation))
 	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}", r.withAuth(r.renameConversation))
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}", r.withAuth(r.deleteConversation))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/fork", r.withAuth(r.forkConversation))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/restore", r.withAuth(r.restoreConversation))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/messages", r.withAuth(r.listConversationMessages))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/messages/search", r.withAuth(r.searchConversationMessages))
 	r.mux.HandleFunc("GET /api/v1/conversations/messages/search", r.withAuth(r.searchAllConversationMessages))
@@ -861,16 +866,24 @@ func (r *Router) registerRoutes() {
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
-			if tenantID, ok := r.svc.Pub.ResolvePublicBlobTenant(req.Context(), id); ok {
-				rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), tenantID, id)
-				if openErr != nil {
-					domain.WriteError(w, "", openErr)
-					return
-				}
-				defer rc.Close()
-				if _, safe := storage.AllowedMIMEType(rec.MIMEType, rec.OriginalFilename); safe {
-					r.writeBlobResponse(w, rec, rc, authErr != nil)
-					return
+			if tenants, avatarOnly, ok := r.svc.Pub.ResolvePublicBlobAccess(req.Context(), id); ok {
+				for _, tenantID := range tenants {
+					rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), tenantID, id)
+					if openErr != nil {
+						continue
+					}
+					var safe bool
+					if avatarOnly {
+						_, safe = storage.AllowedAvatarMIMEType(rec.MIMEType, rec.OriginalFilename)
+					} else {
+						_, safe = storage.AllowedMIMEType(rec.MIMEType, rec.OriginalFilename)
+					}
+					if safe {
+						defer rc.Close()
+						r.writeBlobResponse(w, rec, rc, authErr != nil)
+						return
+					}
+					_ = rc.Close()
 				}
 			}
 		}
@@ -940,38 +953,35 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "blob not found", nil))
 			return
 		}
-		tenantID, ok := r.svc.Pub.ResolvePublicBlobTenant(req.Context(), id)
+		tenants, avatarOnly, ok := r.svc.Pub.ResolvePublicBlobAccess(req.Context(), id)
 		if !ok {
 			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "public blob not found", nil))
 			return
 		}
-		rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), tenantID, id)
-		if openErr != nil {
-			domain.WriteError(w, "", openErr)
+		for _, tenantID := range tenants {
+			rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), tenantID, id)
+			if openErr != nil {
+				continue
+			}
+			var safe bool
+			if avatarOnly {
+				_, safe = storage.AllowedAvatarMIMEType(rec.MIMEType, rec.OriginalFilename)
+			} else {
+				_, safe = storage.AllowedMIMEType(rec.MIMEType, rec.OriginalFilename)
+			}
+			if !safe {
+				_ = rc.Close()
+				domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "public blob not found", nil))
+				return
+			}
+			defer rc.Close()
+			r.writeBlobResponse(w, rec, rc, true)
 			return
 		}
-		defer rc.Close()
-		if _, safe := storage.AllowedMIMEType(rec.MIMEType, rec.OriginalFilename); !safe {
-			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "public blob not found", nil))
-			return
-		}
-		r.writeBlobResponse(w, rec, rc, true)
+		domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "public blob not found", nil))
 	})
-	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts", func(w http.ResponseWriter, req *http.Request) {
-		if !r.pubLimiter.Allow(req.RemoteAddr) {
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 20)
-		if err != nil {
-			domain.WriteError(w, "", err)
-			return
-		}
-		if req.URL.Query().Get("summary_only") == "1" {
-			posts = pub.StripMarkdownForList(posts)
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "posts": posts})
-	})
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts", r.handlePublicSitePosts)
+	r.mux.HandleFunc("GET /public/v1/sites/{handle}/facets", r.handlePublicSiteFacets)
 	r.mux.HandleFunc("GET /public/v1/sites/{handle}/posts/{slug}", func(w http.ResponseWriter, req *http.Request) {
 		if !r.pubLimiter.Allow(req.RemoteAddr) {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -996,7 +1006,12 @@ func (r *Router) registerRoutes() {
 		if r.svc.Stats != nil {
 			r.svc.Stats.RecordView(site.TenantID, site.ID, post.LogicalPublicationID, req.RemoteAddr, req.UserAgent(), req.Referer())
 		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"site": site, "post": post, "previousPost": post.Previous, "nextPost": post.Next})
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"site":         pub.ToPublicSite(site),
+			"post":         pub.ToPublicPostDetail(*post),
+			"previousPost": post.Previous,
+			"nextPost":     post.Next,
+		})
 	})
 	r.mux.HandleFunc("GET /public/v1/sites/{handle}/rss.xml", func(w http.ResponseWriter, req *http.Request) {
 		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 30)
@@ -1022,7 +1037,7 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, r.svc.Pub.RenderJSONFeed(site, posts))
 	})
 	r.mux.HandleFunc("GET /public/v1/sites/{handle}/sitemap.xml", func(w http.ResponseWriter, req *http.Request) {
-		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 100)
+		site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), req.PathValue("handle"), 200)
 		if err != nil {
 			domain.WriteError(w, "", err)
 			return

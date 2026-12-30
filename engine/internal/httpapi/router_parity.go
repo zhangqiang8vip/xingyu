@@ -361,6 +361,7 @@ func (r *Router) registerParityRoutes() {
 			Slug          *string         `json:"slug"`
 			SortOrder     *int32          `json:"sort_order"`
 			InheritACL    *bool           `json:"inherit_acl"`
+			WritePolicy   *string         `json:"write_policy"`
 		}
 		if err := decodeRequiredJSONBody(req.Body, spacePatchBodyMaxBytes, &in); err != nil {
 			domain.WriteError(w, pc.RequestID, err)
@@ -406,6 +407,15 @@ func (r *Router) registerParityRoutes() {
 			}
 			if in.InheritACL != nil {
 				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET inherit_acl = $2, inherit_parent_acl = $2, authorization_epoch = authorization_epoch + 1, updated_at = NOW() WHERE id = $1`, id, *in.InheritACL); err != nil {
+					return err
+				}
+			}
+			if in.WritePolicy != nil {
+				wp := strings.TrimSpace(*in.WritePolicy)
+				if wp != "direct" && wp != "ai_propose_only" && wp != "all_propose" {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "write_policy must be direct|ai_propose_only|all_propose", nil)
+				}
+				if _, err := tx.Exec(req.Context(), `UPDATE spaces SET write_policy = $2, authorization_epoch = authorization_epoch + 1, updated_at = NOW() WHERE id = $1`, id, wp); err != nil {
 					return err
 				}
 			}

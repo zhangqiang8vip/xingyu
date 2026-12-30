@@ -357,6 +357,9 @@ func main() {
 			_ = srv.Shutdown(shutCtx)
 		}()
 		slog.Info("xingyu-engine listening", "addr", cfg.HTTPAddr, "core_catalog_components", app.catalog.Count())
+		if os.Getenv("VIEWS_IDENTITY_SECRET") == "" {
+			slog.Warn("VIEWS_IDENTITY_SECRET is unset; public view counters will return 503")
+		}
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("http server error", "err", err)
 			os.Exit(1)

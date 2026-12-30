@@ -198,7 +198,7 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 					  AND g.revoked_at IS NULL AND g.subject_id IS NOT NULL
 					  AND (g.expires_at IS NULL OR g.expires_at > NOW())
 				)
-				SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''),
+				SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), COALESCE(p.avatar_url, ''), COALESCE(p.metadata->>'avatar_seed', ''),
 				       MIN(CASE people.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'editor' THEN 2
 				           WHEN 'publisher' THEN 2 WHEN 'commenter' THEN 3 WHEN 'member' THEN 3 ELSE 4 END),
 				       COALESCE(MAX(pr.room), ''), COALESCE(MAX(pr.status), ''), MAX(pr.last_seen_at)
@@ -206,18 +206,18 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 				JOIN principals p ON p.id = people.principal_id
 				LEFT JOIN agent_room_presence pr ON pr.principal_id = p.id
 				WHERE p.status = 'active'
-				GROUP BY p.id, p.display_name, p.handle, p.email
-				ORDER BY 5 ASC, p.display_name ASC
+				GROUP BY p.id, p.display_name, p.handle, p.email, p.avatar_url, p.metadata->>'avatar_seed'
+				ORDER BY 7 ASC, p.display_name ASC
 				LIMIT 50
 			`, wsID); qerr == nil {
 				defer rows.Close()
 				members := make([]map[string]any, 0)
 				for rows.Next() {
 					var id uuid.UUID
-					var name, handle, email, role, prRoom, prStatus string
+					var name, handle, email, avatarURL, avatarSeed, role, prRoom, prStatus string
 					var rank int
 					var seen *time.Time
-					if rows.Scan(&id, &name, &handle, &email, &rank, &prRoom, &prStatus, &seen) == nil {
+					if rows.Scan(&id, &name, &handle, &email, &avatarURL, &avatarSeed, &rank, &prRoom, &prStatus, &seen) == nil {
 						switch rank {
 						case 0:
 							role = "owner"
@@ -234,6 +234,12 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 						item := map[string]any{
 							"id": id, "display_name": name, "handle": handle, "email": email,
 							"role": role, "online": online,
+						}
+						if avatarURL != "" {
+							item["avatar_url"] = avatarURL
+						}
+						if avatarSeed != "" {
+							item["avatar_seed"] = avatarSeed
 						}
 						if prRoom != "" {
 							item["room"] = prRoom
@@ -252,7 +258,7 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 			}
 		}
 		if rows, qerr := tx.Query(ctx, `
-			SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), pr.room, pr.status, pr.last_seen_at
+			SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), COALESCE(p.avatar_url, ''), COALESCE(p.metadata->>'avatar_seed', ''), pr.room, pr.status, pr.last_seen_at
 			FROM agent_room_presence pr
 			JOIN principals p ON p.id = pr.principal_id
 			WHERE pr.last_seen_at > NOW() - INTERVAL '45 seconds' AND p.status = 'active'
@@ -264,14 +270,21 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 			humans := make([]map[string]any, 0)
 			for rows.Next() {
 				var id uuid.UUID
-				var name, handle, email, prRoom, prStatus string
+				var name, handle, email, avatarURL, avatarSeed, prRoom, prStatus string
 				var seen time.Time
-				if rows.Scan(&id, &name, &handle, &email, &prRoom, &prStatus, &seen) == nil {
-					humans = append(humans, map[string]any{
+				if rows.Scan(&id, &name, &handle, &email, &avatarURL, &avatarSeed, &prRoom, &prStatus, &seen) == nil {
+					item := map[string]any{
 						"id": id, "display_name": name, "handle": handle, "email": email,
 						"room": prRoom, "status": prStatus, "online": true,
 						"last_seen_at": seen.UTC().Format(time.RFC3339),
-					})
+					}
+					if avatarURL != "" {
+						item["avatar_url"] = avatarURL
+					}
+					if avatarSeed != "" {
+						item["avatar_seed"] = avatarSeed
+					}
+					humans = append(humans, item)
 				}
 			}
 			rows.Close()

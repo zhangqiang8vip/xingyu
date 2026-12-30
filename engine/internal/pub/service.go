@@ -32,10 +32,28 @@ type Site struct {
 	CustomDomain     *string     `json:"custom_domain,omitempty"`
 	Title            string      `json:"title"`
 	Subtitle         string      `json:"subtitle"`
+	AvatarURL        string      `json:"avatar_url,omitempty"`
+	AvatarSeed       string      `json:"avatar_seed,omitempty"`
+	AvatarSource     string      `json:"avatar_source,omitempty"`
+	OwnAvatarURL     string      `json:"own_avatar_url,omitempty"`
+	OwnAvatarSeed    string      `json:"own_avatar_seed,omitempty"`
+	CoverURL         string      `json:"cover_url,omitempty"`
+	CoverPreset      string      `json:"cover_preset,omitempty"`
 	OwnerPrincipalID uuid.UUID   `json:"owner_principal_id"`
 	BoundSpaceIDs    []uuid.UUID `json:"bound_space_ids"`
 	Status           string      `json:"status"`
 	CreatedAt        time.Time   `json:"created_at"`
+}
+
+func applySiteVisuals(site *Site, themeConfig []byte, ownerAvatarURL, ownerAvatarSeed string) {
+	v := domain.ResolveSiteVisuals(themeConfig, ownerAvatarURL, ownerAvatarSeed)
+	site.AvatarURL = v.AvatarURL
+	site.AvatarSeed = v.AvatarSeed
+	site.AvatarSource = v.AvatarSource
+	site.OwnAvatarURL = v.OwnAvatarURL
+	site.OwnAvatarSeed = v.OwnAvatarSeed
+	site.CoverURL = v.CoverURL
+	site.CoverPreset = v.CoverPreset
 }
 
 type AuthorCredit struct {
@@ -307,6 +325,8 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 		in.Slug = "post-" + domain.RandomHex(4)
 	}
 	snapHash := security.SHA256Hex(md)
+	coverImage := ExtractCoverImage(md)
+	readingMinutes := EstimateReadingMinutes(md)
 	authorsJSON, _ := json.Marshal(in.Authors)
 	pubID := domain.NewID()
 	var logicalID uuid.UUID
@@ -364,17 +384,17 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 			INSERT INTO publications (
 				id, tenant_id, site_id, logical_publication_id, revision, is_current, slug,
 				source_document_id, document_version_id, canonical_url, visibility,
-				snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
+				snapshot_title, snapshot_summary, cover_image, reading_minutes, snapshot_markdown, snapshot_hash,
 				authors_snapshot, tags_snapshot, published_by
 			) VALUES (
 				$1, $2, $3, $4, $5, TRUE, $6,
 				$7, $8, $9, $10,
-				$11, $12, $13, $14,
-				$15, $16, $17
+				$11, $12, $13, $14, $15, $16,
+				$17, $18, $19
 			) RETURNING published_at
 		`, pubID, pc.TenantID, in.SiteID, logicalID, rev, in.Slug,
 			in.DocumentID, in.DocumentVersionID, canon, in.Visibility,
-			title, summary, md, snapHash,
+			title, summary, coverImage, readingMinutes, md, snapHash,
 			authorsJSON, tags, pc.ActorID).Scan(&publishedAt); err != nil {
 			// A slug already used by another current, non-withdrawn publication on the same site
 			// (uq_pub_site_slug_current) or a concurrent publish racing MAX(revision)+1
@@ -420,6 +440,8 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 		Visibility:           in.Visibility,
 		Title:                title,
 		Summary:              summary,
+		CoverImage:           coverImage,
+		ReadingMinutes:       readingMinutes,
 		SnapshotMarkdown:     md,
 		FallbackMarkdown:     s.catalog.RenderFallbackMarkdown(md),
 		SnapshotHash:         snapHash,
@@ -472,8 +494,11 @@ func (s *Service) RetractVersion(ctx context.Context, pc *domain.PrincipalContex
 // ListPublicPosts reads ONLY published public snapshots via WithPublicReadTx (never touches private documents!).
 // Reload on every request: a different node may withdraw or trash a source.
 func (s *Service) ListPublicPosts(ctx context.Context, handleOrHost string, limit int) (*Site, []Publication, error) {
-	if limit <= 0 || limit > 50 {
-		limit = 20
+	if limit <= 0 {
+		limit = PublicPostListDefaultLimit
+	}
+	if limit > PublicPostMaxTotalLimit {
+		limit = PublicPostMaxTotalLimit
 	}
 	var site Site
 	var posts []Publication
@@ -493,14 +518,23 @@ func (s *Service) PublicEvidence(ctx context.Context, handle, question, focus st
 
 func (s *Service) readPublicSnapshots(ctx context.Context, handleOrHost string, limit int, question, focus string, site *Site, posts *[]Publication) error {
 	return s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+		var themeRaw []byte
+		var ownerAvatarURL, ownerAvatarSeed string
 		err := tx.QueryRow(ctx, `
-			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
-			FROM publication_sites
-			WHERE (handle = $1 OR custom_domain = $1) AND status = 'active'
-		`, strings.ToLower(strings.TrimSpace(handleOrHost))).Scan(&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle, &site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt)
+			SELECT s.id, s.tenant_id, s.handle, s.custom_domain, s.title, s.subtitle, s.owner_principal_id, s.bound_space_ids, s.status, s.created_at,
+			       COALESCE(s.theme_config, '{}'::jsonb), COALESCE(op.avatar_url, ''), COALESCE(op.metadata->>'avatar_seed', '')
+			FROM publication_sites s
+			LEFT JOIN principals op ON op.id = s.owner_principal_id
+			WHERE (s.handle = $1 OR s.custom_domain = $1) AND s.status = 'active'
+		`, strings.ToLower(strings.TrimSpace(handleOrHost))).Scan(
+			&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle,
+			&site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt,
+			&themeRaw, &ownerAvatarURL, &ownerAvatarSeed,
+		)
 		if err != nil {
 			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "public site not found", err)
 		}
+		applySiteVisuals(site, themeRaw, ownerAvatarURL, ownerAvatarSeed)
 		rows, err := tx.Query(ctx, `
 			SELECT id, site_id, logical_publication_id, revision, slug, source_document_id, document_version_id,
 			       canonical_url, visibility, snapshot_title, snapshot_summary, snapshot_markdown, snapshot_hash,
@@ -548,19 +582,10 @@ func StripMarkdownForList(posts []Publication) []Publication {
 			body = p.FallbackMarkdown
 		}
 		if p.CoverImage == "" && body != "" {
-			if m := reMDImage.FindStringSubmatch(body); len(m) > 1 {
-				p.CoverImage = m[1]
-			} else if m := reHTMLImage.FindStringSubmatch(body); len(m) > 1 {
-				p.CoverImage = m[1]
-			}
+			p.CoverImage = ExtractCoverImage(body)
 		}
 		if p.ReadingMinutes <= 0 {
-			n := utf8.RuneCountInString(strings.TrimSpace(body))
-			mins := (n + 449) / 450
-			if mins < 1 {
-				mins = 1
-			}
-			p.ReadingMinutes = mins
+			p.ReadingMinutes = EstimateReadingMinutes(body)
 		}
 		p.SnapshotMarkdown = ""
 		p.FallbackMarkdown = ""
@@ -570,16 +595,31 @@ func StripMarkdownForList(posts []Publication) []Publication {
 }
 
 // ResolvePublicBlobTenant checks whether blobID is explicitly referenced as a /blobs/<uuid> asset URL
-// inside at least one active, non-withdrawn public or unlisted publication snapshot.
-// Private workspace blobs not embedded in an active published snapshot return (uuid.Nil, false).
+// inside at least one active, non-withdrawn public or unlisted publication snapshot, or as the
+// avatar/cover of an active public site (or owner avatar of an active public site).
+// Private workspace blobs not referenced publicly return (uuid.Nil, false).
 func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID) (uuid.UUID, bool) {
-	if blobID == uuid.Nil {
+	tenants, _, ok := s.ResolvePublicBlobAccess(ctx, blobID)
+	if !ok || len(tenants) == 0 {
 		return uuid.Nil, false
+	}
+	return tenants[0], true
+}
+
+// ResolvePublicBlobAccess resolves candidate tenant IDs allowed to serve blobID publicly.
+// When avatarOnly is true, callers must enforce raster-only MIME checks before serving.
+func (s *Service) ResolvePublicBlobAccess(ctx context.Context, blobID uuid.UUID) ([]uuid.UUID, bool, bool) {
+	if blobID == uuid.Nil {
+		return nil, false, false
 	}
 
 	// Do not reuse an authorization decision across requests. A URL in a
 	// code example or pasted text is not a grant of public access.
-	var tenant uuid.UUID
+	var mdTenant uuid.UUID
+	var mediaTenants []uuid.UUID
+	pubPath := domain.PublicBlobPathPrefix + blobID.String()
+	rawPubPath := "/public/v1/blobs/" + blobID.String()
+
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT p.tenant_id,p.snapshot_markdown FROM publications p
  JOIN publication_sites s ON s.id=p.site_id WHERE s.status='active' AND p.is_current AND p.withdrawn_at IS NULL
@@ -587,11 +627,11 @@ func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			var t uuid.UUID
 			var md string
 			if err := rows.Scan(&t, &md); err != nil {
+				rows.Close()
 				return err
 			}
 			ids, err := doc.MarkdownBlobIDs(md)
@@ -600,14 +640,60 @@ func (s *Service) ResolvePublicBlobTenant(ctx context.Context, blobID uuid.UUID)
 			}
 			for _, id := range ids {
 				if id == blobID {
-					tenant = t
+					mdTenant = t
+					rows.Close()
 					return nil
 				}
 			}
 		}
-		return rows.Err()
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		seen := map[uuid.UUID]bool{}
+		mrows, err := tx.Query(ctx, `
+			SELECT DISTINCT s.tenant_id
+			FROM publication_sites s
+			LEFT JOIN principals op ON op.id = s.owner_principal_id
+			WHERE s.status = 'active'
+			  AND (
+			    COALESCE(s.theme_config->>'avatar_url', '') IN ($1, $2)
+			    OR COALESCE(s.theme_config->>'cover_url', '') IN ($1, $2)
+			    OR (
+			      COALESCE(s.theme_config->>'avatar_url', '') = ''
+			      AND COALESCE(s.theme_config->>'avatar_seed', '') = ''
+			      AND COALESCE(op.avatar_url, '') IN ($1, $2)
+			    )
+			  )
+			LIMIT 10
+		`, pubPath, rawPubPath)
+		if err != nil {
+			return err
+		}
+		defer mrows.Close()
+		for mrows.Next() {
+			var t uuid.UUID
+			if err := mrows.Scan(&t); err != nil {
+				return err
+			}
+			if t != uuid.Nil && !seen[t] {
+				seen[t] = true
+				mediaTenants = append(mediaTenants, t)
+			}
+		}
+		return mrows.Err()
 	})
-	return tenant, err == nil && tenant != uuid.Nil
+	if err != nil {
+		return nil, false, false
+	}
+	if mdTenant != uuid.Nil {
+		return []uuid.UUID{mdTenant}, false, true
+	}
+	if len(mediaTenants) > 0 {
+		return mediaTenants, true, true
+	}
+	return nil, false, false
 }
 
 func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) (*Site, *Publication, error) {
@@ -615,13 +701,22 @@ func (s *Service) GetPublicPost(ctx context.Context, handleOrHost, slug string) 
 	var site Site
 	var p Publication
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
+		var themeRaw []byte
+		var ownerAvatarURL, ownerAvatarSeed string
 		if err := tx.QueryRow(ctx, `
-			SELECT id, tenant_id, handle, custom_domain, title, subtitle, owner_principal_id, bound_space_ids, status, created_at
-			FROM publication_sites
-			WHERE (handle = $1 OR custom_domain = $1) AND status = 'active'
-		`, normHandle).Scan(&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle, &site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt); err != nil {
+			SELECT s.id, s.tenant_id, s.handle, s.custom_domain, s.title, s.subtitle, s.owner_principal_id, s.bound_space_ids, s.status, s.created_at,
+			       COALESCE(s.theme_config, '{}'::jsonb), COALESCE(op.avatar_url, ''), COALESCE(op.metadata->>'avatar_seed', '')
+			FROM publication_sites s
+			LEFT JOIN principals op ON op.id = s.owner_principal_id
+			WHERE (s.handle = $1 OR s.custom_domain = $1) AND s.status = 'active'
+		`, normHandle).Scan(
+			&site.ID, &site.TenantID, &site.Handle, &site.CustomDomain, &site.Title, &site.Subtitle,
+			&site.OwnerPrincipalID, &site.BoundSpaceIDs, &site.Status, &site.CreatedAt,
+			&themeRaw, &ownerAvatarURL, &ownerAvatarSeed,
+		); err != nil {
 			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "public site not found", err)
 		}
+		applySiteVisuals(&site, themeRaw, ownerAvatarURL, ownerAvatarSeed)
 		var authorsRaw []byte
 		if err := tx.QueryRow(ctx, `
 			SELECT id, site_id, logical_publication_id, revision, slug, source_document_id, document_version_id,

@@ -2242,7 +2242,7 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			rows.Close()
 		}
 		if rows, qerr := tx.Query(ctx, `
-			SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), pr.room, pr.status, pr.last_seen_at
+			SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), COALESCE(p.avatar_url, ''), COALESCE(p.metadata->>'avatar_seed', ''), pr.room, pr.status, pr.last_seen_at
 			FROM agent_room_presence pr
 			JOIN principals p ON p.id = pr.principal_id
 			WHERE pr.last_seen_at > NOW() - INTERVAL '45 seconds' AND p.status = 'active'
@@ -2253,14 +2253,21 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			defer rows.Close()
 			for rows.Next() {
 				var id uuid.UUID
-				var name, handle, email, prRoom, prStatus string
+				var name, handle, email, avatarURL, avatarSeed, prRoom, prStatus string
 				var seen time.Time
-				if rows.Scan(&id, &name, &handle, &email, &prRoom, &prStatus, &seen) == nil {
-					onlineHumans = append(onlineHumans, map[string]any{
+				if rows.Scan(&id, &name, &handle, &email, &avatarURL, &avatarSeed, &prRoom, &prStatus, &seen) == nil {
+					item := map[string]any{
 						"id": id, "display_name": name, "handle": handle, "email": email,
 						"room": prRoom, "status": prStatus, "online": true,
 						"last_seen_at": seen.UTC().Format(time.RFC3339),
-					})
+					}
+					if avatarURL != "" {
+						item["avatar_url"] = avatarURL
+					}
+					if avatarSeed != "" {
+						item["avatar_seed"] = avatarSeed
+					}
+					onlineHumans = append(onlineHumans, item)
 				}
 			}
 			rows.Close()

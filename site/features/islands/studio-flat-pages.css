@@ -1,0 +1,209 @@
+/* Cohesive flat desktop styling across remaining Studio pages (Xingyu palette). */
+
+/* Library: full-bleed flat 2-pane space rail + document canvas */
+.st-page[data-view="library"] {
+  padding: 0;
+  max-width: none;
+  margin: 0;
+}
+.st-page[data-view="library"] .wr-lib-layout {
+  gap: 0;
+  min-height: calc(100vh - var(--st-top-h));
+}
+.st-page[data-view="library"] .wr-space-rail {
+  border: 0;
+  border-right: 1px solid color-mix(in srgb, var(--rule) 58%, transparent);
+  border-radius: 0;
+  box-shadow: none;
+  background: color-mix(in srgb, var(--wash) 76%, var(--paper));
+}
+html[data-theme="dark"] .st-page[data-view="library"] .wr-space-rail {
+  background: color-mix(in srgb, var(--wash) 86%, var(--paper));
+}
+.st-page[data-view="library"] .wr-lib-main {
+  gap: 0;
+  background: var(--paper);
+  padding: 20px 28px 48px;
+}
+.st-page[data-view="library"] .wr-space-hero,
+.st-page[data-view="library"] .wr-doc-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-inline: 0;
+}
+.st-page[data-view="library"] .wr-space-hero {
+  padding-top: 4px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rule) 56%, transparent);
+}
+.st-page[data-view="library"] .wr-doc-panel {
+  padding-top: 16px;
+}
+
+/* Home, Publish, Templates, Health, Assets, Ask, Connections, Team, Inbox, Search */
+.st-page:is(
+  [data-view="home"],
+  [data-view="publish"],
+  [data-view="templates"],
+  [data-view="health"],
+  [data-view="assets"],
+  [data-view="ask"],
+  [data-view="connections"],
+  [data-view="team"],
+  [data-view="notifications"],
+  [data-view="search"]
+) .st-panel {
+  border: 1px solid color-mix(in srgb, var(--rule) 58%, transparent);
+  border-radius: 14px;
+  box-shadow: none;
+  background: var(--paper);
+}
+
+.st-page:is(
+  [data-view="publish"],
+  [data-view="templates"],
+  [data-view="health"],
+  [data-view="assets"],
+  [data-view="connections"],
+  [data-view="team"],
+  [data-view="notifications"],
+  [data-view="search"]
+) {
+  background: var(--paper);
+}
+
+.st-page[data-view="home"] .st-banner {
+  box-shadow: none;
+  border: 1px solid color-mix(in srgb, var(--rule) 52%, transparent);
+}
+
+.st-page[data-view="templates"] .st-template-grid > button.st-panel {
+  transition: border-color .14s ease, background-color .14s ease;
+}
+.st-page[data-view="templates"] .st-template-grid > button.st-panel:hover {
+  border-color: color-mix(in srgb, var(--sea) 42%, var(--rule));
+  background: color-mix(in srgb, var(--wash) 55%, var(--paper));
+}
+
+.st-page[data-view="publish"] .wr-pub-card {
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--rule) 52%, transparent);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-inline: 2px;
+}
+.st-page[data-view="publish"] .wr-pub-card:last-child {
+  border-bottom: 0;
+}
+
+.st-page[data-view="notifications"] .cm-shell > .st-panel {
+  border: 0;
+  border-radius: 0;
+  padding-inline: 0;
+  background: transparent;
+}
+.st-page[data-view="team"] .cm-shell > .st-panel {
+  border-radius: 14px;
+}
+
+
+/* ---------- Side-by-Side First; Hidden Overlay Left Drawer on Narrow Viewports ---------- */
+.xy-drawer-fab,
+.xy-drawer-inline-btn,
+.xy-drawer-scrim {
+  display: none;
+}
+
+.st-page[data-view="library"] .wr-lib-layout {
+  position: relative;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+}
+
+@media (max-width: 1024px) {
+  .st-page[data-view="library"] .wr-lib-layout {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+  .st-page[data-view="library"] .wr-lib-main {
+    padding: 16px 18px 40px;
+  }
+}
+
+@media (min-width: 721px) and (max-width: 920px) {
+  .st-page[data-view="library"] .wr-space-rail {
+    position: sticky;
+    top: var(--st-top-h);
+    max-height: calc(100vh - var(--st-top-h));
+  }
+  .st-page[data-view="library"] .wr-space-list {
+    max-height: none;
+  }
+  .st-page[data-view="library"] .wr-rail-foot {
+    display: flex;
+  }
+}
+
+@media (max-width: 720px) {
+  .st-page[data-view="library"] .wr-lib-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .st-page[data-view="library"] .wr-space-rail {
+    display: none;
+  }
+  .st-page[data-view="library"] .wr-lib-layout.is-rail-open .wr-space-rail {
+    display: flex;
+    position: fixed;
+    top: var(--st-top-h);
+    left: 0;
+    bottom: 0;
+    width: min(272px, 82vw);
+    z-index: 60;
+    box-shadow: 12px 0 36px rgba(15, 23, 42, .18);
+  }
+  .st-page[data-view="library"] .wr-lib-layout.is-rail-open .xy-drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: var(--st-top-h) 0 0 0;
+    z-index: 55;
+    border: 0;
+    background: rgba(15, 23, 42, .32);
+    cursor: pointer;
+  }
+  .xy-drawer-fab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    position: fixed;
+    left: 12px;
+    bottom: 18px;
+    z-index: 45;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid color-mix(in srgb, var(--rule) 75%, transparent);
+    border-radius: 999px;
+    background: var(--paper);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .14);
+    cursor: pointer;
+  }
+  .xy-drawer-inline-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, var(--rule) 70%, transparent);
+    border-radius: 7px;
+    background: var(--paper);
+    color: var(--ink);
+    flex: none;
+    cursor: pointer;
+  }
+}

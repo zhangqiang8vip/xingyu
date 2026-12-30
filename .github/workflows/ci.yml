@@ -1,6 +1,6 @@
 name: CI
 
-# Backend-only CI: verify Go v2 Engine & Python CLI on every PR and main push.
+# Verify Go v2 Engine, Python CLI, and restored site/ web frontend on every PR and main push.
 on:
   push:
     branches: [main]
@@ -26,14 +26,14 @@ jobs:
       - name: Check backend language and packaging
         shell: bash
         run: |
-          if git grep -IlP '(*UTF)[\x{3400}-\x{4dbf}\x{4e00}-\x{9fff}\x{f900}-\x{faff}\x{20000}-\x{2fa1f}\x{30000}-\x{323af}]' -- ':!*.md' ':!*.markdown'; then
-            echo "::error::Use English in source and configuration. Localized prose belongs in Markdown."
+          if git grep -IlP '(*UTF)[\x{3400}-\x{4dbf}\x{4e00}-\x{9fff}\x{f900}-\x{faff}\x{20000}-\x{2fa1f}\x{30000}-\x{323af}]' -- engine/ deploy/ integrations/ ':!*.md' ':!*.markdown'; then
+            echo "::error::Use English in source and configuration under engine/, deploy/, and integrations/. Localized prose belongs in Markdown."
             exit 1
           else
             status=$?
             if [ "$status" -ne 1 ]; then exit "$status"; fi
           fi
-          test -z "$(git ls-files 'site/*' 'desktop/*' '*.html' '*.tsx' '*.jsx' '*.vue' '*.svelte')"
+          test -z "$(git ls-files 'desktop/*' '*.html' '*.tsx' '*.jsx' '*.vue' '*.svelte' ':!site/*')"
           cmp integrations/plugins/xingyu-knowledge/skills/xingyu-knowledge/SKILL.md engine/internal/mcp/knowledge-skill.md
       - uses: actions/setup-go@v5
         with:
@@ -50,10 +50,55 @@ jobs:
           python -m py_compile engine/scripts/*.py
           python -m unittest discover -s engine/scripts -p "test_*.py" -v
 
+  site:
+    name: Site Web Frontend Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+      - name: Install site dependencies
+        run: npm ci
+      - name: Lint and typecheck site
+        run: |
+          npm run lint
+          npm run typecheck
+      - name: Run site provisioning and unit tests
+        # Note: No Cloudflare secrets are required for these checks.
+        # Full `npm run ci` is deferred until pre-existing site/ drift is resolved:
+        # - `types:worker:check`: site/cloudflare-env.d.ts is out of date.
+        # - `test:source`: collaboration-production-release.test.mjs and
+        #   encrypted-d1-backup.test.mjs reference archived workflows removed from .github/workflows/.
+        # - `test:components`: packages/xingyu-components has no committed lockfile/node_modules.
+        # - `npm run build`: excluded until verified in CI without local bindings.
+        run: |
+          npm run test:provisioning
+          node --test \
+            tests/prune-reviewed-branches.test.mjs \
+            tests/three-way-merge.test.mjs \
+            tests/instance-identity.test.mjs \
+            tests/admin-reader-context.test.mjs \
+            tests/public-document-cache.test.mjs \
+            tests/public-blog.test.mjs \
+            tests/media-response.test.mjs \
+            tests/axis-schema-27-release.test.mjs \
+            tests/revision-delta.test.mjs \
+            tests/production-deploy.test.mjs \
+            tests/e2ee-guomi.test.mjs
+
   # Preserve original required "CI / verify" check.
   verify:
     name: verify
-    needs: [engine]
+    needs: [engine, site]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -62,9 +107,11 @@ jobs:
         shell: bash
         env:
           ENGINE_RESULT: ${{ needs.engine.result }}
+          SITE_RESULT: ${{ needs.site.result }}
         run: |
           echo "Go v2 Engine and Python CLI: $ENGINE_RESULT"
-          if [[ "$ENGINE_RESULT" != "success" ]]; then
+          echo "Site Web Frontend: $SITE_RESULT"
+          if [[ "$ENGINE_RESULT" != "success" || "$SITE_RESULT" != "success" ]]; then
             echo "::error::Required CI coverage failed, skipped or was cancelled."
             exit 1
           fi

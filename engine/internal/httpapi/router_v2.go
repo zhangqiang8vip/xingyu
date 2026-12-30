@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/artifacts"
 	"github.com/xingyu/engine/internal/collab"
 	"github.com/xingyu/engine/internal/doc"
@@ -325,6 +326,48 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusCreated, map[string]any{"grant_id": gid, "authorization_epoch": epoch})
 	}))
+	r.mux.HandleFunc("DELETE /api/v1/spaces/{id}/acl/{grantId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		spaceID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space id", nil))
+			return
+		}
+		grantID, err := uuid.Parse(req.PathValue("grantId"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid grant id", nil))
+			return
+		}
+		if _, err := r.svc.Auth.AuthorizeSpace(req.Context(), pc, spaceID, "admin"); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		var revoked bool
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			tag, uerr := tx.Exec(req.Context(), `
+				UPDATE acl_grants
+				SET grant_status = 'revoked', revoked_at = NOW(), updated_at = NOW()
+				WHERE tenant_id = $1 AND resource_type = 'space' AND resource_id = $2
+				  AND id = $3 AND grant_status = 'active' AND revoked_at IS NULL
+			`, pc.TenantID, spaceID, grantID)
+			if uerr != nil {
+				return uerr
+			}
+			if tag.RowsAffected() == 0 {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "acl grant not found", nil)
+			}
+			revoked = true
+			_, uerr = tx.Exec(req.Context(), `
+				UPDATE spaces SET authorization_epoch = authorization_epoch + 1, updated_at = NOW()
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, spaceID)
+			return uerr
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": revoked, "revoked": grantID.String()})
+	}))
 	r.mux.HandleFunc("DELETE /api/v1/documents/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
@@ -507,6 +550,7 @@ func (r *Router) registerExtendedRoutes() {
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "confirmed"})
 	}))
 	r.mux.HandleFunc("GET /api/v1/sites", r.withAuth(r.listSites))
+	r.mux.HandleFunc("PATCH /api/v1/sites/{id}", r.withAuth(r.patchSiteByID))
 	r.mux.HandleFunc("POST /api/v1/publications/{logical_id}/retract", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("logical_id"))
 		if err != nil {

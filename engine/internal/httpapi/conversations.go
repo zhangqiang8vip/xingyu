@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -269,13 +268,23 @@ func (r *Router) createAgentProfile(w http.ResponseWriter, req *http.Request, pc
 			return
 		}
 	}
+	avatarURL, avatarBlobID, err := domain.ValidateMediaURL(in.AvatarURL, false)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	me := pc.EffectiveUserID()
 	row := &agentProfileRow{
-		Handle: handle, DisplayName: displayName, AvatarURL: strings.TrimSpace(in.AvatarURL),
+		Handle: handle, DisplayName: displayName, AvatarURL: avatarURL,
 		RuntimeKind: runtimeKind, Capabilities: in.Capabilities, Visibility: visibility,
 		Status: "active", Source: "profile", Scope: "mine",
 	}
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		if avatarBlobID != uuid.Nil {
+			if err := r.verifyAvatarBlobTx(req.Context(), tx, pc.TenantID, avatarBlobID); err != nil {
+				return err
+			}
+		}
 		err := tx.QueryRow(req.Context(), `
 			INSERT INTO agent_profiles (tenant_id, handle, display_name, avatar_url, runtime_kind, capabilities, owner_principal_id, visibility)
 			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
@@ -348,7 +357,16 @@ func (r *Router) updateAgentProfile(w http.ResponseWriter, req *http.Request, pc
 			row.DisplayName = dn
 		}
 		if in.AvatarURL != nil {
-			row.AvatarURL = strings.TrimSpace(*in.AvatarURL)
+			cleanAvatar, avatarBlobID, err := domain.ValidateMediaURL(*in.AvatarURL, false)
+			if err != nil {
+				return err
+			}
+			if avatarBlobID != uuid.Nil {
+				if err := r.verifyAvatarBlobTx(req.Context(), tx, pc.TenantID, avatarBlobID); err != nil {
+					return err
+				}
+			}
+			row.AvatarURL = cleanAvatar
 		}
 		if in.RuntimeKind != nil {
 			rk, ok := normalizeRuntimeKind(*in.RuntimeKind)
@@ -472,6 +490,8 @@ type conversationMemberRow struct {
 	Role        string     `json:"role"`
 	DisplayName string     `json:"display_name,omitempty"`
 	Handle      string     `json:"handle,omitempty"`
+	AvatarURL   string     `json:"avatar_url,omitempty"`
+	AvatarSeed  string     `json:"avatar_seed,omitempty"`
 	Muted       bool       `json:"muted,omitempty"`
 	MutedUntil  *time.Time `json:"muted_until,omitempty"`
 }
@@ -481,6 +501,7 @@ type conversationRow struct {
 	Kind           string    `json:"kind"`
 	Room           string    `json:"room"`
 	ProjectID      string    `json:"project_id,omitempty"`
+	ProjectName    string    `json:"project_name,omitempty"`
 	OrganizationID string    `json:"organization_id,omitempty"`
 	Title          string    `json:"title"`
 	CreatedAt      string    `json:"created_at"`
@@ -511,9 +532,114 @@ type conversationRow struct {
 	// Pinned / ConversationPinnedAt / NotifyMuted are per-member preferences of the calling user.
 	// The timestamp is named conversation_pinned_at so it never collides with the group's
 	// pinned-message fields (pinned_message_id / pinned_by / pinned_at / pinned_body).
-	Pinned               bool   `json:"pinned"`
-	ConversationPinnedAt string `json:"conversation_pinned_at,omitempty"`
-	NotifyMuted          bool   `json:"notify_muted"`
+	Pinned               bool     `json:"pinned"`
+	ConversationPinnedAt string   `json:"conversation_pinned_at,omitempty"`
+	NotifyMuted          bool     `json:"notify_muted"`
+	WorkingAgents        []string `json:"working_agents,omitempty"`
+	QueuedAgents         []string `json:"queued_agents,omitempty"`
+	WaitingAgents        []string `json:"waiting_agents,omitempty"`
+	ForkedFromConvID     string   `json:"forked_from_conversation_id,omitempty"`
+	ForkedFromMessageID  string   `json:"forked_from_message_id,omitempty"`
+}
+
+type conversationActivityRow struct {
+	ConversationID uuid.UUID
+	Kind           string
+	Status         string
+	FromAgent      string
+	ToAgent        string
+	ToAgents       []string
+}
+
+func extractActivityRecipients(toAgents []string, toAgent string) []string {
+	out := make([]string, 0, len(toAgents))
+	if len(toAgents) > 0 {
+		for _, raw := range toAgents {
+			if h := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@")); h != "" {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+	for _, raw := range strings.Split(toAgent, ",") {
+		if h := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@")); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func sortedUniqueKeys(m map[string]struct{}) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func applyConversationActivity(list []conversationRow, index map[uuid.UUID]int, rows []conversationActivityRow) {
+	if len(rows) == 0 {
+		return
+	}
+	working := make(map[uuid.UUID]map[string]struct{})
+	queued := make(map[uuid.UUID]map[string]struct{})
+	waiting := make(map[uuid.UUID]map[string]struct{})
+	add := func(dst map[uuid.UUID]map[string]struct{}, cid uuid.UUID, h string) {
+		if h == "" {
+			return
+		}
+		set := dst[cid]
+		if set == nil {
+			set = make(map[string]struct{})
+			dst[cid] = set
+		}
+		set[h] = struct{}{}
+	}
+	for _, row := range rows {
+		if _, ok := index[row.ConversationID]; !ok {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(row.Kind))
+		status := strings.ToLower(strings.TrimSpace(row.Status))
+		switch kind {
+		case "dispatch", "handoff":
+			recips := extractActivityRecipients(row.ToAgents, row.ToAgent)
+			if status == "claimed" {
+				for _, h := range recips {
+					add(working, row.ConversationID, h)
+				}
+			} else if status == "open" {
+				for _, h := range recips {
+					add(queued, row.ConversationID, h)
+				}
+			}
+		case "question":
+			if status == "open" {
+				from := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(row.FromAgent), "@"))
+				if from != "" && from != "human" {
+					add(waiting, row.ConversationID, from)
+				}
+			}
+		}
+	}
+	for cid, i := range index {
+		if w := working[cid]; len(w) > 0 {
+			list[i].WorkingAgents = sortedUniqueKeys(w)
+			for h := range w {
+				delete(queued[cid], h)
+			}
+		}
+		if q := queued[cid]; len(q) > 0 {
+			list[i].QueuedAgents = sortedUniqueKeys(q)
+		}
+		if wt := waiting[cid]; len(wt) > 0 {
+			list[i].WaitingAgents = sortedUniqueKeys(wt)
+		}
+	}
 }
 
 type conversationMessage struct {
@@ -695,7 +821,20 @@ func conversationRoom(room string, id uuid.UUID) string {
 }
 
 const conversationSelectCols = `
-	c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), COALESCE(c.project_id::text, ''), c.title,
+	c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text),
+	COALESCE(c.project_id::text, rp.workspace_id::text, ''),
+	CASE WHEN wp.id IS NOT NULL AND (
+		wp.owner_principal_id::text = $2 OR EXISTS (
+			SELECT 1 FROM acl_grants g
+			WHERE g.resource_type = 'workspace' AND g.resource_id = wp.id
+			  AND g.subject_type = 'user' AND g.subject_id::text = $2
+			  AND g.effect = 'allow' AND g.grant_status = 'active' AND g.revoked_at IS NULL
+			  AND (g.expires_at IS NULL OR g.expires_at > NOW())
+		)
+	) THEN COALESCE(wp.name, '') ELSE '' END,
+	c.title,
+	COALESCE(c.metadata->>'forked_from_conversation_id', ''),
+	COALESCE(c.metadata->>'forked_from_message_id', ''),
 	c.created_at, c.updated_at,
 	COALESCE(lm.body, ''), COALESCE(lm.from_agent, ''), COALESCE(lm.created_at::text, ''),
 	COALESCE((
@@ -738,12 +877,20 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $2 AND m.left_at IS NULL
+		LEFT JOIN agent_room_projects rp
+		  ON rp.tenant_id = c.tenant_id AND rp.room = COALESCE(NULLIF(c.room, ''), c.id::text)
+		LEFT JOIN workspaces wp
+		  ON wp.tenant_id = c.tenant_id AND wp.id = COALESCE(c.project_id, rp.workspace_id)
 		LEFT JOIN LATERAL (
 			SELECT body, from_agent, created_at FROM agent_room_messages
 			WHERE tenant_id = c.tenant_id AND conversation_id = c.id
 			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			ORDER BY created_at DESC, id DESC LIMIT 1
 		) lm ON TRUE
+		LEFT JOIN agent_room_projects rp
+		  ON rp.tenant_id = c.tenant_id AND rp.room = COALESCE(NULLIF(c.room, ''), c.id::text)
+		LEFT JOIN workspaces wp
+		  ON wp.tenant_id = c.tenant_id AND wp.id = COALESCE(c.project_id, rp.workspace_id)
 		LEFT JOIN LATERAL (
 			SELECT body, from_agent FROM agent_room_messages
 			WHERE tenant_id = c.tenant_id AND conversation_id = c.id
@@ -763,7 +910,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		var pinnedAt *time.Time
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.ProjectName, &c.Title, &c.ForkedFromConvID, &c.ForkedFromMessageID, &createdAt, &updatedAt,
 			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.Description, &c.AvatarURL, &c.Model, &c.OrganizationID, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
 			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.Archived, &c.MyRole, &c.MyMemberID,
 			&c.Pinned, &pinnedAt, &c.NotifyMuted); err != nil {
@@ -791,7 +938,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	}
 	mq, err := tx.Query(req.Context(), `
 		SELECT m.conversation_id, m.member_type, m.member_id, m.role,
-		       COALESCE(p.display_name, ''), COALESCE(p.handle, ''), m.muted, m.muted_until
+		       COALESCE(p.display_name, ''), COALESCE(p.handle, ''), COALESCE(p.avatar_url, ''), COALESCE(p.metadata->>'avatar_seed', ''), m.muted, m.muted_until
 		FROM agent_conversation_members m
 		LEFT JOIN principals p ON m.member_type = 'human' AND p.id::text = m.member_id
 		WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2) AND m.left_at IS NULL
@@ -804,14 +951,42 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	for mq.Next() {
 		var cid uuid.UUID
 		var m conversationMemberRow
-		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName, &m.Handle, &m.Muted, &m.MutedUntil); err != nil {
+		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName, &m.Handle, &m.AvatarURL, &m.AvatarSeed, &m.Muted, &m.MutedUntil); err != nil {
 			return nil, err
 		}
 		if i, ok := index[cid]; ok {
 			list[i].Members = append(list[i].Members, m)
 		}
 	}
-	return list, mq.Err()
+	if err := mq.Err(); err != nil {
+		return nil, err
+	}
+	aq, err := tx.Query(req.Context(), `
+		SELECT conversation_id, kind, status, from_agent, to_agent, to_agents
+		FROM agent_room_messages
+		WHERE tenant_id = $1
+		  AND conversation_id = ANY($2)
+		  AND kind IN ('dispatch', 'handoff', 'question')
+		  AND status IN ('claimed', 'open')
+		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+	`, tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer aq.Close()
+	var activity []conversationActivityRow
+	for aq.Next() {
+		var row conversationActivityRow
+		if err := aq.Scan(&row.ConversationID, &row.Kind, &row.Status, &row.FromAgent, &row.ToAgent, &row.ToAgents); err != nil {
+			return nil, err
+		}
+		activity = append(activity, row)
+	}
+	if err := aq.Err(); err != nil {
+		return nil, err
+	}
+	applyConversationActivity(list, index, activity)
+	return list, nil
 }
 
 func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -4312,18 +4487,13 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		}
 	}
 	var avatarURL string
+	var avatarBlobID uuid.UUID
 	if in.AvatarURL != nil {
-		avatarURL = strings.TrimSpace(*in.AvatarURL)
-		if utf8.RuneCountInString(avatarURL) > 500 {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "avatar_url too long", nil))
+		var err error
+		avatarURL, avatarBlobID, err = domain.ValidateMediaURL(*in.AvatarURL, false)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
-		}
-		if avatarURL != "" {
-			u, perr := url.Parse(avatarURL)
-			if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "avatar_url must be an http(s) URL", nil))
-				return
-			}
 		}
 	}
 	var convModel string
@@ -4351,6 +4521,11 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 	}
 	var convID uuid.UUID
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		if avatarBlobID != uuid.Nil {
+			if err := r.verifyAvatarBlobTx(req.Context(), tx, pc.TenantID, avatarBlobID); err != nil {
+				return err
+			}
+		}
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
@@ -4854,6 +5029,228 @@ func (r *Router) deleteConversation(w http.ResponseWriter, req *http.Request, pc
 		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.deleted", map[string]any{"conversation_id": convID.String()})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": convID.String()})
+}
+
+// defaultForkTitle derives a bounded title for a forked conversation.
+func defaultForkTitle(srcTitle, srcKind string) string {
+	base := strings.TrimSpace(srcTitle)
+	if base == "" {
+		if srcKind == "dm" {
+			base = "Direct"
+		} else {
+			base = "Thread"
+		}
+	}
+	suffix := " (fork)"
+	if strings.HasSuffix(strings.ToLower(base), suffix) {
+		return base
+	}
+	runes := []rune(base)
+	if len(runes) > 72 {
+		base = string(runes[:72])
+	}
+	return base + suffix
+}
+
+func (r *Router) forkConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if pc.TenantID == uuid.Nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "tenant required", nil))
+		return
+	}
+	var in struct {
+		MessageID string `json:"message_id"`
+		Title     string `json:"title"`
+	}
+	if err := decodeOptionalJSONBody(req.Body, 16*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+
+	var newID uuid.UUID
+	var out conversationRow
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		src, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		var srcProjectID *uuid.UUID
+		if err := tx.QueryRow(req.Context(), `
+			SELECT project_id FROM agent_conversations WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, src.ID).Scan(&srcProjectID); err != nil {
+			return err
+		}
+		var cutoffAt *time.Time
+		var cutoffID *uuid.UUID
+		forkMsgID := strings.TrimSpace(in.MessageID)
+		if forkMsgID != "" {
+			mid, perr := uuid.Parse(forkMsgID)
+			if perr != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message_id", nil)
+			}
+			var cat time.Time
+			if err := tx.QueryRow(req.Context(), `
+				SELECT created_at, id FROM agent_room_messages
+				WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			`, pc.TenantID, src.ID, mid).Scan(&cat, &mid); err != nil {
+				if err == pgx.ErrNoRows {
+					return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "fork anchor message not found", nil)
+				}
+				return err
+			}
+			cutoffAt = &cat
+			cutoffID = &mid
+		}
+		title := strings.TrimSpace(in.Title)
+		if title == "" {
+			title = defaultForkTitle(src.Title, src.Kind)
+		}
+		if len([]rune(title)) > 80 {
+			title = string([]rune(title)[:80])
+		}
+		meta := map[string]any{
+			"forked_from_conversation_id": src.ID.String(),
+		}
+		if forkMsgID != "" {
+			meta["forked_from_message_id"] = forkMsgID
+		}
+		if src.Model != "" {
+			meta["model"] = src.Model
+		}
+		metaJSON, _ := json.Marshal(meta)
+
+		newID = uuid.Must(uuid.NewV7())
+		uid := pc.EffectiveUserID()
+		if _, err := tx.Exec(req.Context(), `
+			INSERT INTO agent_conversations (id, tenant_id, kind, room, dm_key, project_id, title, created_by, metadata)
+			VALUES ($1, $2, 'group', $3, NULL, $4, $5, $6, $7::jsonb)
+		`, newID, pc.TenantID, newID.String(), srcProjectID, title, uid, string(metaJSON)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(req.Context(), `
+			INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
+			SELECT tenant_id, $3, member_type, member_id,
+			       CASE WHEN member_type = 'human' AND member_id = $4 THEN 'owner' ELSE 'member' END
+			FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND left_at IS NULL
+			ON CONFLICT DO NOTHING
+		`, pc.TenantID, src.ID, newID, uid.String()); err != nil {
+			return err
+		}
+		// Copy up to forkMessageLimit latest non-retracted messages up to the anchor (if provided), preserving order.
+		const forkMessageLimit = 200
+		if cutoffAt != nil && cutoffID != nil {
+			_, err = tx.Exec(req.Context(), `
+				INSERT INTO agent_room_messages
+				  (tenant_id, conversation_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id, created_at)
+				SELECT tenant_id, $3, $4, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body,
+				       COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('forked_from_message_id', id::text),
+				       actor_id, created_at
+				FROM (
+					SELECT * FROM agent_room_messages
+					WHERE tenant_id = $1 AND conversation_id = $2
+					  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+					  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+					  AND (created_at, id) <= ($5, $6)
+					ORDER BY created_at DESC, id DESC
+					LIMIT $7
+				) sub
+				ORDER BY created_at ASC, id ASC
+			`, pc.TenantID, src.ID, newID, newID.String(), *cutoffAt, *cutoffID, forkMessageLimit)
+		} else {
+			_, err = tx.Exec(req.Context(), `
+				INSERT INTO agent_room_messages
+				  (tenant_id, conversation_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id, created_at)
+				SELECT tenant_id, $3, $4, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body,
+				       COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('forked_from_message_id', id::text),
+				       actor_id, created_at
+				FROM (
+					SELECT * FROM agent_room_messages
+					WHERE tenant_id = $1 AND conversation_id = $2
+					  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+					  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+					ORDER BY created_at DESC, id DESC
+					LIMIT $5
+				) sub
+				ORDER BY created_at ASC, id ASC
+			`, pc.TenantID, src.ID, newID, newID.String(), forkMessageLimit)
+		}
+		if err != nil {
+			return err
+		}
+		list, err := r.loadConversations(req, tx, pc.TenantID, uid.String(), "AND c.id = $3", newID)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 {
+			out = list[0]
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, newID, "conversation.created", map[string]any{"conversation_id": newID.String()})
+	}
+	domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": newID.String(), "conversation": out})
+}
+
+func (r *Router) restoreConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if pc.TenantID == uuid.Nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "tenant required", nil))
+		return
+	}
+	convID, err := uuid.Parse(strings.TrimSpace(req.PathValue("id")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid conversation id", nil))
+		return
+	}
+	var out conversationRow
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		var createdBy *uuid.UUID
+		var deletedAt *time.Time
+		if err := tx.QueryRow(req.Context(), `
+			SELECT created_by, deleted_at FROM agent_conversations WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, convID).Scan(&createdBy, &deletedAt); err != nil {
+			if err == pgx.ErrNoRows {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
+			}
+			return err
+		}
+		if createdBy != nil && *createdBy != pc.EffectiveUserID() {
+			return domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "only conversation creator can restore", nil)
+		}
+		if deletedAt == nil {
+			return nil
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversations
+			SET deleted_at = NULL, metadata = metadata - 'deleted_by', updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, convID); err != nil {
+			return err
+		}
+		list, err := r.loadConversations(req, tx, pc.TenantID, pc.EffectiveUserID().String(), "AND c.id = $3", convID)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 {
+			out = list[0]
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.created", map[string]any{"conversation_id": convID.String()})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "conversation": out})
 }
 
 // sortStrings is intentionally tiny; kept for future deterministic member ordering in tests.

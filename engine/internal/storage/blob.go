@@ -191,6 +191,20 @@ func AllowedMIMEType(sniffed, filename string) (string, bool) {
 	}
 }
 
+// AllowedAvatarMIMEType accepts only safe raster image types for avatars and covers,
+// explicitly rejecting SVG and HTML payloads.
+func AllowedAvatarMIMEType(sniffed, filename string) (string, bool) {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(sniffed, ";")[0]))
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == ".svg" || ext == ".html" || ext == ".htm" {
+		return base, false
+	}
+	if !domain.IsAllowedAvatarMIMEType(base) {
+		return base, false
+	}
+	return base, true
+}
+
 // CreateUploadSession creates a pending blob record (Phase 1).
 func (s *Service) CreateUploadSession(ctx context.Context, pc *domain.PrincipalContext, filename string, targets ...*uuid.UUID) (*BlobRecord, error) {
 	var target *uuid.UUID

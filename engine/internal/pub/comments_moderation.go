@@ -45,7 +45,10 @@ func (s *Service) ListSitesPage(ctx context.Context, pc *domain.PrincipalContext
 	page := &SitePage{Sites: []Site{}}
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, tenant_id, handle, title, COALESCE(subtitle, ''), custom_domain, status, created_at
+			SELECT id, tenant_id, handle, title, COALESCE(subtitle, ''), custom_domain, status, created_at,
+			       COALESCE(theme_config, '{}'::jsonb),
+			       COALESCE((SELECT op.avatar_url FROM principals op WHERE op.id = publication_sites.owner_principal_id), ''),
+			       COALESCE((SELECT op.metadata->>'avatar_seed' FROM principals op WHERE op.id = publication_sites.owner_principal_id), '')
 			FROM publication_sites
 			WHERE (NOT $1::boolean
 			       OR created_at > $2
@@ -59,9 +62,12 @@ func (s *Service) ListSitesPage(ctx context.Context, pc *domain.PrincipalContext
 		defer rows.Close()
 		for rows.Next() {
 			var st Site
-			if err := rows.Scan(&st.ID, &st.TenantID, &st.Handle, &st.Title, &st.Subtitle, &st.CustomDomain, &st.Status, &st.CreatedAt); err != nil {
+			var themeRaw []byte
+			var ownerAvatarURL, ownerAvatarSeed string
+			if err := rows.Scan(&st.ID, &st.TenantID, &st.Handle, &st.Title, &st.Subtitle, &st.CustomDomain, &st.Status, &st.CreatedAt, &themeRaw, &ownerAvatarURL, &ownerAvatarSeed); err != nil {
 				return err
 			}
+			applySiteVisuals(&st, themeRaw, ownerAvatarURL, ownerAvatarSeed)
 			if len(page.Sites) == limit {
 				page.HasMore = true
 				break
