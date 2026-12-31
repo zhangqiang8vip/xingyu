@@ -137,7 +137,8 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
   const hasUpdate = Boolean(onUpdateVaultBlock);
 
   const sharedComponents = useMemo<Parameters<typeof ReactMarkdown>[0]["components"]>(() => ({
-      a({ href, title, children: linkChildren, ...props }) {
+      a({ node: _node, href, title, children: linkChildren, ...props }) {
+        void _node;
         const attachment = attachmentDetails(href, title, linkChildren);
         if (!attachment) return <a href={href} title={title} {...props}>{linkChildren}</a>;
         return <a className="md-attachment-card" href={previewAuthorizedUrl(href, previewToken)} title={`打开 ${attachment.name}`} target="_blank" rel="noreferrer" {...props}>
@@ -146,7 +147,8 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
           <span className="md-attachment-action">{attachment.extension === "PDF" ? "预览" : "下载"} <i>↗</i></span>
         </a>;
       },
-      img({ src, alt, ...props }) {
+      img({ node: _node, src, alt, ...props }) {
+        void _node;
         const resolvedSrc = previewAuthorizedUrl(typeof src === "string" ? src : undefined, previewToken);
         const responsive = resolvedSrc && isResizableLocalImage(resolvedSrc) ? {
           src: responsiveImageUrl(resolvedSrc, 1200),
@@ -188,14 +190,16 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
           </MarkdownCollapsibleCode>
         );
       },
-      table({ children: tableChildren, ...props }) {
+      table({ node: _node, children: tableChildren, ...props }) {
+        void _node;
         return (
           <div className="md-table-sandbox">
             <table {...props}>{tableChildren}</table>
           </div>
         );
       },
-      code({ className, children: codeChildren, ...props }) {
+      code({ node: _node, className, children: codeChildren, ...props }) {
+        void _node;
         const language = /language-(\S+)/.exec(className || "")?.[1];
         if (language === "mermaid") return <MarkdownMermaid chart={String(codeChildren).replace(/\n$/, "")} />;
         if (!className) {
@@ -213,11 +217,13 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
         }
         return <code className={className} {...props}>{codeChildren}</code>;
       },
-      details({ children: detailChildren, ...props }) {
+      details({ node: _node, children: detailChildren, ...props }) {
+        void _node;
         const summary = String((props as Record<string, unknown>)["data-summary"] || (props as Record<string, unknown>).dataSummary || "展开补充");
         return <details {...props}><summary>{summary}</summary>{detailChildren}</details>;
       },
-      aside({ children: asideChildren, ...props }) {
+      aside({ node: _node, children: asideChildren, ...props }) {
+        void _node;
         const title = String((props as Record<string, unknown>)["data-title"] || (props as Record<string, unknown>).dataTitle || "说明");
         return <aside {...props}><strong>{title}</strong>{asideChildren}</aside>;
       },

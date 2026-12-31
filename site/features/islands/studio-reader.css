@@ -81,7 +81,7 @@ html[data-theme="dark"] .cmd-reader[open] {
 
 /* Editorial reading measure & rhythm */
 .cmd-reader .rd-article-head {
-  max-width: 70ch;
+  max-width: 48rem;
   margin: 0 auto 28px;
   padding-bottom: 22px;
   border-bottom: 1px solid color-mix(in srgb, var(--rule) 85%, transparent);
@@ -121,18 +121,21 @@ html[data-theme="dark"] .cmd-reader[open] {
 }
 .cmd-reader .rd-prose > :not(.md-table-sandbox):not(.md-code-block):not(.mermaid-figure),
 .cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > :not(.md-table-sandbox):not(.md-code-block):not(.mermaid-figure)) {
-  max-width: 70ch;
+  max-width: 48rem;
   margin-inline: auto;
 }
+.cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > :not(.md-table-sandbox):not(.md-code-block):not(.mermaid-figure)) {
+  max-width: 52rem;
+}
 .cmd-reader .rd-prose > :is(.md-table-sandbox, .md-code-block, .mermaid-figure) {
-  max-width: min(100%, 820px);
+  max-width: min(100%, 960px);
   margin-inline: auto;
 }
 .cmd-reader.is-expanded .rd-prose > :is(.md-table-sandbox, .md-code-block, .mermaid-figure) {
-  max-width: min(100%, 960px);
+  max-width: min(100%, 1240px);
 }
 .cmd-reader.is-expanded .rd-prose > :is(h1, h2, h3):has(+ .md-table-sandbox) {
-  max-width: min(100%, 960px);
+  max-width: min(100%, 1240px);
 }
 .cmd-reader .rd-prose > :first-child { margin-top: 0; }
 .cmd-reader .rd-prose.markdown-body h1 {
@@ -174,11 +177,15 @@ html[data-theme="dark"] .cmd-reader[open] {
 }
 .cmd-reader .rd-prose.markdown-body :is(ul, ol) {
   margin: 0 auto 1.35em;
-  padding-left: 1.45em;
-  line-height: 1.8;
+  padding-left: 1.55em;
+  line-height: 1.82;
   color: var(--body);
 }
-.cmd-reader .rd-prose.markdown-body li { margin: 0.3em 0; }
+.cmd-reader .rd-prose.markdown-body ul { list-style: disc; }
+.cmd-reader .rd-prose.markdown-body ul ul { list-style: circle; }
+.cmd-reader .rd-prose.markdown-body ol { list-style: decimal; }
+.cmd-reader .rd-prose.markdown-body li { margin: 0.36em 0; }
+.cmd-reader .rd-prose.markdown-body li::marker { color: color-mix(in srgb, var(--sea) 55%, var(--faint)); }
 .cmd-reader .rd-prose a {
   color: var(--sea);
   text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
@@ -217,12 +224,12 @@ html[data-theme="dark"] .cmd-reader .rd-prose img {
 /* Calm code block framing in light and dark modes */
 .cmd-reader .rd-prose.markdown-body :not(pre) > code,
 html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body :not(pre) > code {
-  padding: .15em .4em;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--wash) 92%, var(--rule));
-  border: 1px solid color-mix(in srgb, var(--rule) 72%, transparent);
+  padding: .08em .3em;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--wash) 88%, var(--rule));
+  border: 0;
   color: var(--tone);
-  font-size: .86em;
+  font-size: .88em;
 }
 .cmd-reader .rd-prose.markdown-body .md-code-block { margin: 1.65em auto; }
 .cmd-reader .rd-prose.markdown-body .md-code-block pre {
@@ -338,21 +345,25 @@ html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body .md-details > summar
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--faint) 28%, transparent) transparent;
 }
-.cmd-reader .md-table-sandbox table {
+.cmd-reader .rd-prose.markdown-body .md-table-sandbox table {
   width: 100%;
+  min-width: 680px;
   margin: 0;
   border-collapse: separate;
   border-spacing: 0;
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.55;
 }
 .cmd-reader .md-table-sandbox tr { --row: var(--paper); }
 .cmd-reader .md-table-sandbox tbody tr:hover { --row: color-mix(in srgb, var(--wash) 76%, var(--paper)); }
-.cmd-reader .md-table-sandbox tr :is(th, td) {
+.cmd-reader .rd-prose.markdown-body .md-table-sandbox tr :is(th, td) {
   background: var(--row);
   border: 0;
-  padding: 12px 16px;
+  padding: 9px 11px;
+  max-width: 19em;
   color: var(--body);
+  word-break: break-word;
 }
 .cmd-reader .md-table-sandbox tbody tr + tr td { border-top: 1px solid var(--rule); }
 .cmd-reader .md-table-sandbox thead th {

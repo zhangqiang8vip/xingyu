@@ -677,8 +677,8 @@ html[data-theme="dark"] .cmd-reader {
   box-shadow: 0 26px 74px rgba(0, 0, 0, .54), 0 0 0 1px rgba(140, 196, 255, .08);
 }
 .cmd-dialog { width: min(620px, calc(100vw - 28px)); margin-top: min(12vh, 96px); }
-.cmd-reader { width: min(880px, calc(100vw - 28px)); height: min(88dvh, 840px); }
-.cmd-reader.has-toc { width: min(1080px, calc(100vw - 28px)); }
+.cmd-reader { width: min(1040px, calc(100vw - 28px)); height: min(88dvh, 860px); }
+.cmd-reader.has-toc { width: min(1280px, calc(100vw - 28px)); }
 .cmd-reader.is-expanded {
   width: 100vw;
   height: 100dvh;
@@ -688,8 +688,8 @@ html[data-theme="dark"] .cmd-reader {
   border-radius: 0;
   background: var(--paper);
 }
-.cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > :not(.md-table-sandbox)) {
-  max-width: 780px;
+.cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > :not(.md-table-sandbox):not(.md-code-block):not(.mermaid-figure)) {
+  max-width: 52rem;
   margin-inline: auto;
 }
 .cmd-reader-head .cmd-reader-actions { flex: none; flex-wrap: nowrap; gap: 4px; }

@@ -125,13 +125,13 @@ function ReaderContent({
   return <div className={hasToc ? "is-reader-grid has-toc" : "is-reader-grid"}>
     <div className="is-reader-main">
       <header className="rd-article-head">
+        <h1>{entry.title}</h1>
         <div className="rd-eyebrow">
           <time dateTime={entry.date}>{lang === "zh" ? formatLongDate(entry.date) : englishDate.format(new Date(entry.date))}</time>
           <i>·</i>
           <span><Icon name="clock" size={14} />{entry.minutes}{t(" 分钟阅读", " min read")}</span>
           {charCount > 0 && <><i>·</i><span>{charCount.toLocaleString()} {t("字", "chars")}</span></>}
         </div>
-        {!/^#\s/.test(content.trimStart()) && <h1>{entry.title}</h1>}
         {entry.tags.length > 0 && (
           <div className="rd-tags">
             <OverflowTags tags={entry.tags} maxVisible={5} lang={lang} tagClassName="rd-tag" />
@@ -141,7 +141,7 @@ function ReaderContent({
       </header>
 
       <article ref={articleRef} className="rd-prose markdown-body">
-        <Suspense fallback={loading}><Markdown>{content}</Markdown></Suspense>
+        <Suspense fallback={loading}><Markdown>{content.replace(/^#\s+[^\r\n]+\r?\n+/, "")}</Markdown></Suspense>
       </article>
 
       {(entry.body === undefined || handle === "linyu") && (

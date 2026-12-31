@@ -151,7 +151,11 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
       : null,
   );
 
-  const headings = useMemo(() => extractOutline(doc?.content_markdown ?? ""), [doc?.content_markdown]);
+  const renderedBody = useMemo(() => {
+    const raw = doc?.content_markdown ?? "";
+    return raw.replace(/^#\s+[^\r\n]+\r?\n+/, "");
+  }, [doc?.content_markdown]);
+  const headings = useMemo(() => extractOutline(renderedBody), [renderedBody]);
   const charCount = useMemo(
     () => Array.from((doc?.content_markdown ?? "").replace(/\s/g, "")).length,
     [doc?.content_markdown],
@@ -265,7 +269,7 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
           {doc && !doc.locked && (
             <>
               <header className="rd-article-head">
-                {!/^#\s/.test(doc.content_markdown.trimStart()) && <h1>{doc.title}</h1>}
+                <h1>{doc.title}</h1>
                 <div className="rd-eyebrow">
                   {doc.e2ee_enabled && <><span>🔐 E2EE</span><i>·</i></>}
                   <span>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { year: "numeric", month: "long", day: "numeric" })}</span>
@@ -281,7 +285,7 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
               </header>
               <article ref={articleRef} className="rd-prose markdown-body">
                 <Suspense fallback={<p className="st-muted">…</p>}>
-                  <Markdown>{doc.content_markdown}</Markdown>
+                  <Markdown>{renderedBody}</Markdown>
                 </Suspense>
               </article>
             </>

@@ -1268,37 +1268,43 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     ) : (
     <div className="wr-paper">
       <div className="wr-between wr-wrap wr-toolbar">
-        <div className="wr-ribbon-left">
-          <button
-            ref={insertBtnRef}
-            type="button"
-            className="wr-insert-btn"
-            aria-expanded={paletteState !== null}
-            aria-haspopup="dialog"
-            disabled={task.busy || Boolean(cipherPreview)}
-            onClick={openBlockPalette}
-          >
-            <Icon name="plus" size={15} />
-            <span>{t("插入内容块", "Insert block")}</span>
-            <Kbd>/</Kbd>
-          </button>
-          <button
-            type="button"
-            className="st-btn wr-encrypt-sel-btn"
-            disabled={task.busy || Boolean(cipherPreview)}
-            onMouseDown={e => e.preventDefault()}
-            onClick={handleEncryptSelection}
-            title={t("拖选正文后点击，直接原地加密隐藏选中内容（Ctrl+Shift+E）", "Highlight text and click to encrypt it in-place (Ctrl+Shift+E)")}
-          >
-            <LockGlyph size={12} />
-            <span>{t("加密选区", "Encrypt selection")}</span>
-          </button>
+        {mode !== "preview" || cipherPreview ? (
+          <div className="wr-ribbon-left">
+            <button
+              ref={insertBtnRef}
+              type="button"
+              className="wr-insert-btn"
+              aria-expanded={paletteState !== null}
+              aria-haspopup="dialog"
+              disabled={task.busy || Boolean(cipherPreview)}
+              onClick={openBlockPalette}
+            >
+              <Icon name="plus" size={15} />
+              <span>{t("插入内容块", "Insert block")}</span>
+              <Kbd>/</Kbd>
+            </button>
+            <button
+              type="button"
+              className="st-btn wr-encrypt-sel-btn"
+              disabled={task.busy || Boolean(cipherPreview)}
+              onMouseDown={e => e.preventDefault()}
+              onClick={handleEncryptSelection}
+              title={t("拖选正文后点击，直接原地加密隐藏选中内容（Ctrl+Shift+E）", "Highlight text and click to encrypt it in-place (Ctrl+Shift+E)")}
+            >
+              <LockGlyph size={12} />
+              <span>{t("加密选区", "Encrypt selection")}</span>
+            </button>
+            <span className="wr-slash-tip">
+              {isE2EE
+                ? t("仅自己可见（加密）", "Private · encrypted")
+                : t("普通文档", "Standard")}
+            </span>
+          </div>
+        ) : (
           <span className="wr-slash-tip">
-            {isE2EE
-              ? t("仅自己可见（加密）", "Private · encrypted")
-              : t("普通文档", "Standard")}
+            {isE2EE ? t("成稿预览 · 私密加密", "Preview · Encrypted") : t("成稿预览", "Reading preview")}
           </span>
-        </div>
+        )}
         <div className="wr-modes" role="group" aria-label={t("视图模式", "Editor view mode")}>
           {(["write", "split", "preview"] as const).map(key => (
             <button type="button" key={key} aria-pressed={!cipherPreview && mode === key} onClick={() => { setCipherPreview(null); setMode(key); }}>
@@ -1328,20 +1334,24 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
       <div className="wr-stage" data-mode={mode} data-outline={outlineOpen ? "open" : "closed"}>
         <div className="wr-main-col">
           <div className="wr-doc-head">
-            <input
-              ref={headingRef}
-              className="wr-doctitle"
-              value={title}
-              disabled={task.busy}
-              placeholder={t("输入文章标题…", "Untitled document…")}
-              aria-label={t("文章标题", "Document title")}
-              onChange={e => setTitle(e.target.value)}
-            />
+            {mode === "preview" ? (
+              <h1 className="wr-doctitle-preview">{title || t("未命名文档", "Untitled document")}</h1>
+            ) : (
+              <input
+                ref={headingRef}
+                className="wr-doctitle"
+                value={title}
+                disabled={task.busy}
+                placeholder={t("输入文章标题…", "Untitled document…")}
+                aria-label={t("文章标题", "Document title")}
+                onChange={e => setTitle(e.target.value)}
+              />
+            )}
             <div className="wr-meta-bar">
-              {(metaEditable || summary) && (
+              {(mode === "preview" ? Boolean(summary) : (metaEditable || summary)) && (
                 <div className="wr-summary-line">
                   <span className="wr-meta-label">{t("导语", "Lead")}</span>
-                  {metaEditable ? (
+                  {metaEditable && mode !== "preview" ? (
                     <input
                       type="text"
                       className="wr-summary-input"
@@ -1356,19 +1366,25 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                   )}
                 </div>
               )}
-              {(metaEditable || tagList.length > 0) && (
+              {(mode === "preview" ? tagList.length > 0 : (metaEditable || tagList.length > 0)) && (
                 <div className="wr-tags-line">
                   <span className="wr-meta-label">{t("标签", "Tags")}</span>
-                  <TagPillsInput
-                    tags={tagList}
-                    onChange={setTagList}
-                    disabled={!metaEditable || task.busy}
-                    ariaLabel={t("文章标签", "Document tags")}
-                    placeholder={t("输入标签后按回车确认…", "Type a tag and press Enter…")}
-                  />
+                  {mode === "preview" ? (
+                    <div className="wr-tags-static">
+                      {tagList.map(tag => <span key={tag} className="wr-tag-chip">#{tag}</span>)}
+                    </div>
+                  ) : (
+                    <TagPillsInput
+                      tags={tagList}
+                      onChange={setTagList}
+                      disabled={!metaEditable || task.busy}
+                      ariaLabel={t("文章标签", "Document tags")}
+                      placeholder={t("输入标签后按回车确认…", "Type a tag and press Enter…")}
+                    />
+                  )}
                 </div>
               )}
-              {isE2EE && (
+              {isE2EE && mode !== "preview" && (
                 <div className="wr-summary-line">
                   <span className="wr-meta-label" style={{ whiteSpace: "nowrap" }}>{t("脱敏标题", "Server mask")}</span>
                   <input
@@ -1414,7 +1430,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
                       onUnwrapVaultBlock={handleUnwrapVaultBlock}
                       onUpdateVaultBlock={handleUpdateVaultBlock}
                     >
-                      {preview}
+                      {mode === "preview" ? preview.replace(/^#\s+[^\r\n]+\r?\n+/, "") : preview}
                     </Markdown>
                   </Suspense>
                 ) : (
