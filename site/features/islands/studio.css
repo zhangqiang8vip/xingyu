@@ -688,8 +688,8 @@ html[data-theme="dark"] .cmd-reader {
   border-radius: 0;
   background: var(--paper);
 }
-.cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > :not(.md-table-sandbox):not(.md-code-block):not(.mermaid-figure)) {
-  max-width: 52rem;
+.cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > *) {
+  max-width: 56rem;
   margin-inline: auto;
 }
 .cmd-reader-head .cmd-reader-actions { flex: none; flex-wrap: nowrap; gap: 4px; }

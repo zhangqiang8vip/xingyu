@@ -319,27 +319,27 @@ html[data-theme="dark"] .ok-popover {
   width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 8px;
-  border-radius: 12px;
-  border: 1px solid var(--rule, #e4eaf1);
-  background: color-mix(in srgb, var(--paper, #ffffff) 92%, var(--wash, #f5f8fc));
-  box-shadow: 0 4px 14px rgba(15, 31, 53, 0.06);
+  align-items: flex-end;
+  gap: 5px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  opacity: 0.52;
   cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  transition: opacity 0.16s ease, background-color 0.16s ease;
 }
 .ok-minimap-rail:hover {
-  border-color: color-mix(in srgb, var(--sea, #1168dc) 38%, var(--rule, #e4eaf1));
-  background: var(--paper, #ffffff);
-  box-shadow: 0 8px 20px rgba(15, 31, 53, 0.1);
+  opacity: 1;
+  background: color-mix(in srgb, var(--wash, #f5f8fc) 78%, transparent);
 }
 .ok-minimap-rail-label {
-  font-size: 10.5px;
-  font-weight: 640;
+  font-size: 11px;
+  font-weight: 560;
   letter-spacing: 0.04em;
   color: var(--faint, #5f6f82);
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 
 .ok-minimap.is-pinned .ok-minimap-rail {
@@ -347,20 +347,20 @@ html[data-theme="dark"] .ok-popover {
 }
 
 .ok-minimap-tick {
-  height: 2.5px;
+  height: 2px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--faint, #687789) 38%, transparent);
+  background: color-mix(in srgb, var(--faint, #687789) 42%, transparent);
   transition: width 0.16s ease, background-color 0.16s ease;
 }
 
-.ok-minimap-tick[data-level="1"] { width: 22px; }
-.ok-minimap-tick[data-level="2"] { width: 16px; }
-.ok-minimap-tick[data-level="3"] { width: 11px; }
+.ok-minimap-tick[data-level="1"] { width: 18px; }
+.ok-minimap-tick[data-level="2"] { width: 13px; }
+.ok-minimap-tick[data-level="3"] { width: 8px; }
 
 .ok-minimap-tick.is-active {
   background: var(--sea, #1168dc);
-  width: 26px !important;
-  height: 3px;
+  width: 22px !important;
+  height: 2.5px;
 }
 
 .ok-minimap-card {
