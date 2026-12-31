@@ -353,6 +353,21 @@ html[data-theme="dark"] .st-badge { color: #ffd798; background: #382d20; }
   line-height: 1.5;
   margin-left: auto;
 }
+html[data-theme="dark"] .st-search-open {
+  background: #132238;
+  border-color: #253852;
+  color: #b5c6dc;
+}
+html[data-theme="dark"] .st-search-open kbd {
+  background: #0b1627;
+  border-color: #2b405c;
+  color: #9eb2cb;
+}
+html[data-theme="dark"] .st-top .st-badge {
+  background: #132238 !important;
+  color: #d6e3f2 !important;
+  border-color: #2b405c !important;
+}
 .st-page { width: 100%; padding: 14px var(--edge) 18px; max-width: calc(var(--st-max) + var(--edge) * 2); margin-inline: auto; min-width: 0; }
 .st-page[data-view=editor], .st-page[data-view=rooms] { --st-max: 1520px; }
 .st-page[data-view=library], .st-page[data-view=ask], .st-page[data-view=health], .st-page[data-view=home] { --st-max: 1320px; }

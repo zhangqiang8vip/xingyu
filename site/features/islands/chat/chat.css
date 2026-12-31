@@ -2081,7 +2081,7 @@ html[data-theme="dark"] .xy-ma-btn.is-danger:hover {
 .xy-jump-latest {
   position: absolute;
   left: 50%;
-  bottom: 132px;
+  bottom: 184px;
   transform: translateX(-50%);
   z-index: 20;
   display: inline-flex;
@@ -3496,7 +3496,7 @@ html[data-theme="dark"] .xy-d2h-tag.is-d { color: #fca5a5; }
   gap: 8px;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1120px) {
   .xy-inspector {
     position: absolute;
     top: 0;
@@ -3510,7 +3510,7 @@ html[data-theme="dark"] .xy-d2h-tag.is-d { color: #fca5a5; }
 @media (max-width: 720px) {
   .xy-transcript { padding: 12px 12px 18px; }
   .xy-composer { padding: 8px 10px 10px; }
-  .xy-jump-latest { bottom: 118px; }
+  .xy-jump-latest { bottom: 174px; }
   .xy-insp-media { grid-template-columns: 1fr; }
 }
 
@@ -3527,6 +3527,8 @@ html[data-theme="dark"] .xy-d2h-tag.is-d { color: #fca5a5; }
   --xm-bg: var(--paper);
   --xm-panel: var(--paper);
   --xm-soft: var(--wash);
+  --xm-text: var(--tone);
+  --xm-muted: var(--faint);
   --xm-line: color-mix(in srgb, var(--rule) 72%, transparent);
   --xm-line-soft: color-mix(in srgb, var(--rule) 48%, transparent);
   --xm-side-bg: color-mix(in srgb, var(--wash) 78%, var(--paper));
@@ -3538,10 +3540,108 @@ html[data-theme="dark"] .xy-d2h-tag.is-d { color: #fca5a5; }
   border-radius: 0;
   box-shadow: none;
   background: var(--xm-panel);
+  color: var(--xm-text);
 }
 html[data-theme="dark"] .xm-chat.xy-flat-desk {
-  --xm-side-bg: color-mix(in srgb, var(--wash) 86%, var(--paper));
+  --xm-text: #eef4fc;
+  --xm-muted: #9eb0c8;
+  --xm-side-bg: #0c192b;
+  --xm-soft: #13253e;
+  --xm-line: #283a54;
+  --xm-line-soft: #1d2f47;
   box-shadow: none;
+}
+html[data-theme="dark"] .xy-side-new,
+html[data-theme="dark"] .xy-side-new span,
+html[data-theme="dark"] .xy-side-new svg {
+  color: #eef4fc;
+}
+html[data-theme="dark"] .xy-file-chip {
+  background: #13253e;
+  border-color: #2c4362;
+  color: #dbeafe;
+}
+html[data-theme="dark"] .xy-file-chip.has-diff {
+  background: rgba(56, 139, 253, .16);
+  border-color: rgba(116, 183, 255, .42);
+  color: #93c5fd;
+}
+html[data-theme="dark"] .xy-tcc {
+  background: #0e1d31;
+  border-color: #253852;
+}
+html[data-theme="dark"] .xy-tcc-head {
+  background: #13243b;
+  color: #e6eef8;
+}
+html[data-theme="dark"] .xy-tcc-name {
+  color: #e6eef8;
+}
+html[data-theme="dark"] .xy-tcc-status.is-ok {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, .18);
+}
+html[data-theme="dark"] .xy-tcc-body {
+  background: #0a1626;
+}
+html[data-theme="dark"] .xy-tcc-pre {
+  color: #d6e2f0;
+}
+@media (max-width: 960px) {
+  .xm-chat.xy-flat-desk {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  .xm-chat.xy-flat-desk,
+  .xm-chat.xy-flat-desk.is-narrow {
+    grid-template-columns: minmax(0, 1fr);
+    height: calc(100dvh - var(--st-top-h));
+    min-height: 0;
+    max-height: none;
+  }
+  .xm-chat.xy-flat-desk .xm-side,
+  .xm-chat.xy-flat-desk .xm-main {
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+  .xm-chat.xy-flat-desk.is-mobile-thread .xm-side { display: none; }
+  .xm-chat.xy-flat-desk:not(.is-mobile-thread) .xm-main { display: none; }
+  .xm-chat.xy-flat-desk .xm-head-bar.xy-head-minimal {
+    height: auto;
+    min-height: 46px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .xm-chat.xy-flat-desk .xm-head-left {
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow: hidden;
+    gap: 6px;
+  }
+  .xm-chat.xy-flat-desk .xm-head-right {
+    flex: 0 0 auto;
+    width: auto;
+    margin-left: auto;
+    overflow: visible;
+  }
+  .xm-chat.xy-flat-desk .xy-head-agents.is-quiet {
+    display: none;
+  }
+  .xm-chat.xy-flat-desk .xy-head-proj {
+    display: none;
+  }
+}
+@media (max-width: 1220px) {
+  .xm-chat.xy-flat-desk .xy-head-agents.is-quiet {
+    display: none;
+  }
 }
 
 /* Flat quiet text-only sidebar */
@@ -3679,13 +3779,23 @@ html[data-theme="dark"] .xm-chat.xy-flat-desk {
 
 /* Minimal single-line header */
 .xm-head-bar.xy-head-minimal {
-  height: 48px;
-  padding: 0 16px;
+  min-height: 48px;
+  padding: 6px 14px;
   gap: 10px;
   border-bottom: 1px solid var(--xm-line-soft);
   background: var(--xm-panel);
   flex-direction: row;
   align-items: center;
+}
+.xm-head-bar.xy-head-minimal .xm-head-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  flex-wrap: nowrap;
+}
+.xm-head-bar.xy-head-minimal .xm-head-right {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 .xy-title-trigger {
   display: inline-flex;

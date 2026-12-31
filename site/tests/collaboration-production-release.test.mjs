@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,8 +60,13 @@ test("obsolete schema-26 one-time release cannot accidentally deploy schema-27 W
   }
 });
 
-test("production dispatch evaluates GitHub expressions instead of passing them as literal strings", () => {
-  const workflow = readFileSync(path.join(site, "..", ".github", "workflows", "release-collaboration-2026-10-26.yml"), "utf8");
+test("production dispatch evaluates GitHub expressions instead of passing them as literal strings", (t) => {
+  const workflowPath = path.join(site, "..", ".github", "workflows", "release-collaboration-2026-10-26.yml");
+  if (!existsSync(workflowPath)) {
+    t.skip("Retired one-time workflow removed from .github/workflows in 8baa75d");
+    return;
+  }
+  const workflow = readFileSync(workflowPath, "utf8");
   const contexts = [
     "inputs.confirm",
     "inputs.migrate",

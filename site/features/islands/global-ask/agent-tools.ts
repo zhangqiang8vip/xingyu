@@ -796,7 +796,7 @@ function buildStudioTools(): InternalToolDef[] {
         const to_agent = strArg(args, "to_agent").replace(/^@/, "") || undefined;
         const kind = (strArg(args, "kind", "dispatch") as Post["kind"]) || "dispatch";
         const body = strArg(args, "body");
-        const href = studioUrl("rooms", ctx.demo);
+        const href = studioUrl("chat", ctx.demo);
 
         if (ctx.demo) {
           return {

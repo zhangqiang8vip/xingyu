@@ -581,7 +581,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
   const [inFlightWork, setInFlightWork] = useState<{ convId: string; handles: string[] } | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const isNarrowDesk = useMediaQuery("(max-width: 720px)");
-  const isWideInspector = useMediaQuery("(min-width: 1281px)");
+  const isWideInspector = useMediaQuery("(min-width: 1121px)");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("summary");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gates, setGates] = useState<TaskGate[]>([]);
@@ -880,7 +880,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
     }
   };
 
-  const removeConversation = async (c: Conversation) => {
+  const removeConversation = useCallback(async (c: Conversation) => {
     if (!features.conv_delete) return;
     if (undoDelete) {
       window.clearTimeout(undoDelete.timer);
@@ -900,7 +900,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
     }
     const timer = window.setTimeout(() => setUndoDelete(null), 6000);
     setUndoDelete({ conv: c, timer });
-  };
+  }, [activeId, demo, features.conv_delete, undoDelete]);
 
   const handleUndoDelete = async () => {
     if (!undoDelete) return;
@@ -1020,12 +1020,12 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
       demoMore.current = {
         "demo-group": [
           { id: "d1", conversation_id: "demo-group", room: "xingyu-web", kind: "chat", status: "open", from_agent: "human", to_agents: ["agy"], mentions: ["agy"], body: "@agy 帮忙检查一下新版页面的预览效果和基础功能，顺便看看 `site/features/islands/comments/policy.ts:12` 的规则。", at: iso(12) },
-          { id: "d2", conversation_id: "demo-group", room: "xingyu-web", kind: "result", status: "done", from_agent: "agy", body: "预览检查和打包都已通过，核心指标与截图如下：\n\n| 检查项 | 结果 | 耗时 |\n| --- | --- | --- |\n| 类型检查 `tsc --noEmit` | 通过 | 3.1s |\n| 生产打包 `vinext build` | 通过 | 6.4s |\n| 视觉巡检（浅/深色） | 0 溢出 | — |\n\n关键文件：`site/features/islands/comments/policy.ts:12`、`site/features/islands/chat/index.tsx`\n\n![海岸主页预览](/images/islands/coast.webp)\n![工作台协作预览](/images/islands/war-room.webp)\n\n```bash\n$ npm run typecheck && npm run build\n✓ 4491 modules transformed.\n✓ built in 3.04s\n```\n\n```diff\n--- a/site/features/islands/comments/policy.ts\n+++ b/site/features/islands/comments/policy.ts\n@@ -10,4 +10,5 @@\n export function defaultCommentMode(): \"review\" | \"open\" {\n-  return \"open\";\n+  // Default to review-first during launch week.\n+  return \"review\";\n }\n```", at: iso(5) },
+          { id: "d2", conversation_id: "demo-group", room: "xingyu-web", kind: "result", status: "done", from_agent: "agy", body: "预览检查和打包都已通过，核心指标与截图如下：\n\n| 检查项 | 结果 | 耗时 |\n| --- | --- | --- |\n| 类型检查 `tsc --noEmit` | 通过 | 3.1s |\n| 生产打包 `vinext build` | 通过 | 6.4s |\n| 视觉巡检（浅/深色） | 0 溢出 | — |\n\n关键文件：`site/features/islands/comments/policy.ts:12`、`site/features/islands/chat/index.tsx`\n\n![海岸主页预览](/images/islands/coast.webp)\n![工作台协作预览](/images/islands/war-room.webp)\n\n```bash\n$ npm run typecheck && npm run build\n✓ 4491 modules transformed.\n✓ built in 3.04s\n```\n\n```diff\n--- a/site/features/islands/comments/policy.ts\n+++ b/site/features/islands/comments/policy.ts\n@@ -10,3 +10,4 @@\n export function defaultCommentMode(): \"review\" | \"open\" {\n-  return \"open\";\n+  // Default to review-first during launch week.\n+  return \"review\";\n }\n```", at: iso(5) },
           { id: "d3", conversation_id: "demo-group", room: "xingyu-web", kind: "question", status: "open", from_agent: "codex", body: "发版前请确认这轮默认使用哪位助手处理任务：\n1. 默认交给深度分析助手（适合复杂排查，推荐）\n2. 优先使用快速响应助手（适合简单修改）\n3. 按每位助手各自的默认设置来", at: iso(1) },
         ],
         "demo-oauth": [
           { id: "o1", conversation_id: "demo-oauth", room: "xingyu-core", kind: "dispatch", status: "claimed", from_agent: "human", to_agents: ["claude"], body: "@claude 帮忙核对账号登录校验和成员可见范围，重点看 `engine/internal/auth/pkce.go:41`。", at: iso(25) },
-          { id: "o2", conversation_id: "demo-oauth", room: "xingyu-core", kind: "result", status: "done", from_agent: "claude", model: "claude-opus-4-6", body: "已确认关闭旧版明文校验，并开启成员数据隔离，避免越权查看。\n\n```diff\n--- a/engine/internal/auth/pkce.go\n+++ b/engine/internal/auth/pkce.go\n@@ -41,4 +41,5 @@\n-    if method == \"plain\" { return verifyPlain(verifier, challenge) }\n+    if method != \"S256\" { return ErrUnsupportedChallengeMethod }\n```", at: iso(14) },
+          { id: "o2", conversation_id: "demo-oauth", room: "xingyu-core", kind: "result", status: "done", from_agent: "claude", model: "claude-opus-4-6", body: "已确认关闭旧版明文校验，并开启成员数据隔离，避免越权查看。\n\n```diff\n--- a/engine/internal/auth/pkce.go\n+++ b/engine/internal/auth/pkce.go\n@@ -41,1 +41,1 @@\n-    if method == \"plain\" { return verifyPlain(verifier, challenge) }\n+    if method != \"S256\" { return ErrUnsupportedChallengeMethod }\n```", at: iso(14) },
         ],
         "demo-rag": [
           { id: "r1", conversation_id: "demo-rag", room: "xingyu-web", kind: "result", status: "done", from_agent: "gemini", model: "gemini-2.5-pro", body: "调整搜索范围后，中文短词命中率提升到 **94.2%**，P95 响应保持在 `18ms` 以内：\n\n| 方案 | 命中率 | P95 |\n| --- | --- | --- |\n| 仅关键词 | 81.5% | 9ms |\n| 混合检索 | **94.2%** | 18ms |", at: iso(42) },

@@ -53,6 +53,7 @@ export type ParsedDiffFile = {
 /** Parse unified diff text into per-file line records with add/del statistics. */
 export function parseUnifiedDiff(raw: string, fallbackPath = "patch.diff"): ParsedDiffFile[] {
   const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   const files: ParsedDiffFile[] = [];
   let cur: ParsedDiffFile | null = null;
   let oLn = 1;

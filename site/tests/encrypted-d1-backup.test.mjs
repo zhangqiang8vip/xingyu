@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {mkdtemp,readFile,writeFile,rm} from "node:fs/promises";
 import {join,resolve} from "node:path";
-import {readFileSync} from "node:fs";
+import {existsSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {encryptBackup,verifyBackup,decryptBackup} from "../scripts/encrypted-d1-backup.mjs";
 
@@ -50,8 +50,13 @@ test("bad key, tiny SQL and altered plaintext cannot produce a trusted backup",a
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
-test("explicit Time Travel-only enable never requires an R2 bucket or backup key",()=>{
-  const workflow=readFileSync(resolve("..",".github/workflows/revision-delta-compaction-optin.yml"),"utf8");
+test("explicit Time Travel-only enable never requires an R2 bucket or backup key",(t)=>{
+  const workflowPath=resolve("..",".github/workflows/revision-delta-compaction-optin.yml");
+  if(!existsSync(workflowPath)){
+    t.skip("Retired opt-in workflow removed from .github/workflows in 8baa75d");
+    return;
+  }
+  const workflow=readFileSync(workflowPath,"utf8");
   const enabled=workflow.slice(workflow.indexOf('          test "$MODE" = "enable"'));
   const backupBranch=workflow.slice(workflow.indexOf('          if [[ "$MODE" == "backup" ]]'),workflow.indexOf('          test "$MODE" = "enable"'));
   const writeIndex=enabled.indexOf("INSERT INTO app_meta(key,value) SELECT 'revision_delta_compaction_enabled','1'");

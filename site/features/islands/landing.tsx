@@ -241,8 +241,8 @@ function Pillars({ t }: Locale) {
               <li>{t("网页全屏专注指挥（F / Esc）", "Web-fullscreen cockpit (F / Esc)")}</li>
               <li>{t("把任务派给同事或智能体，可接手与移交", "Dispatch to a teammate or agent, claim or hand off")}</li>
             </ul>
-            <a className="is-pillar-cta" href="/studio?view=rooms" data-route-transition="none">
-              {t("打开多端协作指挥台", "Open the collaboration cockpit")}
+            <a className="is-pillar-cta" href="/studio?view=chat" data-route-transition="none">
+              {t("打开协作工作台", "Open the collaboration workbench")}
               <Icon name="arrow" size={17} />
             </a>
           </div>
@@ -521,7 +521,7 @@ export default function Landing({ publication, initialLanguage }: { publication:
               <br />{t("让同事、多台电脑与一群智能体，在同一项目里并肩推进。", "where teammates, their machines, and local AI agents move one project forward together.")}</p>
             <div className="is-actions">
               <a className="is-btn is-primary" href="/studio" data-route-transition="none">{t("进入工作台", "Open Studio")}<Icon name="arrow" size={19} /></a>
-              <a className="is-btn" href="/studio?view=rooms" data-route-transition="none"><Icon name="compass" size={19} />{t("多端协作", "Collaboration")}</a>
+              <a className="is-btn" href="/studio?view=chat" data-route-transition="none"><Icon name="compass" size={19} />{t("Agent 协作台", "Agent Desk")}</a>
               {publication && <a className="is-btn" href={blogUrl(publication)} data-route-transition="none"><Icon name="globe" size={19} />{t("公开博客", "Live Blog")}</a>}
             </div>
             <ul className="is-hero-marks">
