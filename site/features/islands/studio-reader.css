@@ -88,11 +88,12 @@ html[data-theme="dark"] .cmd-reader[open] {
   gap: 10px;
 }
 .cmd-reader .rd-article-head h1 {
-  font-size: clamp(25px, 2.5vw, 32px);
+  font-size: clamp(22px, 2vw, 27px);
   line-height: 1.34;
   font-weight: 700;
   letter-spacing: -.02em;
   color: var(--tone);
+  text-wrap: balance;
 }
 .cmd-reader .rd-eyebrow {
   font-size: 12.5px;
@@ -138,19 +139,15 @@ html[data-theme="dark"] .cmd-reader[open] {
   color: var(--tone);
 }
 .cmd-reader .rd-prose.markdown-body h2 {
-  font-size: clamp(19.5px, 1.8vw, 23px);
+  font-size: clamp(19.5px, 1.8vw, 22.5px);
   line-height: 1.35;
-  margin: 2.3em auto 0.72em;
-  padding-top: 1.1em;
-  border-top: 1px solid color-mix(in srgb, var(--rule) 72%, transparent);
+  margin: 1.85em auto 0.68em;
   font-weight: 680;
   letter-spacing: -.018em;
   color: var(--tone);
 }
 .cmd-reader .rd-prose.markdown-body h2:first-child {
   margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
 }
 .cmd-reader .rd-prose.markdown-body h3 {
   font-size: clamp(16.5px, 1.4vw, 18.5px);
@@ -184,39 +181,40 @@ html[data-theme="dark"] .cmd-reader[open] {
 .cmd-reader .rd-prose.markdown-body ol { list-style: decimal; }
 .cmd-reader .rd-prose.markdown-body li { margin: 0.34em 0; }
 .cmd-reader .rd-prose.markdown-body li::marker { color: color-mix(in srgb, var(--sea) 58%, var(--faint)); }
-.cmd-reader .rd-prose a {
+.cmd-reader .rd-prose.markdown-body a {
   color: var(--sea);
   text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
   text-underline-offset: 3px;
 }
-.cmd-reader .rd-prose a:hover { text-decoration-color: currentColor; }
-.cmd-reader .rd-prose blockquote {
+.cmd-reader .rd-prose.markdown-body a:hover { text-decoration-color: currentColor; }
+.cmd-reader .rd-prose.markdown-body blockquote {
   margin: 1.35em auto;
-  padding: 12px 16px;
-  border: 1px solid color-mix(in srgb, var(--sea) 10%, var(--rule));
-  border-left: 3px solid color-mix(in srgb, var(--sea) 68%, transparent);
+  padding: 13px 18px;
+  max-width: 56rem;
+  border: 1px solid color-mix(in srgb, var(--sea) 11%, var(--rule));
+  border-left: 3px solid color-mix(in srgb, var(--sea) 72%, transparent);
   border-radius: 0 8px 8px 0;
-  background: color-mix(in srgb, var(--sea) 3.8%, var(--paper));
-  color: color-mix(in srgb, var(--tone) 80%, var(--body));
+  background: color-mix(in srgb, var(--sea) 4%, var(--paper));
+  color: color-mix(in srgb, var(--tone) 82%, var(--body));
 }
-.cmd-reader .rd-prose blockquote p {
+.cmd-reader .rd-prose.markdown-body blockquote p {
   font-size: 14.5px;
   line-height: 1.72;
-  color: color-mix(in srgb, var(--tone) 80%, var(--body));
-  margin: 0 0 0.6em;
+  color: color-mix(in srgb, var(--tone) 82%, var(--body));
+  margin: 0 0 0.55em;
 }
-.cmd-reader .rd-prose blockquote > :last-child { margin-bottom: 0; }
-.cmd-reader .rd-prose hr {
-  margin: 2em auto;
+.cmd-reader .rd-prose.markdown-body blockquote > :last-child { margin-bottom: 0; }
+.cmd-reader .rd-prose.markdown-body hr {
+  margin: 1.55em auto;
   border: 0;
   border-top: 1px solid color-mix(in srgb, var(--rule) 72%, transparent);
 }
-.cmd-reader .rd-prose img {
+.cmd-reader .rd-prose.markdown-body img {
   margin: 1.75em auto 0.8em;
   border-radius: 12px;
   box-shadow: 0 8px 28px rgba(16, 41, 69, .08);
 }
-html[data-theme="dark"] .cmd-reader .rd-prose img {
+html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body img {
   box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
 }
 
