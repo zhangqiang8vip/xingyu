@@ -12,6 +12,7 @@ const profiles = {
   reader: { scopes: ["knowledge:read", "memory:read"], tools: ["reader"] },
   writer: { scopes: ["knowledge:read", "knowledge:write", "memory:read", "memory:write"], tools: ["reader", "writer"] },
   publisher: { scopes: ["knowledge:read", "memory:read", "publication:publish"], tools: ["reader", "publisher"] },
+  writer_publisher: { scopes: ["knowledge:read", "knowledge:write", "memory:read", "memory:write", "publication:publish"], tools: ["reader", "writer", "publisher"] },
 };
 const listen = () => () => {};
 
@@ -29,7 +30,8 @@ function PersonalTokens({ demo, locale }: StudioProps) {
   const names = {
     reader: t("读取文档与记忆", "Read documents and memories"),
     writer: t("读写文档与记忆", "Read and write documents and memories"),
-    publisher: t("读取、发布与撤稿", "Read, publish and retract"),
+    publisher: t("读取、发布与撤稿（不含写入）", "Read, publish and retract (no write)"),
+    writer_publisher: t("读写文档、记忆与发布", "Read, write, memory and publish"),
   };
 
   function create() {
@@ -45,7 +47,7 @@ function PersonalTokens({ demo, locale }: StudioProps) {
       setProfile("reader");
       setToken(result.token);
       if (demo) {
-        const expires_at = new Date(Date.now() + days * 86400000).toISOString();
+        const expires_at = days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : undefined;
         tokens.setItems(items => [{ ...options, id: result.id, expires_at }, ...items]);
         return t("仅演示授权记录，未生成令牌。", "Sample entry only. No token was generated.");
       }
@@ -85,7 +87,10 @@ function PersonalTokens({ demo, locale }: StudioProps) {
           <SelectMenu
             ariaLabel={t("有效期", "Expiry")}
             value={String(days)}
-            options={[7, 30, 90].map(day => ({ value: String(day), label: `${day}${t(" 天", " days")}`, icon: "clock" as const }))}
+            options={[
+              ...[7, 30, 90, 365].map(day => ({ value: String(day), label: `${day}${t(" 天", " days")}`, icon: "clock" as const })),
+              { value: "0", label: t("永久（长期有效）", "Never expires"), icon: "clock" as const },
+            ]}
             onChange={val => setDays(Number(val))}
           />
         </label>
