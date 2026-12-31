@@ -1174,7 +1174,7 @@ html[data-theme="dark"] .wr-preview-pane.markdown-body img {
   font-size: .85em;
   vertical-align: baseline;
 }
-.wr-preview-pane.markdown-body :is(td, th) :not(pre) > code {
+.wr-preview-pane.markdown-body :is(td, th) code {
   padding: 0;
   background: transparent;
   font-weight: 520;
@@ -1298,6 +1298,7 @@ html[data-theme="dark"] .wr-preview-pane.markdown-body .hljs-meta-keyword { colo
   background: transparent;
 }
 .wr-preview-pane.markdown-body table :is(th, td):first-child { min-width: 156px; }
+.wr-preview-pane.markdown-body table :is(th, td):last-child { white-space: nowrap; }
 .wr-preview-pane.markdown-body table tbody tr:nth-child(even) td {
   background: color-mix(in srgb, var(--wash) 44%, var(--paper));
 }

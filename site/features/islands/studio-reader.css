@@ -232,10 +232,10 @@ html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body :not(pre) > code {
   font-size: .85em;
   vertical-align: baseline;
 }
-.cmd-reader .rd-prose.markdown-body td :not(pre) > code,
-.cmd-reader .rd-prose.markdown-body th :not(pre) > code,
-html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body td :not(pre) > code,
-html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body th :not(pre) > code {
+.cmd-reader .rd-prose.markdown-body td code,
+.cmd-reader .rd-prose.markdown-body th code,
+html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body td code,
+html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body th code {
   padding: 0;
   background: transparent;
   color: color-mix(in srgb, var(--tone) 86%, var(--sea));
@@ -380,6 +380,9 @@ html[data-theme="dark"] .cmd-reader .rd-prose.markdown-body .md-details > summar
 }
 .cmd-reader .rd-prose.markdown-body .md-table-sandbox tr :is(th, td):first-child {
   min-width: 156px;
+}
+.cmd-reader .rd-prose.markdown-body .md-table-sandbox tr :is(th, td):last-child {
+  white-space: nowrap;
 }
 .cmd-reader .md-table-sandbox tbody tr + tr td { border-top: 1px solid color-mix(in srgb, var(--rule) 78%, transparent); }
 .cmd-reader .md-table-sandbox thead th {
