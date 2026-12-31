@@ -75,6 +75,12 @@ export type ThreadForkResult = {
   conversation: Conversation;
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(id: string): boolean {
+  return UUID_RE.test(id);
+}
+
 /**
  * Unified data adapter bridging conversations/*, war-room/*, and MCP room tools
  * so UI components never branch on isVirtualRoomId or raw endpoint families.
@@ -119,6 +125,7 @@ export const workbenchAdapter = {
   },
 
   async listGates(conversationId: string): Promise<TaskGate[]> {
+    if (!isUuid(conversationId)) return [];
     const res = await request<{ data?: TaskGate[]; gates?: TaskGate[] }>(
       "/api/v1/conversations/" + encodeURIComponent(conversationId) + "/gates",
     ).catch(() => ({ data: [] as TaskGate[], gates: [] as TaskGate[] }));
@@ -134,6 +141,7 @@ export const workbenchAdapter = {
   },
 
   async getTaskStats(conversationId: string): Promise<TaskStats | null> {
+    if (!isUuid(conversationId)) return null;
     const res = await request<{ data?: TaskStats } & Partial<TaskStats>>(
       "/api/v1/conversations/" + encodeURIComponent(conversationId) + "/tasks/stats",
     ).catch(() => null);
@@ -149,6 +157,7 @@ export const workbenchAdapter = {
   },
 
   async listWorkflowRuns(conversationId: string): Promise<WorkflowRun[]> {
+    if (!isUuid(conversationId)) return [];
     const res = await request<{ data?: WorkflowRun[]; runs?: WorkflowRun[] }>(
       "/api/v1/conversations/" + encodeURIComponent(conversationId) + "/workflow-runs",
     ).catch(() => ({ data: [] as WorkflowRun[], runs: [] as WorkflowRun[] }));

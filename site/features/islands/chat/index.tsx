@@ -578,6 +578,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
     return () => { window.removeEventListener("click", onDoc); window.removeEventListener("keydown", onKey); };
   }, [rowMenuId]);
   const [agentFilter, setAgentFilter] = useState<{ convId: string; handle: string } | null>(null);
+  const [headAgentsState, setHeadAgentsState] = useState<{ convId: string; open: boolean } | null>(null);
   const [inFlightWork, setInFlightWork] = useState<{ convId: string; handles: string[] } | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const isNarrowDesk = useMediaQuery("(max-width: 720px)");
@@ -3715,32 +3716,57 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
                 {lifecycle.label}
               </span>
             )}
-            {activeAgents.length > 1 && (
-              <div className="xy-head-agents is-quiet">
-                {activeAgents.map(h => {
-                  const k = normalizeHandle(h);
-                  const prof = agentByHandle.get(k);
-                  const brand = brandOf(k);
-                  const isLive = activeLiveStreams.some(st => normalizeHandle(st.agent) === k);
-                  const isFiltered = activeAgentFilter === k;
-                  return (
+            {activeAgents.length > 1 && (() => {
+              const liveSet = new Set(activeLiveStreams.map(st => normalizeHandle(st.agent)));
+              const ordered = [...activeAgents].sort((a, b) => {
+                const ka = normalizeHandle(a);
+                const kb = normalizeHandle(b);
+                const scoreA = (liveSet.has(ka) ? 2 : 0) + (activeAgentFilter === ka ? 1 : 0);
+                const scoreB = (liveSet.has(kb) ? 2 : 0) + (activeAgentFilter === kb ? 1 : 0);
+                return scoreB - scoreA;
+              });
+              const MAX_VISIBLE = 4;
+              const isExpanded = headAgentsState?.convId === active.id && headAgentsState.open;
+              const hiddenCount = Math.max(0, ordered.length - MAX_VISIBLE);
+              const visible = isExpanded || hiddenCount === 0 ? ordered : ordered.slice(0, MAX_VISIBLE);
+              return (
+                <div className={"xy-head-agents is-quiet" + (isExpanded ? " is-expanded" : "")}>
+                  {visible.map(h => {
+                    const k = normalizeHandle(h);
+                    const prof = agentByHandle.get(k);
+                    const brand = brandOf(k);
+                    const isLive = liveSet.has(k);
+                    const isFiltered = activeAgentFilter === k;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        className={"xy-head-ag" + (isFiltered ? " is-on" : "") + (isLive ? " is-live" : "")}
+                        title={isFiltered ? t("再次点击查看全部", "Click again to show all") : t(`只看 ${prof?.display_name || h}`, `Filter to ${prof?.display_name || h}`)}
+                        onClick={() => setAgentFilter(isFiltered ? null : { convId: active.id, handle: k })}
+                      >
+                        <span className="xy-head-ag-ic" style={{ background: brand.bg, borderColor: brand.color + "28" }}>
+                          <AgentIcon name={k} size={11} />
+                          {isLive && <i className="xy-work-ring is-sm" aria-hidden="true" />}
+                        </span>
+                        <span>{prof?.display_name || h}</span>
+                      </button>
+                    );
+                  })}
+                  {hiddenCount > 0 && (
                     <button
-                      key={k}
                       type="button"
-                      className={"xy-head-ag" + (isFiltered ? " is-on" : "") + (isLive ? " is-live" : "")}
-                      title={isFiltered ? t("再次点击查看全部", "Click again to show all") : t(`只看 ${prof?.display_name || h}`, `Filter to ${prof?.display_name || h}`)}
-                      onClick={() => setAgentFilter(isFiltered ? null : { convId: active.id, handle: k })}
+                      className={"xy-head-ag xy-head-ag-more" + (isExpanded ? " is-on" : "")}
+                      aria-expanded={isExpanded}
+                      title={isExpanded ? t("收起智能体列表", "Collapse agent list") : t(`展开其余 ${hiddenCount} 位智能体`, `Show ${hiddenCount} more agents`)}
+                      onClick={() => setHeadAgentsState(isExpanded ? null : { convId: active.id, open: true })}
                     >
-                      <span className="xy-head-ag-ic" style={{ background: brand.bg, borderColor: brand.color + "28" }}>
-                        <AgentIcon name={k} size={11} />
-                        {isLive && <i className="xy-work-ring is-sm" aria-hidden="true" />}
-                      </span>
-                      <span>{prof?.display_name || h}</span>
+                      {isExpanded ? t("收起", "Less") : `+${hiddenCount}`}
                     </button>
-                  );
-                })}
-              </div>
-            )}
+                  )}
+                </div>
+              );
+            })()}
           </div>
           <div className="xm-head-right xy-head-icons">
             {surfaces.actions.search.mode !== "hidden" && (

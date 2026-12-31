@@ -150,7 +150,7 @@ export default function Studio({ demo, language, view: initialView, account, ini
   }, [demo,title,t,view]);
   const loading = <div className="st-muted" role="status">{t("正在打开…","Opening…")}</div>;
   const query=mounted?new URLSearchParams(window.location.search):null;
-  if (mounted && !demo && !query?.has("invite") && query?.get("ui") !== "classic") {
+  if (mounted && !demo && !query?.has("invite") && query?.get("ui") === "v9") {
     return <Suspense fallback={loading}><StudioV9 profile={<div className="is-shell xy9-account"><ProfileMenu {...props}/></div>} view={view} navigate={tool=>{
       const url=new URL(window.location.href);
       url.search = "";

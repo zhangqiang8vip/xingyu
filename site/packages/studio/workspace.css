@@ -136,6 +136,38 @@
   box-shadow: none;
   border-radius: 15px;
 }
+.xy-tool-frame[data-dark="false"] .st-banner {
+  border-color: color-mix(in srgb, var(--v-accent) 10%, var(--v-edge));
+  background: linear-gradient(92deg, #edf6ff 0%, #eef6ffea 42%, #e6f3ff22 78%), url("/images/islands/coast.webp") center 57% / cover;
+}
+.xy-tool-frame[data-dark="true"] .st-banner {
+  border-color: color-mix(in srgb, var(--v-accent) 14%, var(--v-edge));
+  background: linear-gradient(92deg, #0d1f36 0%, #10233ce6 42%, #10233c20 78%), url("/images/islands/stars.webp") center 73% / cover;
+}
+.xy-tool-frame[data-dark="false"] .st-tool-v9 .st-btn:not(.st-primary) {
+  background: var(--v-paper);
+  border-color: var(--v-edge);
+  color: var(--v-text);
+}
+.xy-tool-frame[data-dark="true"] .st-tool-v9 .st-btn:not(.st-primary) {
+  background: color-mix(in srgb, var(--v-paper) 88%, var(--v-bg));
+  border-color: var(--v-edge);
+  color: var(--v-text);
+}
+.xy-tool-frame[data-dark="true"] .st-tool-v9 .st-btn.st-primary {
+  background: var(--v-accent);
+  color: #0c1419;
+  border-color: transparent;
+}
+.xy-tool-frame[data-dark="true"] .st-tool-v9 .st-btn.st-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--v-accent) 88%, white);
+  color: #0c1419;
+}
+.xy-tool-frame .st-tool-v9 .st-banner .st-btn:not(.st-primary) {
+  background: color-mix(in srgb, var(--v-paper) 88%, transparent) !important;
+  color: var(--v-text);
+  border-color: color-mix(in srgb, var(--v-text) 14%, var(--v-edge));
+}
 .xy9-desk {
   display: grid;
   grid-template-columns: minmax(245px, 30%) minmax(0, 1fr);

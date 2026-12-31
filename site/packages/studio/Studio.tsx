@@ -136,7 +136,12 @@ function Workspace({
   const [quick, Q] = useState(""),
     [failure, fail] = useState(""),
     [drafts, D] = useState<Record<string, Draft>>({});
-  const [dark, darkMode] = useState(localStorage.getItem("xy9.dark") === "1"),
+  const [dark, setDark] = useState(() => {
+    if (typeof document !== "undefined" && document.documentElement.dataset.theme) {
+      return document.documentElement.dataset.theme === "dark";
+    }
+    return localStorage.getItem("xy9.dark") === "1";
+  }),
     [en, E] = useState(
       localStorage.getItem("xy9.lang")
         ? localStorage.getItem("xy9.lang") === "en"
@@ -316,6 +321,27 @@ function Workspace({
     localStorage.setItem("xy9.palette", hue);
     localStorage.setItem("xy9.still", still ? "1" : "0");
   }, [dark, en, hue, still]);
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => {
+      if (root.dataset.theme === "dark" || root.dataset.theme === "light") {
+        setDark(root.dataset.theme === "dark");
+      }
+    };
+    const obs = new MutationObserver(sync);
+    obs.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
+  function darkMode(next: boolean) {
+    setDark(next);
+    const mode = next ? "dark" : "light";
+    const root = document.documentElement;
+    root.dataset.themeMode = mode;
+    root.dataset.theme = mode;
+    root.style.colorScheme = mode;
+    localStorage.setItem("xy9.dark", next ? "1" : "0");
+    localStorage.setItem("xingyu-theme-mode", mode);
+  }
   function list(studio: boolean) {
     return rooms
       .filter((c) => (c.kind !== "dm") === studio)

@@ -139,7 +139,7 @@ textarea.st-field { resize: vertical; line-height: 1.8; }
   color: var(--tone);
   transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease, transform .12s ease;
 }
-html[data-theme="dark"] .st-btn {
+html[data-theme="dark"] .st-btn:not(.st-primary) {
   background: color-mix(in srgb, var(--wash) 72%, var(--paper));
   border-color: var(--st-border, var(--rule));
 }

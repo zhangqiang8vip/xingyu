@@ -82,6 +82,7 @@ export function ToolWorkspace({
       data-tool-name={tool}
       data-fold={fold}
       data-still={still}
+      data-dark={dark}
       style={
         {
           colorScheme: dark ? "dark" : "light",
