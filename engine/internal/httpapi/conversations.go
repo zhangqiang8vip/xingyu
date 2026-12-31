@@ -877,10 +877,6 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $2 AND m.left_at IS NULL
-		LEFT JOIN agent_room_projects rp
-		  ON rp.tenant_id = c.tenant_id AND rp.room = COALESCE(NULLIF(c.room, ''), c.id::text)
-		LEFT JOIN workspaces wp
-		  ON wp.tenant_id = c.tenant_id AND wp.id = COALESCE(c.project_id, rp.workspace_id)
 		LEFT JOIN LATERAL (
 			SELECT body, from_agent, created_at FROM agent_room_messages
 			WHERE tenant_id = c.tenant_id AND conversation_id = c.id
