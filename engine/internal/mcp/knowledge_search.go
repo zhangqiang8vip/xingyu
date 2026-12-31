@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -121,34 +123,137 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "search service unavailable", nil)
 	}
 	searchStart := time.Now()
-
-	spaceIDs, err := s.resolveSearchSpaceIDs(ctx, pc, in.SpaceID.Refs)
-	if err != nil {
-		return nil, err
-	}
+	tcs := s.accessibleTenantContexts(ctx, pc)
+	multi := len(tcs) > 1
 
 	// E2EE: resolve private key (param > header/flag > env > studio RAM lease) so unlocked
 	// blinded E2EE hits are included alongside plaintext hits.
 	privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, in.PrivateKey)
 
-	res, err := s.ragSvc.Search(ctx, pc, rag.SearchRequest{
-		Query:          in.Query,
-		SpaceIDs:       spaceIDs,
-		Tier:           in.Tier,
-		TopK:           topK,
-		E2EEPrivateKey: privHex,
-	})
-	if err != nil {
-		return nil, err
+	type taggedHit struct {
+		hit rag.SearchHit
+		tc  tenantCtx
+	}
+	type searchTarget struct {
+		tc       tenantCtx
+		spaceIDs []uuid.UUID
+	}
+	targets := make([]searchTarget, 0, len(tcs))
+	if len(in.SpaceID.Refs) == 0 {
+		for _, tc := range tcs {
+			targets = append(targets, searchTarget{tc: tc})
+		}
+	} else {
+		grouped := make(map[uuid.UUID]*searchTarget, len(tcs))
+		order := make([]uuid.UUID, 0, len(tcs))
+		seenSpace := make(map[uuid.UUID]bool, len(in.SpaceID.Refs))
+		for _, ref := range in.SpaceID.Refs {
+			sp, tc, rerr := s.resolveSpaceWithTenant(ctx, pc, ref)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if seenSpace[sp.ID] {
+				continue
+			}
+			seenSpace[sp.ID] = true
+			gt, ok := grouped[tc.id]
+			if !ok {
+				gt = &searchTarget{tc: tc}
+				grouped[tc.id] = gt
+				order = append(order, tc.id)
+			}
+			gt.spaceIDs = append(gt.spaceIDs, sp.ID)
+		}
+		for _, tid := range order {
+			targets = append(targets, *grouped[tid])
+		}
+	}
+
+	type targetResult struct {
+		res *rag.SearchResponse
+		tc  tenantCtx
+		err error
+	}
+	results := make([]targetResult, len(targets))
+	if len(targets) == 1 {
+		res, serr := s.ragSvc.Search(ctx, targets[0].tc.pc, rag.SearchRequest{
+			Query:          in.Query,
+			SpaceIDs:       targets[0].spaceIDs,
+			Tier:           in.Tier,
+			TopK:           topK,
+			E2EEPrivateKey: privHex,
+		})
+		results[0] = targetResult{res: res, tc: targets[0].tc, err: serr}
+	} else {
+		const maxSearchFanout = 4
+		sem := make(chan struct{}, maxSearchFanout)
+		var wg sync.WaitGroup
+		for i, tg := range targets {
+			wg.Add(1)
+			go func(idx int, tgt searchTarget) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				res, serr := s.ragSvc.Search(ctx, tgt.tc.pc, rag.SearchRequest{
+					Query:          in.Query,
+					SpaceIDs:       tgt.spaceIDs,
+					Tier:           in.Tier,
+					TopK:           topK,
+					E2EEPrivateKey: privHex,
+				})
+				results[idx] = targetResult{res: res, tc: tgt.tc, err: serr}
+			}(i, tg)
+		}
+		wg.Wait()
+	}
+
+	var combined []taggedHit
+	var autoScoped []uuid.UUID
+	var primaryRes *rag.SearchResponse
+	for i, r := range results {
+		if r.err != nil {
+			if i == 0 || !isCrossTenantFallbackErr(r.err) {
+				return nil, r.err
+			}
+			continue
+		}
+		if r.res == nil {
+			continue
+		}
+		if primaryRes == nil {
+			primaryRes = r.res
+		}
+		mergedTenant := mergeAdjacentHits(r.res.Hits)
+		for _, h := range mergedTenant {
+			combined = append(combined, taggedHit{hit: h, tc: r.tc})
+		}
+		autoScoped = append(autoScoped, r.res.AutoScopedSpaces...)
+	}
+	if primaryRes == nil {
+		primaryRes = &rag.SearchResponse{}
+	}
+	if len(targets) > 1 && len(combined) > 1 {
+		sort.SliceStable(combined, func(i, j int) bool {
+			return combined[i].hit.Score > combined[j].hit.Score
+		})
+	}
+	if len(combined) > topK {
+		combined = combined[:topK]
+	}
+
+	rawHits := make([]rag.SearchHit, len(combined))
+	ownerByChunk := make(map[uuid.UUID]tenantCtx, len(combined))
+	for i, th := range combined {
+		rawHits[i] = th.hit
+		ownerByChunk[th.hit.ChunkID] = th.tc
 	}
 	topScore := float32(0)
-	if len(res.Hits) > 0 {
-		topScore = float32(res.Hits[0].Score)
+	if len(rawHits) > 0 {
+		topScore = float32(rawHits[0].Score)
 	}
-	s.logSearchQueryAsync(pc, in.Query, string(res.StrategyUsed), len(res.Hits), topScore, int(time.Since(searchStart).Milliseconds()), in.PrivateKey == "")
+	s.logSearchQueryAsync(pc, in.Query, string(primaryRes.StrategyUsed), len(rawHits), topScore, int(time.Since(searchStart).Milliseconds()), in.PrivateKey == "")
 
-	hits := mergeAdjacentHits(res.Hits)
-	hits = filterHitsByScoreRatio(hits, in.MinScoreRatio)
+	hits := filterHitsByScoreRatio(rawHits, in.MinScoreRatio)
 
 	previewChars := defaultPreviewChars
 	items := make([]map[string]any, 0, len(hits))
@@ -173,6 +278,9 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		default:
 			item = projectSearchHitCapped(h, true, snippetChars)
 		}
+		if ownerTC, ok := ownerByChunk[h.ChunkID]; ok {
+			attachTenantMeta(item, ownerTC, multi)
+		}
 		if v, ok := item["snippet_truncated"].(bool); ok && v {
 			anyTruncated = true
 		}
@@ -185,9 +293,9 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if anyTruncated {
 		out["hint"] = "Truncated: raise max_snippet_chars (200..4000) or document_get(mode='hit', before=0, after=0)."
 	}
-	if len(res.AutoScopedSpaces) > 0 {
-		ids := make([]string, 0, len(res.AutoScopedSpaces))
-		for _, id := range res.AutoScopedSpaces {
+	if len(autoScoped) > 0 {
+		ids := make([]string, 0, len(autoScoped))
+		for _, id := range autoScoped {
 			ids = append(ids, id.String())
 		}
 		out["auto_scoped_space_ids"] = ids
@@ -195,16 +303,16 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	// Diagnostics (strategy/timings) are only paid for when explicitly requested; normal
 	// agent search payloads stay lean.
 	if detail == "full" {
-		out["strategy_used"] = res.StrategyUsed
-		out["total_ms"] = res.TotalMS
-		if res.CacheHit {
+		out["strategy_used"] = primaryRes.StrategyUsed
+		out["total_ms"] = primaryRes.TotalMS
+		if primaryRes.CacheHit {
 			out["cache_hit"] = true
 		}
 		out["timings"] = map[string]any{
-			"embed_ms":  res.EmbedMS,
-			"bm25_ms":   res.BM25MS,
-			"vec_ms":    res.VecMS,
-			"rerank_ms": res.RerankMS,
+			"embed_ms":  primaryRes.EmbedMS,
+			"bm25_ms":   primaryRes.BM25MS,
+			"vec_ms":    primaryRes.VecMS,
+			"rerank_ms": primaryRes.RerankMS,
 		}
 	}
 	return out, nil

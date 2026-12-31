@@ -353,47 +353,85 @@ func (s *Server) readDocumentHits(ctx context.Context, pc *domain.PrincipalConte
 		return map[string]any{"mode": "hit", "total": len(items), "items": items}, nil
 	}
 
+	tcs := s.accessibleTenantContexts(ctx, pc)
+	multi := len(tcs) > 1
+	tcByID := make(map[uuid.UUID]tenantCtx, len(tcs))
+	tenantIDs := make([]uuid.UUID, 0, len(tcs))
+	for _, tc := range tcs {
+		tcByID[tc.id] = tc
+		tenantIDs = append(tenantIDs, tc.id)
+	}
 	chunks := make(map[uuid.UUID]hitChunkLoc, len(uniqueIDs))
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		rows, qerr := tx.Query(ctx, `
-			SELECT id, document_id, start_line, end_line, ast_path, block_id
-			FROM document_chunks
-			WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND is_public_snapshot = FALSE
-		`, uniqueIDs, pc.TenantID)
-		if qerr != nil {
-			return qerr
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var c hitChunkLoc
-			if rows.Scan(&c.ChunkID, &c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID) == nil {
-				chunks[c.ChunkID] = c
+	var err error
+	if !multi {
+		err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			rows, qerr := tx.Query(ctx, `
+				SELECT id, tenant_id, document_id, start_line, end_line, ast_path, block_id
+				FROM document_chunks
+				WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND is_public_snapshot = FALSE
+			`, uniqueIDs, pc.TenantID)
+			if qerr != nil {
+				return qerr
 			}
+			defer rows.Close()
+			for rows.Next() {
+				var c hitChunkLoc
+				if rows.Scan(&c.ChunkID, &c.TenantID, &c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID) == nil {
+					chunks[c.ChunkID] = c
+				}
+			}
+			return rows.Err()
+		})
+	} else {
+		rows, qerr := s.adminPool.Query(ctx, `
+			SELECT id, tenant_id, document_id, start_line, end_line, ast_path, block_id
+			FROM document_chunks
+			WHERE id = ANY($1::uuid[]) AND tenant_id = ANY($2::uuid[]) AND is_public_snapshot = FALSE
+		`, uniqueIDs, tenantIDs)
+		err = qerr
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var c hitChunkLoc
+				if rows.Scan(&c.ChunkID, &c.TenantID, &c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID) == nil {
+					chunks[c.ChunkID] = c
+				}
+			}
+			err = rows.Err()
 		}
-		return rows.Err()
-	})
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	docIDs := make([]uuid.UUID, 0, len(chunks))
+	docIDsByTenant := make(map[uuid.UUID][]uuid.UUID, len(tcs))
 	seenDoc := make(map[uuid.UUID]bool, len(chunks))
 	for _, c := range chunks {
 		if !seenDoc[c.DocumentID] {
 			seenDoc[c.DocumentID] = true
-			docIDs = append(docIDs, c.DocumentID)
+			docIDsByTenant[c.TenantID] = append(docIDsByTenant[c.TenantID], c.DocumentID)
 		}
 	}
 	docs := map[uuid.UUID]*doc.Document{}
 	docErrs := map[uuid.UUID]error{}
-	if len(docIDs) > 0 {
+	for tid, tids := range docIDsByTenant {
 		if s.docSvc == nil {
 			unavailable := domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "document service unavailable", nil)
-			for _, id := range docIDs {
+			for _, id := range tids {
 				docErrs[id] = unavailable
 			}
-		} else {
-			docs, docErrs = s.docSvc.GetMany(ctx, pc, docIDs)
+			continue
+		}
+		tc, ok := tcByID[tid]
+		if !ok {
+			continue
+		}
+		tDocs, tErrs := s.docSvc.GetMany(ctx, tc.pc, tids)
+		for k, v := range tDocs {
+			docs[k] = v
+		}
+		for k, v := range tErrs {
+			docErrs[k] = v
 		}
 	}
 	privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, explicitKey)
@@ -419,13 +457,18 @@ func (s *Server) readDocumentHits(ctx context.Context, pc *domain.PrincipalConte
 			continue
 		}
 		d = s.openDocForReadWithKey(d, privHex, revealVaults)
-		items = append(items, buildHitItem(d, c, beforePtr, afterPtr, maxChars))
+		item := buildHitItem(d, c, beforePtr, afterPtr, maxChars)
+		if tc, ok := tcByID[c.TenantID]; ok {
+			attachTenantMeta(item, tc, multi)
+		}
+		items = append(items, item)
 	}
 	return map[string]any{"mode": "hit", "total": len(items), "items": items}, nil
 }
 
 type hitChunkLoc struct {
 	ChunkID    uuid.UUID
+	TenantID   uuid.UUID
 	DocumentID uuid.UUID
 	StartLine  int
 	EndLine    int
@@ -443,29 +486,55 @@ func (s *Server) readDocumentHitCore(ctx context.Context, pc *domain.PrincipalCo
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "database unavailable", nil)
 	}
+	tcs := s.accessibleTenantContexts(ctx, pc)
+	multi := len(tcs) > 1
+	tc := tcs[0]
 	var c hitChunkLoc
 	c.ChunkID = chunkID
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT document_id, start_line, end_line, ast_path, block_id
+			SELECT tenant_id, document_id, start_line, end_line, ast_path, block_id
 			FROM document_chunks
 			WHERE id = $1 AND tenant_id = $2 AND is_public_snapshot = FALSE
 			LIMIT 1
-		`, chunkID, pc.TenantID).Scan(&c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID)
+		`, chunkID, pc.TenantID).Scan(&c.TenantID, &c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID)
 	})
+	if errors.Is(err, pgx.ErrNoRows) && multi {
+		otherIDs := make([]uuid.UUID, 0, len(tcs)-1)
+		byID := make(map[uuid.UUID]tenantCtx, len(tcs)-1)
+		for _, cand := range tcs[1:] {
+			otherIDs = append(otherIDs, cand.id)
+			byID[cand.id] = cand
+		}
+		err = s.adminPool.QueryRow(ctx, `
+			SELECT tenant_id, document_id, start_line, end_line, ast_path, block_id
+			FROM document_chunks
+			WHERE id = $1 AND tenant_id = ANY($2::uuid[]) AND is_public_snapshot = FALSE
+			LIMIT 1
+		`, chunkID, otherIDs).Scan(&c.TenantID, &c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID)
+		if err == nil {
+			if ownerTC, ok := byID[c.TenantID]; ok {
+				tc = ownerTC
+			} else {
+				err = pgx.ErrNoRows
+			}
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "chunk not found: "+chunkRef, nil)
 	}
 	if err != nil {
 		return nil, err
 	}
-	// docSvc.Get enforces real-time fail-closed space ACL.
-	d, err := s.docSvc.Get(ctx, pc, c.DocumentID)
+	// docSvc.Get enforces real-time fail-closed space ACL inside the owning tenant.
+	d, err := s.docSvc.Get(ctx, tc.pc, c.DocumentID)
 	if err != nil {
 		return nil, err
 	}
-	d, _ = s.openDocForRead(ctx, pc, d, explicitKey, revealVaults)
-	return buildHitItem(d, c, beforePtr, afterPtr, maxChars), nil
+	d, _ = s.openDocForRead(ctx, tc.pc, d, explicitKey, revealVaults)
+	item := buildHitItem(d, c, beforePtr, afterPtr, maxChars)
+	attachTenantMeta(item, tc, multi)
+	return item, nil
 }
 
 func buildHitItem(d *doc.Document, c hitChunkLoc, beforePtr, afterPtr *int, maxChars int) map[string]any {

@@ -669,11 +669,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if s.spaceSvc == nil {
 			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "space service unavailable", nil)
 		}
-		spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, in.WorkspaceID, limit)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"total": len(spaces), "spaces": compactSpaces(spaces), "hint": "Space descriptions are trigger metadata: pick the matching space by name/description, then scope knowledge_search or context_pack with its space_id instead of searching all spaces."}, nil
+		return s.listSpacesFederated(ctx, pc, in.WorkspaceID, limit)
 
 	case "knowledge.search":
 		return s.handleKnowledgeSearch(ctx, pc, raw)
@@ -805,27 +801,27 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if s.docSvc == nil {
 				return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
 			}
-			d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
+			d, targetTC, err := s.resolveDocWithTenant(ctx, pc, in.DocumentID)
 			if err != nil {
 				return nil, err
 			}
-			vers, err := s.docSvc.ListHistory(ctx, pc, d.ID, limit)
+			vers, err := s.docSvc.ListHistory(ctx, targetTC.pc, d.ID, limit)
 			return map[string]any{"document_id": d.ID, "versions": vers}, err
 		}
-		d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
+		d, targetTC, err := s.resolveDocWithTenant(ctx, pc, in.DocumentID)
 		if err != nil {
 			return nil, err
 		}
 		if mode == "relations" {
-			rels, err := s.docSvc.ListRelations(ctx, pc, d.ID)
+			rels, err := s.docSvc.ListRelations(ctx, targetTC.pc, d.ID)
 			return map[string]any{"document_id": d.ID, "relations": rels}, err
 		}
-		d, _ = s.openDocForRead(ctx, pc, d, in.PrivateKey, in.RevealVaults)
+		d, _ = s.openDocForRead(ctx, targetTC.pc, d, in.PrivateKey, in.RevealVaults)
 		switch mode {
 		case "outline":
 			out := compactDocOutline(d)
 			includeRelated := in.IncludeRelated != nil && *in.IncludeRelated
-			backlinks, related := s.findBacklinksAndRelated(ctx, pc, d, includeRelated)
+			backlinks, related := s.findBacklinksAndRelated(ctx, targetTC.pc, d, includeRelated)
 			if len(backlinks) > 0 {
 				out["backlinks"] = backlinks
 			}
@@ -861,7 +857,11 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if s.docSvc == nil {
 			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
 		}
-		vers, err := s.docSvc.ListHistory(ctx, pc, in.DocumentID, limit)
+		d, targetTC, err := s.resolveDocWithTenant(ctx, pc, in.DocumentID.String())
+		if err != nil {
+			return nil, err
+		}
+		vers, err := s.docSvc.ListHistory(ctx, targetTC.pc, d.ID, limit)
 		return map[string]any{"versions": vers}, err
 
 	case "relation.list":
@@ -969,15 +969,19 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
-		sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)
+		sp, targetTC, err := s.resolveSpaceWithTenant(ctx, pc, in.SpaceID)
 		if err != nil {
 			return nil, err
 		}
+		if err := requireWriterInTenant(targetTC); err != nil {
+			return nil, err
+		}
+		targetPC := targetTC.pc
 		if src := strings.TrimSpace(in.SourceURL); src != "" {
 			if s.ingestSvc == nil {
 				return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "URL ingestion is not configured on this server", nil)
 			}
-			job, created, err := s.ingestSvc.IngestURL(ctx, pc, sp.ID, src)
+			job, created, err := s.ingestSvc.IngestURL(ctx, targetPC, sp.ID, src)
 			if err != nil {
 				return nil, err
 			}
@@ -999,9 +1003,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			E2EEAlg:         in.E2EEAlg,
 		}
 		if !in.Encrypt && !in.E2EEEnabled {
-			return s.docSvc.Create(ctx, pc, createIn)
+			return s.docSvc.Create(ctx, targetPC, createIn)
 		}
-		kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, pc, in.PublicKey, in.PrivateKey)
+		kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, targetPC, in.PublicKey, in.PrivateKey)
 		if err != nil {
 			return nil, err
 		}
@@ -1022,11 +1026,11 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		createIn.Summary = ""
 		createIn.Tags = nil
 		createIn.ContentMarkdown = sealedJSON
-		created, err := s.docSvc.Create(ctx, pc, createIn)
+		created, err := s.docSvc.Create(ctx, targetPC, createIn)
 		if err != nil {
 			return nil, err
 		}
-		indexed := s.IndexEncryptedDocForMCP(ctx, pc, created.ID, payload, env.KID, pubHex, resolvedPriv)
+		indexed := s.IndexEncryptedDocForMCP(ctx, targetPC, created.ID, payload, env.KID, pubHex, resolvedPriv)
 		return map[string]any{
 			"document":             created,
 			"e2ee_enabled":         true,
@@ -1053,11 +1057,14 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if ref == "" {
 			ref = strings.TrimSpace(in.ID)
 		}
-		existing, err := s.resolveDocByAnyID(ctx, pc, ref)
+		existing, targetTC, err := s.resolveDocWithTenant(ctx, pc, ref)
 		if err != nil {
 			return nil, err
 		}
-		return s.docSvc.Patch(ctx, pc, doc.PatchInput{
+		if err := requireWriterInTenant(targetTC); err != nil {
+			return nil, err
+		}
+		return s.docSvc.Patch(ctx, targetTC.pc, doc.PatchInput{
 			DocumentID:    existing.ID,
 			BaseVersion:   in.BaseVersion,
 			Title:         in.Title,
@@ -1085,12 +1092,16 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
-		existing, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
+		existing, targetTC, err := s.resolveDocWithTenant(ctx, pc, in.DocumentID)
 		if err != nil {
 			return nil, err
 		}
+		if err := requireWriterInTenant(targetTC); err != nil {
+			return nil, err
+		}
+		targetPC := targetTC.pc
 		if len(in.Ops) > 0 {
-			return s.docSvc.Patch(ctx, pc, doc.PatchInput{
+			return s.docSvc.Patch(ctx, targetPC, doc.PatchInput{
 				DocumentID:    existing.ID,
 				BaseVersion:   in.BaseVersion,
 				Title:         in.Title,
@@ -1105,7 +1116,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if existing.E2EEEnabled {
 				return nil, domain.NewError(400, domain.ErrBadRequest, "cannot reorder encrypted document", nil)
 			}
-			res, err := s.docSvc.Update(ctx, pc, doc.UpdateInput{DocumentID: existing.ID, BaseVersion: in.BaseVersion, RequireExactVersion: true, SortOrder: in.SortOrder, ContentMarkdown: existing.ContentMarkdown, ChangeSummary: in.ChangeSummary})
+			res, err := s.docSvc.Update(ctx, targetPC, doc.UpdateInput{DocumentID: existing.ID, BaseVersion: in.BaseVersion, RequireExactVersion: true, SortOrder: in.SortOrder, ContentMarkdown: existing.ContentMarkdown, ChangeSummary: in.ChangeSummary})
 			if err != nil {
 				return nil, err
 			}
@@ -1128,7 +1139,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			// If caller already sent valid xingyu-doc-e2ee JSON, persist as-is; otherwise seal plaintext automatically!
 			if envParsed, parseErr := guomi.ParseDocEnvelope(in.ContentMarkdown); parseErr == nil {
 				eTrue := true
-				return s.docSvc.Update(ctx, pc, doc.UpdateInput{
+				return s.docSvc.Update(ctx, targetPC, doc.UpdateInput{
 					DocumentID:          existing.ID,
 					BaseVersion:         baseVer,
 					RequireExactVersion: true,
@@ -1140,7 +1151,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 					ChangeSummary:       in.ChangeSummary,
 				})
 			}
-			kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, pc, in.PublicKey, in.PrivateKey)
+			kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, targetPC, in.PublicKey, in.PrivateKey)
 			if err != nil {
 				return nil, err
 			}
@@ -1159,7 +1170,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 				return nil, err
 			}
 			eTrue := true
-			res, err := s.docSvc.Update(ctx, pc, doc.UpdateInput{
+			res, err := s.docSvc.Update(ctx, targetPC, doc.UpdateInput{
 				DocumentID:          existing.ID,
 				BaseVersion:         baseVer,
 				RequireExactVersion: true,
@@ -1173,7 +1184,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if err != nil {
 				return nil, err
 			}
-			indexed := s.IndexEncryptedDocForMCP(ctx, pc, existing.ID, payload, env.KID, pubHex, resolvedPriv)
+			indexed := s.IndexEncryptedDocForMCP(ctx, targetPC, existing.ID, payload, env.KID, pubHex, resolvedPriv)
 			return map[string]any{
 				"result":               res,
 				"e2ee_enabled":         true,
@@ -1187,7 +1198,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			eFalse := false
 			eFlag = &eFalse
 		}
-		return s.docSvc.Update(ctx, pc, doc.UpdateInput{
+		return s.docSvc.Update(ctx, targetPC, doc.UpdateInput{
 			DocumentID:          existing.ID,
 			BaseVersion:         baseVer,
 			RequireExactVersion: true,
