@@ -12,12 +12,12 @@
     "APP_ENV": "production",
     "INSTANCE_ID": "production:xingyu-blog",
     "DB_SCHEMA_MODE": "migration-only",
-    "CSP_MODE": "off",
+    "CSP_MODE": "report-only",
     "REGISTRATION_ENABLED": "true",
     "PUBLIC_SITE_URL": "https://zhangwansen.click",
     "EMAIL_FROM": "XINGYU <accounts@mail.zhangwansen.click>",
     "XINGYU_BACKEND": "go",
-    "GO_ENGINE_URL": "http://161.153.118.138.nip.io",
+    "GO_ENGINE_URL": "https://mcp.zhangwansen.click",
     "GO_ENGINE_HANDLE": "xingyu"
   },
   "d1_databases": [

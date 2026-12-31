@@ -72,28 +72,18 @@ jobs:
         run: |
           npm run lint
           npm run typecheck
-      - name: Run site provisioning and unit tests
+      - name: Build site and verify Worker types
+        run: |
+          npm run build
+          npm run types:worker:check
+      - name: Run site provisioning and source tests
         # Note: No Cloudflare secrets are required for these checks.
-        # Full `npm run ci` is deferred until pre-existing site/ drift is resolved:
-        # - `types:worker:check`: site/cloudflare-env.d.ts is out of date.
-        # - `test:source`: collaboration-production-release.test.mjs and
-        #   encrypted-d1-backup.test.mjs reference archived workflows removed from .github/workflows/.
-        # - `test:components`: packages/xingyu-components has no committed lockfile/node_modules.
-        # - `npm run build`: excluded until verified in CI without local bindings.
+        # `test:components` remains deferred because packages/xingyu-components
+        # has no committed lockfile/node_modules.
         run: |
           npm run test:provisioning
-          node --test \
-            tests/prune-reviewed-branches.test.mjs \
-            tests/three-way-merge.test.mjs \
-            tests/instance-identity.test.mjs \
-            tests/admin-reader-context.test.mjs \
-            tests/public-document-cache.test.mjs \
-            tests/public-blog.test.mjs \
-            tests/media-response.test.mjs \
-            tests/axis-schema-27-release.test.mjs \
-            tests/revision-delta.test.mjs \
-            tests/production-deploy.test.mjs \
-            tests/e2ee-guomi.test.mjs
+          npm run test:source
+          node --test tests/e2ee-guomi.test.mjs tests/crypto-dual-suite.test.mjs
 
   # Preserve original required "CI / verify" check.
   verify:

@@ -57,7 +57,7 @@ async function proxyToGoEngine(
     });
   } catch {
     return Response.json(
-      { error: "无法连接到 Go 引擎服务 (127.0.0.1:8080)" },
+      { error: "Backend engine service is temporarily unavailable" },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
