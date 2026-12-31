@@ -7,6 +7,7 @@ import {
   buildRsaBlindSearchTokens,
   isPassphraseBackupEnvelope,
   isPemLikeKey,
+  rsaFingerprint,
   transformRsaOrthogonalVector,
   type PassphraseBackupEnvelope,
 } from "./rsa.ts";
@@ -19,6 +20,7 @@ import {
   generateFreshKeyPairWithPassphraseAsync,
   getE2eeAccountScope,
   getUnlockedKeySession,
+  isSupportedSuite,
   keySuiteOf,
   loadLocalWrappedKeyRing,
   openE2eeChunkAsync,
@@ -310,6 +312,42 @@ export function saveExtraRecipients(list: RecipientPublicKey[], scope?: string |
   } catch {
     // ignore quota / privacy-mode failures
   }
+}
+
+export type TenantRecipientKey = RecipientPublicKey & {
+  principalId: string;
+  status: ServerE2EEKey["status"];
+};
+
+export async function fetchTenantRecipientKeys(demo = false): Promise<TenantRecipientKey[]> {
+  if (demo) return [];
+  const keys = await fetchServerE2EEKeys("tenant");
+  const out: TenantRecipientKey[] = [];
+  const seen = new Set<string>();
+  for (const k of keys) {
+    if (k.status !== "active" || !k.public_key || seen.has(k.public_key)) continue;
+    const detected = detectSuiteFromPublicKey(k.public_key);
+    if (!detected) continue;
+    if (k.algorithm && isSupportedSuite(k.algorithm) && k.algorithm !== detected) continue;
+    let fp = k.fingerprint;
+    if (!fp) {
+      fp = detected === RSA_SUITE_ID
+        ? await rsaFingerprint(k.public_key).catch(() => "")
+        : (isPemLikeKey(k.public_key) ? "" : sm2Fingerprint(k.public_key));
+    }
+    if (!fp) continue;
+    seen.add(k.public_key);
+    out.push({
+      kid: k.kid,
+      publicKey: k.public_key,
+      fingerprint: fp,
+      label: k.label,
+      suite: detected,
+      principalId: k.principal_id,
+      status: k.status,
+    });
+  }
+  return out;
 }
 
 export function loadKnownRecipients(session: UnlockedKeyIdentity | null): RecipientPublicKey[] {

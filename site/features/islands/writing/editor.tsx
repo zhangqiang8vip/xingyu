@@ -1,7 +1,11 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { estimateReadingMinutes } from "@/app/content-utils";
-import { syncBlindedSearchIndex } from "@/features/crypto/client-sync";
+import {
+  fetchTenantRecipientKeys,
+  syncBlindedSearchIndex,
+  type TenantRecipientKey,
+} from "@/features/crypto/client-sync";
 import {
   detectSuiteFromPublicKey,
   getUnlockedKeySession,
@@ -18,6 +22,7 @@ import {
   setUnlockedKeySession,
   subscribeKeySession,
   type DocumentSecretPayload,
+  type RecipientPublicKey,
   type UnlockedKeyIdentity,
 } from "@/features/crypto/vault";
 import { Icon } from "../icons";
@@ -403,6 +408,12 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const [modeSwitchTarget, setModeSwitchTarget] = useState<"private" | "public" | null>(null);
   const [autoPurgeOnSave, setAutoPurgeOnSave] = useState(false);
   const [unlockModalMode, setUnlockModalMode] = useState<"enable-e2ee" | "save-e2ee" | "seal-selection" | null>(null);
+  const [docRecipientsOpen, setDocRecipientsOpen] = useState(false);
+  const [tenantRecipients, setTenantRecipients] = useState<TenantRecipientKey[]>([]);
+  const [tenantRecLoading, setTenantRecLoading] = useState(false);
+  const [tenantRecErr, setTenantRecErr] = useState("");
+  const [docRecipientKeys, setDocRecipientKeys] = useState<string[] | null>(null);
+  const [recipientsDirty, setRecipientsDirty] = useState(false);
   const [selected, setSelected] = useState(draft?.space_id ?? (spaces.some(s => s.id === spaceId) ? spaceId : spaces[0]?.id ?? ""));
   const [mode, setMode] = useState<"write" | "split" | "preview">("write");
   const [outlineOpen, setOutlineOpen] = useState(true);
@@ -419,6 +430,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
 
   const metaEditable = sealedUnlocked;
   const dirty = sealedUnlocked && (
+    recipientsDirty ||
     isE2EE !== baseline.isE2EE ||
     (isE2EE && maskTitle !== baseline.maskTitle) ||
     title !== baseline.title ||
@@ -623,6 +635,65 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     if (!saved) history.replaceState(history.state, "", studioUrl("editor", demo, { doc: doc.id, space: doc.space_id }));
   }
 
+  const resolveDocRecipients = useCallback((activeKey: UnlockedKeyIdentity): RecipientPublicKey[] => {
+    const suite = keySuiteOf(activeKey);
+    const map = new Map<string, RecipientPublicKey>();
+    for (const r of loadKnownRecipients(activeKey)) {
+      if ((r.suite ?? detectSuiteFromPublicKey(r.publicKey)) === suite) {
+        map.set(r.publicKey, r);
+      }
+    }
+    for (const r of tenantRecipients) {
+      if (r.suite === suite && !map.has(r.publicKey)) {
+        map.set(r.publicKey, r);
+      }
+    }
+    const all = Array.from(map.values());
+    if (docRecipientKeys === null) {
+      const baseKeys = new Set(loadKnownRecipients(activeKey).map(r => r.publicKey));
+      return all.filter(r => r.publicKey === activeKey.publicHex || baseKeys.has(r.publicKey));
+    }
+    const picked = new Set(docRecipientKeys);
+    picked.add(activeKey.publicHex);
+    return all.filter(r => picked.has(r.publicKey));
+  }, [docRecipientKeys, tenantRecipients]);
+
+  const openDocRecipientsModal = useCallback(() => {
+    setDocRecipientsOpen(true);
+    if (demo) return;
+    setTenantRecLoading(true);
+    setTenantRecErr("");
+    void fetchTenantRecipientKeys(false)
+      .then(list => {
+        setTenantRecipients(list);
+        if (docRecipientKeys === null && keySession && saved?.e2ee_enabled) {
+          const parsedEnv = parseE2eeDocument(saved.content_markdown);
+          if (parsedEnv?.recipients?.length) {
+            const fpSet = new Set(parsedEnv.recipients.map(x => x.fp));
+            const kidSet = new Set(parsedEnv.recipients.map(x => x.kid));
+            const matched = new Set<string>([keySession.publicHex]);
+            for (const r of [...loadKnownRecipients(keySession), ...list]) {
+              if ((r.fingerprint && fpSet.has(r.fingerprint)) || (r.kid && kidSet.has(r.kid))) {
+                matched.add(r.publicKey);
+              }
+            }
+            setDocRecipientKeys(Array.from(matched));
+          }
+        }
+      })
+      .catch(e => {
+        setTenantRecErr(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        setTenantRecLoading(false);
+      });
+  }, [demo, docRecipientKeys, keySession, saved]);
+
+  const effectiveDocRecipientCount = useMemo(() => {
+    if (!isE2EE || !keySession) return 0;
+    return resolveDocRecipients(keySession).length;
+  }, [isE2EE, keySession, resolveDocRecipients]);
+
   function performSaveWithKey(activeKey: UnlockedKeyIdentity | null, after?: "publish") {
     if (!sealedUnlocked) return;
     if (!title.trim()) {
@@ -647,8 +718,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     setNotice("");
     void task.run(async () => {
       if (isE2EE && activeKey) {
-        const suite = keySuiteOf(activeKey);
-        const recipients = loadKnownRecipients(activeKey).filter(r => (r.suite ?? detectSuiteFromPublicKey(r.publicKey)) === suite);
+        const recipients = resolveDocRecipients(activeKey);
         const payload: DocumentSecretPayload = {
           title: title.trim(),
           summary: summary.trim(),
@@ -674,6 +744,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           isE2EE: true,
           maskTitle: env.mask_title,
         });
+        setRecipientsDirty(false);
         if (!demo) {
           const syncedCount = await syncBlindedSearchIndex(next.id, payload, activeKey, recipients).catch(() => -1);
           const purgeNote = autoPurgeOnSave
@@ -758,10 +829,9 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     let computedMask = maskTitle.trim() || (effectiveE2EE ? `🔒 私密文档 · ${(activeKs?.fingerprint || "e2ee").slice(0, 8)}` : title.trim() || t("未命名文档", "Untitled"));
     let envelopeJson: string | undefined;
     if (effectiveE2EE && activeKs) {
-      const suite = keySuiteOf(activeKs);
       const env = await sealE2eeDocumentAsync(
         { title: title.trim() || "未命名", summary: summary.trim(), tags: tagList, content_markdown: text },
-        loadKnownRecipients(activeKs).filter(r => (r.suite ?? detectSuiteFromPublicKey(r.publicKey)) === suite),
+        resolveDocRecipients(activeKs),
         maskTitle.trim() || undefined,
       );
       computedMask = env.mask_title;
@@ -789,8 +859,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
     const picked = pickedRaw.trim();
     if (!picked) return;
     const isSingleLine = !/[\r\n]/.test(picked) && picked.length <= 512;
-    const suite = keySuiteOf(activeKey);
-    const recipients = loadKnownRecipients(activeKey).filter(r => (r.suite ?? detectSuiteFromPublicKey(r.publicKey)) === suite);
+    const recipients = resolveDocRecipients(activeKey);
     let snippet: string;
     try {
       if (isSingleLine) {
@@ -1087,6 +1156,19 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             {t("私密文档", "Private")}
           </button>
         </div>
+        {isE2EE && sealedUnlocked && (
+          <button
+            type="button"
+            className="st-btn"
+            disabled={task.busy}
+            onClick={openDocRecipientsModal}
+            title={t("选择可解开本文的同算法成员公钥（保存后重新加密信封生效）", "Choose same-suite teammate keys allowed to decrypt this document")}
+          >
+            <Icon name="users" size={14} />
+            {t("共享对象", "Recipients")}
+            {effectiveDocRecipientCount > 0 && <span className="wr-count-pill">{effectiveDocRecipientCount}</span>}
+          </button>
+        )}
         {(saved?.e2ee_enabled || markdownContainsVault(saved?.content_markdown || "")) && sealedUnlocked && (
           <button
             type="button"
@@ -1489,6 +1571,76 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
         }}
       />
     )}
+    {docRecipientsOpen && keySession && (() => {
+      const suite = keySuiteOf(keySession);
+      const suiteLabel = suite === RSA_SUITE_ID ? t("RSA-OAEP · 国际", "RSA-OAEP · Intl") : t("SM2 · 国密", "SM2 · Guomi");
+      const teamSet = new Set(tenantRecipients.map(r => r.publicKey));
+      const candidateMap = new Map<string, RecipientPublicKey>();
+      for (const r of loadKnownRecipients(keySession)) {
+        if ((r.suite ?? detectSuiteFromPublicKey(r.publicKey)) === suite) candidateMap.set(r.publicKey, r);
+      }
+      for (const r of tenantRecipients) {
+        if (r.suite === suite && !candidateMap.has(r.publicKey)) candidateMap.set(r.publicKey, r);
+      }
+      const candidates = Array.from(candidateMap.values());
+      const currentPicked = new Set(resolveDocRecipients(keySession).map(r => r.publicKey));
+      return (
+        <Modal
+          title={t("私密文档共享接收方", "Encrypted Document Recipients")}
+          t={t}
+          busy={false}
+          close={() => setDocRecipientsOpen(false)}
+        >
+          <div style={{ display: "grid", gap: 12 }}>
+            <p className="st-muted" style={{ margin: 0, lineHeight: 1.55 }}>
+              {t(
+                `仅显示与当前主私钥同算法（${suiteLabel}）的接收方公钥。勾选调整后，请点击「加密保存」重新封装文档信封；若移除了曾有权限的成员，建议同步勾选「清理历史明文」或轮换密钥。`,
+                `Only keys matching ${suiteLabel} can wrap this document. Save to re-encrypt the envelope after changing recipients.`,
+              )}
+            </p>
+            {tenantRecLoading && <p className="st-muted" style={{ margin: 0 }}>{t("正在同步团队公钥…", "Loading teammate keys…")}</p>}
+            {tenantRecErr && <p className="wr-alert" style={{ margin: 0 }} role="alert">{tenantRecErr}</p>}
+            <div style={{ display: "grid", gap: 8 }}>
+              {candidates.map(r => {
+                const isSelf = r.publicKey === keySession.publicHex;
+                const checked = isSelf || currentPicked.has(r.publicKey);
+                return (
+                  <label key={r.publicKey} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={isSelf}
+                      onChange={() => {
+                        const next = new Set(currentPicked);
+                        next.add(keySession.publicHex);
+                        if (checked) next.delete(r.publicKey);
+                        else next.add(r.publicKey);
+                        setDocRecipientKeys(Array.from(next));
+                        setRecipientsDirty(true);
+                      }}
+                    />
+                    <span>{r.label || r.kid}</span>
+                    {isSelf && <span className="wr-ver-pill" style={{ fontSize: 11, padding: "1px 6px" }}>{t("我自己 · 必选", "Me · required")}</span>}
+                    {!isSelf && teamSet.has(r.publicKey) && <span className="wr-ver-pill" style={{ fontSize: 11, padding: "1px 6px" }}>{t("团队", "Team")}</span>}
+                    <code style={{ marginLeft: "auto", fontSize: 11.5 }}>{r.fingerprint.slice(0, 16)}</code>
+                  </label>
+                );
+              })}
+            </div>
+            {candidates.length <= 1 && !tenantRecLoading && (
+              <p className="st-muted" style={{ margin: 0 }}>
+                {t("暂未发现其他同算法团队公钥。请对方在「密钥保险箱」登记同算法公钥，或前往「密钥保险箱 → 协作者公钥」手动添加。", "No other same-suite keys found yet. Ask teammates to register a key in Security Keys.")}
+              </p>
+            )}
+            <div className="wr-modal-foot">
+              <button type="button" className="st-btn st-primary" onClick={() => setDocRecipientsOpen(false)}>
+                {t("完成", "Done")}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      );
+    })()}
     {modeSwitchTarget && (
       <ModeSwitchDialog
         targetMode={modeSwitchTarget}

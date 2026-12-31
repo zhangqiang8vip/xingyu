@@ -8,9 +8,9 @@ import {
   enableMCPUnlock,
   fetchMCPUnlockStatus,
   fetchServerE2EEKeys,
+  fetchTenantRecipientKeys,
   importPrivateKeyBackup,
   loadExtraRecipients,
-  registerServerE2EEKey,
   rekeyLocalPassphrase,
   revokeServerE2EEKey,
   rotateAllKeysAndDocuments,
@@ -18,6 +18,7 @@ import {
   unlockLocalOrCloudKey,
   type MCPUnlockStatus,
   type ServerE2EEKey,
+  type TenantRecipientKey,
 } from "@/features/crypto/client-sync";
 import {
   isPemLikeKey,
@@ -82,6 +83,9 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [collabSuite, setCollabSuite] = useState<E2eeSuite>(E2EE_SUITE);
   const [collabLabel, setCollabLabel] = useState("");
   const [collabPubKey, setCollabPubKey] = useState("");
+  const [tenantKeys, setTenantKeys] = useState<TenantRecipientKey[]>([]);
+  const [tenantKeysLoading, setTenantKeysLoading] = useState(false);
+  const [tenantKeysErr, setTenantKeysErr] = useState("");
 
   const [rotSuite, setRotSuite] = useState<E2eeSuite | null>(null);
   const [rotPass, setRotPass] = useState("");
@@ -135,6 +139,25 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       unsub();
     };
   }, [demo]);
+
+  useEffect(() => {
+    if (demo || utilTab !== "collab") return;
+    let alive = true;
+    const load = async () => {
+      setTenantKeysLoading(true);
+      setTenantKeysErr("");
+      try {
+        const list = await fetchTenantRecipientKeys(false);
+        if (alive) setTenantKeys(list);
+      } catch (e) {
+        if (alive) setTenantKeysErr(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (alive) setTenantKeysLoading(false);
+      }
+    };
+    void load();
+    return () => { alive = false; };
+  }, [demo, utilTab]);
 
   function selectGenSuite(suite: E2eeSuite) {
     setGenSuite(suite);
@@ -232,14 +255,6 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
           label: collabLabel.trim() || parsed.fingerprint.slice(0, 8),
           suite: RSA_SUITE_ID,
         };
-        if (!demo) {
-          await registerServerE2EEKey({
-            kid: next.kid,
-            label: next.label ?? next.kid,
-            algorithm: RSA_SUITE_ID,
-            public_key: next.publicKey,
-          }).catch(() => null);
-        }
         const merged = [next, ...extraRecipients.filter(r => r.publicKey !== next.publicKey)];
         setExtraRecipients(merged);
         saveExtraRecipients(merged);
@@ -256,14 +271,6 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
           label: collabLabel.trim() || fp.slice(0, 8),
           suite: E2EE_SUITE,
         };
-        if (!demo) {
-          await registerServerE2EEKey({
-            kid: next.kid,
-            label: next.label ?? next.kid,
-            algorithm: E2EE_SUITE,
-            public_key: next.publicKey,
-          }).catch(() => null);
-        }
         const merged = [next, ...extraRecipients.filter(r => r.publicKey !== next.publicKey)];
         setExtraRecipients(merged);
         saveExtraRecipients(merged);
@@ -272,6 +279,24 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
       setCollabPubKey("");
       await refreshState();
     }, t("协作者公钥已加入受信清单。", "Recipient public key added."));
+  }
+
+  function handleToggleTenantKey(k: TenantRecipientKey) {
+    const exists = extraRecipients.some(r => r.publicKey === k.publicKey);
+    const merged = exists
+      ? extraRecipients.filter(r => r.publicKey !== k.publicKey)
+      : [
+          {
+            kid: k.kid,
+            publicKey: k.publicKey,
+            fingerprint: k.fingerprint,
+            label: k.label,
+            suite: k.suite,
+          },
+          ...extraRecipients,
+        ];
+    setExtraRecipients(merged);
+    saveExtraRecipients(merged);
   }
 
   function handleRemoveCollab(pubHex: string) {
@@ -708,6 +733,58 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
 
             {utilTab === "collab" && (
               <div className="kv-form">
+                {!demo && (
+                  <div className="kv-field" style={{ gap: 8 }}>
+                    <span style={{ fontWeight: 600 }}>{t("团队已登记公钥（同租户）", "Registered teammate keys (this tenant)")}</span>
+                    {tenantKeysLoading && (
+                      <p className="kv-sub" style={{ margin: 0 }}>{t("正在拉取团队公钥…", "Loading teammate keys…")}</p>
+                    )}
+                    {tenantKeysErr && (
+                      <p className="kv-sub" style={{ margin: 0, color: "#c93b3b" }} role="alert">{tenantKeysErr}</p>
+                    )}
+                    {!tenantKeysLoading && !tenantKeysErr && (() => {
+                      const ownKeys = new Set(serverKeys.map(k => k.public_key));
+                      if (session?.publicHex) ownKeys.add(session.publicHex);
+                      const peers = tenantKeys.filter(k => !ownKeys.has(k.publicKey));
+                      if (peers.length === 0) {
+                        return (
+                          <p className="kv-sub" style={{ margin: 0 }}>
+                            {t("当前租户暂无其他成员登记的活跃公钥；对方在密钥保险箱生成密钥后，可直接在这里一键勾选。", "No active teammate keys found in this tenant yet.")}
+                          </p>
+                        );
+                      }
+                      return (
+                        <div className="kv-keylist">
+                          {peers.map(k => {
+                            const added = extraRecipients.some(r => r.publicKey === k.publicKey);
+                            return (
+                              <div key={k.publicKey} className="kv-keyitem">
+                                <div className="kv-keyitem-meta">
+                                  <strong>{k.label || k.kid}</strong>{" "}
+                                  <span className="cm-badge" style={{ padding: "1px 8px", fontSize: 11 }}>
+                                    {suiteShortLabel(k.suite, t)}
+                                  </span>{" "}
+                                  <span className="cm-badge" style={{ padding: "1px 8px", fontSize: 11 }}>
+                                    {t("团队", "Team")} · {k.principalId.slice(0, 8)}
+                                  </span>
+                                  <p><code>{k.fingerprint}</code></p>
+                                </div>
+                                <button
+                                  type="button"
+                                  className={added ? "cm-action" : "st-btn kv-btn-xs"}
+                                  style={added ? { minHeight: 26, fontSize: 12 } : undefined}
+                                  onClick={() => handleToggleTenantKey(k)}
+                                >
+                                  {added ? t("已加入 · 移除", "Added · Remove") : t("加入接收方", "Add")}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
                 <form className="kv-form" onSubmit={handleAddCollab}>
                   <div className="kv-field">
                     <span>{t("协作者公钥类型", "Recipient key suite")}</span>

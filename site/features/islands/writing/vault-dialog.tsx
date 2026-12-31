@@ -4,13 +4,12 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   createAndSaveKeyPair,
   fetchServerE2EEKeys,
+  fetchTenantRecipientKeys,
   importPrivateKeyBackup,
   loadKnownRecipients,
   unlockKeySessionQuick,
   unlockLocalOrCloudKey,
 } from "@/features/crypto/client-sync";
-import { isPemLikeKey, rsaFingerprint } from "@/features/crypto/rsa";
-import { sm2Fingerprint } from "@/features/crypto/sm2";
 import {
   E2EE_SUITE,
   RSA_SUITE_ID,
@@ -272,6 +271,8 @@ export function VaultSealDialog({
   const [notes, setNotes] = useState(() => initialNotes ?? "");
   const [fields, setFields] = useState<VaultField[]>([]);
   const [recipients, setRecipients] = useState<RecipientPublicKey[]>(() => loadKnownRecipients(getUnlockedKeySession()));
+  const [tenantPubSet, setTenantPubSet] = useState<ReadonlySet<string>>(() => new Set());
+  const [tenantErr, setTenantErr] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => {
     const s = getUnlockedKeySession();
     return s ? [s.publicHex] : [];
@@ -286,48 +287,36 @@ export function VaultSealDialog({
       Promise.resolve().then(() => {
         if (!alive) return;
         setRecipients(base);
+        setTenantPubSet(new Set());
+        setTenantErr("");
         if (session) {
           setSelectedKeys(prev => (prev.length === 0 ? [session.publicHex] : prev));
         }
       });
       return () => { alive = false; };
     }
-    void fetchServerE2EEKeys("tenant")
-      .then(async keys => {
+    void fetchTenantRecipientKeys(false)
+      .then(keys => {
         if (!alive) return;
         const map = new Map<string, RecipientPublicKey>();
         for (const r of base) map.set(r.publicKey, r);
+        const teamSet = new Set<string>();
         for (const k of keys) {
-          if (k.status !== "revoked" && k.public_key && !map.has(k.public_key)) {
-            const detectedSuite = detectSuiteFromPublicKey(k.public_key);
-            if (!detectedSuite) continue;
-            const suite = isSupportedSuite(k.algorithm) && k.algorithm === detectedSuite
-              ? k.algorithm
-              : detectedSuite;
-            let fp = k.fingerprint;
-            if (!fp) {
-              fp = suite === RSA_SUITE_ID
-                ? await rsaFingerprint(k.public_key).catch(() => "")
-                : (isPemLikeKey(k.public_key) ? "" : sm2Fingerprint(k.public_key));
-            }
-            if (!fp) continue;
-            map.set(k.public_key, {
-              kid: k.kid,
-              publicKey: k.public_key,
-              fingerprint: fp,
-              label: k.label,
-              suite,
-            });
-          }
+          teamSet.add(k.publicKey);
+          if (!map.has(k.publicKey)) map.set(k.publicKey, k);
         }
-        if (!alive) return;
-        const merged = Array.from(map.values());
-        setRecipients(merged);
+        setTenantPubSet(teamSet);
+        setTenantErr("");
+        setRecipients(Array.from(map.values()));
         if (session) {
           setSelectedKeys(prev => (prev.length === 0 ? [session.publicHex] : prev));
         }
       })
-      .catch(() => undefined);
+      .catch(e => {
+        if (!alive) return;
+        setRecipients(base);
+        setTenantErr(e instanceof Error ? e.message : String(e));
+      });
     return () => { alive = false; };
   }, [demo, session]);
 
@@ -500,12 +489,22 @@ export function VaultSealDialog({
                   onChange={() => toggleRecipient(r.publicKey)}
                 />
                 <span>{r.label || r.kid}</span>
+                {tenantPubSet.has(r.publicKey) && r.publicKey !== session?.publicHex && (
+                  <span className="wr-ver-pill" style={{ fontSize: 11, padding: "1px 6px" }}>
+                    {t("团队", "Team")}
+                  </span>
+                )}
                 <span className="wr-ver-pill" style={{ fontSize: 11, padding: "1px 6px" }}>
                   {suiteShortLabel(recipientSuiteOf(r) ?? r.suite, t)}
                 </span>
                 <code>{r.fingerprint}</code>
               </label>
             ))}
+            {tenantErr && (
+              <span style={{ fontSize: 12, color: "#c93b3b" }} role="alert">
+                {t("团队公钥加载失败，仅显示本机已保存接收方：", "Could not load tenant keys: ")}{tenantErr}
+              </span>
+            )}
             {hasMixedSuites && (
               <span style={{ fontSize: 12, color: "#c93b3b" }}>
                 {t("同一密码卡不能混选 SM2 与 RSA-OAEP 接收方，请取消其中一种算法。", "Cannot mix SM2 and RSA-OAEP recipients in one vault card.")}
